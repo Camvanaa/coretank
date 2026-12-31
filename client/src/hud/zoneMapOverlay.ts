@@ -6,7 +6,7 @@ import { resolveZoneId } from "../render/zoneTheme";
 import { closeButton, el, noFocus, setShown, setText, toggleClass } from "../ui/arena/dom";
 import { isSoloZone } from "./colosseum";
 import { DungeonMapView, buildDungeonMapLegend, isInsideOnlyZone } from "./dungeonMap";
-import { storyTargetPlaces } from "./storyState";
+import { getTrackedText, storyTargetPlaces } from "./storyState";
 import { travelHintText } from "./waypoints";
 import { WORLD_COOP_ZONES } from "./worldMapMath";
 import { WorldMapView, buildWorldMapLegend, type WorldMapRenderData } from "./worldMapView";
@@ -33,6 +33,7 @@ export class ZoneMapOverlay {
 
     private open = false;
     private needsFocus = true;
+    private pendingFocus: { readonly zone: ZoneId; readonly x: number; readonly y: number } | null = null;
     private viewScope: "world" | "dungeon" = "world";
     private lastZone: ZoneId | null = null;
     private lastPlayer: { x: number; y: number } | null = null;
@@ -104,12 +105,25 @@ export class ZoneMapOverlay {
         setShown(this.root, open);
         if (open) {
             this.needsFocus = true;
+            this.pendingFocus = null;
             this.legendKey = "";
         } else {
             this.mapView.clearOpenTip();
+            this.pendingFocus = null;
             this.viewScope = "world";
             this.lastZone = null;
             this.lastPlayer = null;
+        }
+    }
+
+    /** Opens the world map centered directly on a surface-region point (used by the tracked lore line). */
+    public openOn(zone: ZoneId, x: number, y: number): void {
+        this.pendingFocus = { zone, x, y };
+        this.needsFocus = true;
+        this.legendKey = "";
+        if (!this.open) {
+            this.open = true;
+            setShown(this.root, true);
         }
     }
 
@@ -187,12 +201,20 @@ export class ZoneMapOverlay {
 
         if (this.needsFocus) {
             this.needsFocus = false;
-            this.viewScope = inside ? "dungeon" : "world";
-            if (this.viewScope === "dungeon") {
-                this.dungeonView.fitMap(here);
-            } else {
+            const focusTarget = this.pendingFocus;
+            this.pendingFocus = null;
+            if (focusTarget) {
+                this.viewScope = "world";
                 this.mapView.render(this.buildData(state, here), dpr, stageW, stageH);
-                this.mapView.focusZone(here, this.lastPlayer ?? undefined);
+                this.mapView.focusPoint(focusTarget.zone, focusTarget.x, focusTarget.y);
+            } else {
+                this.viewScope = inside ? "dungeon" : "world";
+                if (this.viewScope === "dungeon") {
+                    this.dungeonView.fitMap(here);
+                } else {
+                    this.mapView.render(this.buildData(state, here), dpr, stageW, stageH);
+                    this.mapView.focusZone(here, this.lastPlayer ?? undefined);
+                }
             }
         }
 
@@ -249,11 +271,16 @@ export class ZoneMapOverlay {
 
         const wide = this.mapView.isWide();
         const focused = this.mapView.focusedZone();
-        const hasStoryTarget = Boolean(data.storyTargets?.length);
-        const nextLegendKey = `${this.mapView.viewMode}:${wide ? "wide" : focused}:${hasStoryTarget ? 1 : 0}:${t("map.boss")}`;
+        const tracked = data.trackedText;
+        const hasTrackedText = Boolean(tracked && !data.blinded);
+        const hasStoryTarget = Boolean(
+            !data.blinded &&
+            data.storyTargets?.some((target) => !(tracked && tracked.zone === here && target.id === tracked.id))
+        );
+        const nextLegendKey = `${this.mapView.viewMode}:${wide ? "wide" : focused}:${hasStoryTarget ? 1 : 0}:${hasTrackedText ? 1 : 0}:${t("map.boss")}`;
         if (this.legendKey !== nextLegendKey) {
             this.legendKey = nextLegendKey;
-            buildWorldMapLegend(this.legend, this.mapView.viewMode, focused, wide, hasStoryTarget);
+            buildWorldMapLegend(this.legend, this.mapView.viewMode, focused, wide, hasStoryTarget, hasTrackedText);
         }
     }
 
@@ -266,6 +293,7 @@ export class ZoneMapOverlay {
             }
         }
         const player = state.getPlayer();
+        const tracked = state.story ? getTrackedText() : null;
         return {
             mode: "travel",
             steps: state.story?.steps,
@@ -280,6 +308,9 @@ export class ZoneMapOverlay {
             awayMates: state.squad?.away,
             superMarkers: state.superMarkers,
             storyTargets: storyTargetPlaces(here, state.story),
+            trackedText: tracked
+                ? { id: tracked.place.id, zone: tracked.zone, x: tracked.place.x, y: tracked.place.y }
+                : null,
         };
     }
 }

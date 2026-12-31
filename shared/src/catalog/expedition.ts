@@ -136,7 +136,7 @@ export const EXPEDITION = {
     supers: { chance: [.00063,.000945,.00126,.001575,.001764,.00189,.01], quietMs: 7200000, firstforgeMul: 2.5, firstforgeQuietMs: 3600000, stayMs: 1800000, restMs: 300000, escortMs: 60000 },
     // Ticks, units/tick and multiples of damage[rarity]. Fractional deadlines round up on the shared clock.
     superSkills: {
-        range: 1300, retaliation: 2200, memory: 250, first: 75, haste: .7, recovery: 50, vulnerable: .25,
+        range: 1300, retaliation: 2200, memory: 250, first: 30, haste: .7, recovery: 50, vulnerable: .25,
         rarity: 5, safe: 200, maxShots: 60, maxPatches: 10, waveGap: 50 * Math.PI / 180,
         passive: ["square", "pentagon", "marble", "thicket", "boulder", "alphaPentagon", "sporecap", "barrel", "cluster",
             "tombstone", "triangle", "harvester", "shieldBearer", "mirror", "frostCrystal", "courier"],
@@ -257,95 +257,95 @@ export const EXPEDITION = {
     // Ordinary attacks: ticks, units/tick, radians and multiples of damage[rarity]. Only intervals follow pace.
     mobMoves: {
         epic: 3, rounds: 40, life: 70, refresh: 2, dodgeSpeed: 13.2,
-        square: { interval: 70, warn: 13, count: 4, speed: 12, life: 60, hit: 3, again: 8 },
-        triangle: { count: 3, half: .5235987755982988, speed: 13, hit: 3, wait: 10, warn: 16 },
+        square: { interval: 70, warn: 8, count: 4, speed: 20, life: 36, hit: 3, again: 8 },
+        triangle: { count: 3, half: .5235987755982988, speed: 17, life: 54, hit: 3, wait: 10, warn: 16 },
         pentagon: { interval: 110, warn: 20, count: 5, length: 420, width: 80, hit: 6, again: 15, outer: 560 },
         crasher: { side: 1.0471975511965976, near: 260, boost: 1.4, lasts: 25, limit: 225 },
-        hive: { loss: .15, warn: 13, count: 12, speed: 13, life: 45, hit: 2, again: 10 },
-        thicket: { interval: 90, warn: 15, range: 520, count: 3, extra: 5, half: .3490658503988659, wide: .5585053606381855, speed: 16, hit: 3 },
-        marble: { count: 6, speed: 11, life: 70, hit: 3, interval: 100, warn: 16, length: 600, roll: 24 },
+        hive: { loss: .15, warn: 8, count: 8, half: .35, speed: 18, life: 33, hit: 2, again: 10 },
+        thicket: { interval: 90, warn: 9, range: 520, count: 3, extra: 5, half: .16, wide: .28, speed: 21, life: 53, hit: 4 },
+        marble: { count: 6, speed: 14, life: 55, hit: 3, interval: 100, warn: 16, length: 600, roll: 24 },
         harvester: { interval: 125, warn: 20, length: 800, width: 150, speed: 20, hit: 8, step: 75, lasts: 100, slow: .25 },
-        snarevine: { interval: 12, speed: 15, hit: 2, short: 420, width: 80, color: 0x8ad468 },
+        snarevine: { interval: 12, speed: 20, life: 53, hit: 2.5, short: 420, width: 80, color: 0x8ad468 },
         gunboat: { interval: 140, warn: 25, count: 3, spacing: 220, radius: 90, hit: 5, lasts: 125 },
         boulder: { speed: 14 },
         courier: { step: 200, radius: 90, lasts: 125, slow: .35, linger: 25 },
         crasherPack: { interval: 80, warn: 13, range: 520, length: 700, speed: 26, hit: 5 },
         charger: { warn: 13, count: 2, extra: 3 },
-        frostCrystal: { interval: 90, warn: 16, count: 6, speed: 13, life: 55, hit: 3, radius: 80, lasts: 75, slow: .3 },
-        venomStar: { warn: 13, count: 5, half: .4188790204786391, speed: 16 },
-        sandWyrm: { interval: 75, warn: 12, speed: 15, hit: 4 },
+        frostCrystal: { interval: 90, warn: 10, count: 5, half: .22, speed: 18, life: 40, hit: 3, again: 10, radius: 80, lasts: 75, slow: .3 },
+        venomStar: { warn: 8, count: 5, half: .2, speed: 21, life: 53, hit: 4 },
+        sandWyrm: { interval: 75, warn: 7, speed: 20, life: 53, hit: 5 },
         coil: { interval: 200, warn: 20, radius: 420, speed: 9, every: 10, hit: 2, limit: 900, gap: 1.2217304763960306, catchUp: 1.5 },
-        sandstorm: { interval: 40, count: 2, speed: 14, life: 60, hit: 3 },
+        sandstorm: { interval: 40, count: 2, speed: 18, life: 47, hit: 3 },
         antlion: { interval: 250, dive: 20, warn: 32, near: 500, far: 700, leash: 1200, attempts: 24 },
-        snowball: { interval: 45, count: 2, large: 4, speed: 10, life: 45, hit: 2, half: .15 },
-        icewright: { warn: 13, count: 2, half: .1, speed: 14, hit: 2 },
+        snowball: { interval: 45, count: 2, large: 4, speed: 13, life: 35, hit: 2, half: .15 },
+        icewright: { warn: 8, count: 2, half: .1, speed: 18, life: 54, hit: 2.5 },
         pillars: { interval: 200, warn: 22, count: 4, spacing: 200, gap: 6, radius: 110, hit: 6 },
         mudling: { interval: 90, warn: 25, count: 3, spacing: 200, radius: 130, hit: 4 },
         sporecap: { interval: 110, speed: 4, hp: 1, life: 200, radius: 120, lasts: 50 },
-        sentry: { count: 5, gap: 3, speed: 21, hit: 2 },
-        heavy: { follow: 12, fixed: 12, radius: 32, speed: 30, hit: 6 },
+        sentry: { count: 5, gap: 3, speed: 26, life: 57, hit: 2.5 },
+        heavy: { follow: 7, fixed: 12, radius: 32, speed: 35, life: 60, hit: 6 },
         shieldBearer: { interval: 125, range: 800, warn: 15, length: 650, width: 130, speed: 26, hit: 5 },
         bash: { warn: 16, length: 500, speed: 24, hit: 5 },
         rogueTank: { reverse: 25 },
-        machinegun: { count: 8, gap: 2, half: 8*Math.PI/180, speed: 21, hit: 1.5 },
-        hunter: { count: 2, gap: 3, speed: 26, hit: 2.5 },
-        destroyer: { warn: 13, radius: 40, speed: 16, hit: 6 },
+        machinegun: { count: 8, gap: 2, half: 8*Math.PI/180, speed: 26, life: 57, hit: 2 },
+        hunter: { count: 2, gap: 3, speed: 26, hit: 3.5 },
+        destroyer: { warn: 12, radius: 40, speed: 18, life: 62, hit: 6 },
         mortar: { count: 1, warn: 25, radius: 130, hit: 5 },
-        frost: { count: 3, half: 10*Math.PI/180, speed: 21, hit: 1.5, slow: .25, seconds: 1 },
-        rocketNest: { every: 3, speed: 9, hp: 3, split: 40, count: 4, half: Math.PI/6, hit: 3 },
+        frost: { count: 3, half: 10*Math.PI/180, speed: 26, life: 57, hit: 2, slow: .25, seconds: 1 },
+        rocketNest: { every: 3, speed: 12, life: 53, hp: 3, split: 40, count: 4, half: Math.PI/6, hit: 4 },
         vertical: { interval: 175, warn: 28, count: 3, spacing: 200, radius: 130, hit: 5 },
-        carrier: { warn: 12, gap: 12, orbit: 220, turn: .04, every: 25, speed: 15, hit: 1.5, length: 700, dive: 30, ram: 4 },
-        mimic: { interval: 60, warn: 10, count: 3, half: Math.PI/18, speed: 18, hit: 3 },
-        landing: { every: 3, count: 6, speed: 12, hit: 2 },
+        carrier: { warn: 12, gap: 12, orbit: 220, turn: .04, every: 25, speed: 20, life: 53, hit: 2, length: 700, dive: 30, ram: 4 },
+        mimic: { interval: 60, warn: 7, count: 3, half: Math.PI/18, speed: 23, life: 55, hit: 4 },
+        landing: { every: 3, count: 6, speed: 16, life: 53, hit: 2 },
         pylon: { warn: 18, range: 900, radius: 110, count: 3, gap: 8, hit: 5 },
-        barrel: { warn: 10, range: 350, roll: 9, ticks: 40, count: 8, speed: 14, hit: 2 },
+        barrel: { warn: 10, range: 350, roll: 9, ticks: 40, count: 8, speed: 18, life: 54, hit: 2 },
         magnet: { interval: 150, warn: 40, reach: 520, pull: .45, radius: 360, hit: 6 },
-        scrap: { count: 8, speed: 13, hit: 2 },
+        scrap: { count: 8, speed: 17, life: 54, hit: 2 },
         repairer: { interval: 150, range: 600, count: 3, extra: 5, share: .08, strong: .12, lasts: 75 },
         sparks: { interval: 40, range: 300, warn: 9, half: 25*Math.PI/180, length: 260, lasts: 15, every: 5, hit: 1.5 },
-        rubble: { count: 8, speed: 13, life: 40, hit: 3 },
+        rubble: { count: 8, speed: 17, life: 31, hit: 3 },
         sucker: { interval: 90, near: 420, far: 900, warn: 22, count: 3, spacing: 200, radius: 90, hit: 3, lasts: 60, every: 10, burn: 1 },
         colosseumSecondFrom: 5,
         fallenTank: { interval: 125 },
-        ac: { warn: 18, count: 7, gap: 2, spacing: 110, speed: 16, hit: 3, again: 26 },
+        ac: { warn: 11, count: 7, gap: 2, spacing: 110, speed: 21, life: 53, hit: 4, again: 26 },
         spike: { warn: 18, count: 2, extra: 3, length: 600, speed: 34, hit: 6 },
         megaTrapper: { warn: 22, count: 3, extra: 5, spread: 200, radius: 130, hit: 4, lasts: 150, scale: 2 },
-        alphaPentagon: { interval: 175, warn: 15, lasts: 64, every: 8, count: 5, turn: .35, speed: 9, life: 90, hit: 2 },
+        alphaPentagon: { interval: 175, warn: 9, lasts: 64, every: 8, count: 5, turn: .35, speed: 12, life: 68, hit: 2 },
         alphaQuake: { interval: 150, warn: 22, count: 5, length: 600, width: 110, hit: 8 },
-        mirror: { interval: 75, warn: 12, count: 3, half: Math.PI/12, speed: 14, hit: 3 },
-        shatter: { count: 8, half: Math.PI/3, speed: 13, hit: 2 },
+        mirror: { interval: 75, warn: 7, count: 3, half: Math.PI/12, speed: 18, life: 54, hit: 4 },
+        shatter: { count: 8, half: Math.PI/3, speed: 17, life: 54, hit: 2 },
         wraith: { wait: 10, warn: 13, hit: 5, shadows: 3, delay: 15, radius: 100, blast: 3 },
         catapult: { warn: 38, count: 5, spread: 170, radius: 90, hit: 3, again: 10 },
         fireStone: { warn: 38, count: 1, radius: 130, hit: 3, fire: 110, lasts: 75, burn: 1.5 },
         cluster: { interval: 75, range: 900, warn: 15, width: 30, half: Math.PI/9, hit: 4 },
-        prism: { speeds: [10,14,18], sides: 3, angle: Math.PI/10, hit: 2 },
+        prism: { speeds: [13,18,23], life: 54, sides: 3, angle: Math.PI/10, hit: 2.5 },
         ember: { interval: 100, warn: 13, length: 340, width: 90, hit: 4, lasts: 50 },
         tombstone: { interval: 125, range: 900, warn: 20, radius: 110, hit: 3, seconds: 1, count: 3, gap: 6, spacing: 220 },
-        gladiator: { interval: 125, near: 500, far: 1000, warn: 13, speed: 40, hit: 4, rearm: 50, chase: 14 },
+        gladiator: { interval: 125, near: 500, far: 1000, warn: 8, speed: 40, hit: 5, rearm: 50, chase: 14 },
         shieldPush: { warn: 13, half: Math.PI/4, radius: 170, hit: 3, push: 25 },
         retiarius: { interval: 60, range: 260, warn: 10, length: 300, width: 70, gap: 10, hit: 3, retreat: 350, leapTicks: 8 },
-        ballista: { interval: 60, range: 450, warn: 13, count: 5, half: Math.PI/6, speed: 26, length: 700, hit: 3 },
-        triple: { every: 3, warn: 13, gap: 13, count: 3, hit: 3 },
+        ballista: { interval: 60, range: 450, warn: 8, count: 5, half: Math.PI/6, speed: 26, length: 700, hit: 4 },
+        triple: { every: 3, warn: 8, gap: 8, count: 3, hit: 4 },
         drummer: { interval: 125, range: 300, warn: 22, radius: 380, hit: 2, push: 30 },
-        notes: { count: 10, speed: 9, hit: 2 },
+        notes: { count: 10, speed: 12, life: 53, hit: 2 },
         chariot: { step: 150, radius: 60, lasts: 100, hit: 2, slow: .2, seconds: 1, limit: 8 },
-        archer: { interval: 40, range: 800, half: Math.PI/3, speed: 22, hit: 2, spread: 8*Math.PI/180 },
+        archer: { interval: 40, range: 800, half: Math.PI/3, speed: 26, life: 59, hit: 2.5, spread: 8*Math.PI/180 },
         beastmaster: { interval: 75, warn: 14, half: 40*Math.PI/180, range: 380, hit: 4 },
         pack: { warn: 20, count: 3, radius: 300, attempts: 12 },
         rodder: { interval: 60, range: 850, charge: 30, warn: 20, radius: 120, hit: 8, chain: 360, width: 24, gap: 12 },
-        windvane: { interval: 113, warn: 18, length: 620, half: 32, lasts: 45, force: .55, bend: .07, blades: 3, speed: 17, hit: 4, radius: 16 },
+        windvane: { interval: 113, warn: 11, length: 620, half: 32, lasts: 45, force: .55, bend: .07, blades: 3, speed: 22, hit: 5, radius: 16 },
         capacitor: { loss: .35, wait: 75, warn: 23, radius: 360, hit: 9, lasts: 50, every: 10, residual: 1.5 },
-        railgunner: { speed: 16.8, length: 750, minimum: 300, warn: 25, radius: 16, shot: 42, range: 1680, gap: 12, hit: 15 },
+        railgunner: { speed: 16.8, length: 750, minimum: 300, warn: 20, radius: 16, shot: 42, range: 1680, gap: 12, hit: 15 },
         sparkmoth: { count: 4, interval: 100, warn: 18, lasts: 63, orbit: 300, speed: 18.4, limit: 700, width: 30, every: 10, hit: 4, slow: .3 },
         thunderdrum: { interval: 105, warn: 20, radius: 680, lasts: 40, gap: 20, turn: 90, opening: 60, hit: 7, force: .4 },
         jammer: { interval: 100, warn: 15, radius: 500, lasts: 65, width: 40, hit: 1.5, every: 10, speed: .6 },
         iciclespire: { interval: 113, warn: 19, length: 720, width: 110, count: 4, angle: 35, gap: 4, hit: 7, freeze: 25, lasts: 63 },
-        seamine: { range: 380, speed: 6, warn: 28, fuse: 75, radius: 220, hit: 9, mobs: 6, reload: 100, count: 6, shard: 2, flight: 12, life: 44 },
-        icediver: { speed: 12, near: 36, chase: 100, warn: 18, radius: 135, hit: 12, rest: 45, count: 4, shard: 2, flight: 13, life: 40 },
-        iceskiff: { interval: 75, warn: 18, length: 1100, radius: 400, stop: 25, hit: 3, spread: .16, speed: 15, dart: 6, life: 38, lasts: 75, width: 90, slow: .3 },
-        hullcracker: { interval: 60, range: 340, warn: 23, half: 40, length: 430, hit: 18, wear: 2, push: .75, speed: 18, plate: 3 },
+        seamine: { range: 380, speed: 6, warn: 28, fuse: 75, radius: 220, hit: 9, mobs: 6, reload: 100, count: 6, shard: 2, flight: 16, life: 33 },
+        icediver: { speed: 12, near: 36, chase: 100, warn: 18, radius: 135, hit: 12, rest: 45, count: 4, shard: 2, flight: 17, life: 31 },
+        iceskiff: { interval: 75, warn: 18, length: 1100, radius: 400, stop: 25, hit: 3, spread: .16, speed: 17, dart: 6, life: 34, lasts: 75, width: 90, slow: .3 },
+        hullcracker: { interval: 60, range: 340, warn: 23, half: 40, length: 430, hit: 18, wear: 2, push: .75, speed: 23, life: 55, plate: 4 },
         foghorn: { interval: 130, warn: 23, radius: 550, lasts: 30, hit: 2.5, blind: 2, freeze: 25, grace: 10 },
-        torpedoboat: { interval: 75, range: 1150, warn: 20, count: 2, extra: 3, spread: .19, hit: 2, peak: 4.5 },
+        torpedoboat: { interval: 75, range: 1150, warn: 12, count: 2, extra: 3, spread: .19, hit: 2, peak: 4.5 },
         torpedo: { speed: 7, top: 22, length: 1700, ramp: 1150 },
         moldpress: { interval: 60, range: 420, warn: 21, length: 260, width: 150, gap: 12, turn: 45, hit: 13.5, lasts: 75, limit: 4 },
         slagladle: { interval: 60, range: 560, warn: 20, length: 540, width: 110, hit: 6, lasts: 75, every: 10, burn: 2, cool: 55 },
@@ -353,23 +353,23 @@ export const EXPEDITION = {
         cindermite: { count: 4, interval: 65, range: 240, warn: 13, length: 200, fuse: 38, blast: 110, hit: 6 },
         forgehammer: { interval: 60, range: 420, warn: 23, half: 70, radius: 380, hit: 20, push: 30, recover: 40 },
         moltenwave: { interval: 90, near: 380, far: 900, warn: 22, length: 800, width: 110, hit: 8, trail: 12 },
-        conduitvalve: { interval: 60, range: 900, warn: 20, length: 900, width: 44, lasts: 45, every: 10, hit: 2.5, sparkWarn: 15, sparkSpeed: 9, sparkHit: 4 },
-        uncast: { interval: 65, near: 450, far: 550, warn: 15, count: 3, gap: 10, radius: 26, speed: 12, hit: 7, slag: 3, overheat: 38 },
-        heatsink: { interval: 100, radius: 480, pull: .45, warn: 15, count: 4, speed: 9, hit: 4, quenchRadius: 420, quench: 20 },
+        conduitvalve: { interval: 60, range: 900, warn: 20, length: 900, width: 44, lasts: 45, every: 10, hit: 2.5, sparkWarn: 9, sparkSpeed: 12, sparkLife: 53, sparkHit: 4 },
+        uncast: { interval: 65, near: 450, far: 550, warn: 12, count: 3, gap: 10, radius: 26, speed: 14, life: 60, hit: 7, slag: 3, overheat: 38 },
+        heatsink: { interval: 100, radius: 480, pull: .45, warn: 9, count: 4, speed: 12, life: 53, hit: 4, quenchRadius: 420, quench: 20 },
     },
     // Boss moves: ticks, units/tick, radians and multiples of damage[rarity]. Cooldowns start at the warning.
     bossMoves: {
         near: 380, far: 1400, keep: 500, speed: 9, gap: [12,8,4], heavy: [3,4], rest: 45, vulnerable: .25,
         maxShots: 120, superShare: .7,
         fire: {
-            herald: { interval: [45,38,30], count: 3, spread: .15, speed: 22, hit: 3, warn: 13 },
-            guardian: { interval: [45,38,30], count: [3,3,5], spread: .15, speed: 22, hit: 3 },
-            summoner: { interval: [45,38,30], count: [3,4,5], gap: 3, speed: 22, hit: 2 },
-            defender: { interval: [45,38,32], count: [2,3,3], gap: 5, speed: 26, hit: 3 },
-            fallenOverlord: { interval: [40,34,28], superInterval: [40,36,32,28], count: 3, spread: .18, speed: 20, hit: 3 },
-            fallenBooster: { interval: [45,38,30], count: 3, spread: .13, speed: 24, hit: 3 },
-            icebreaker: { interval: [45,38,32], count: [2,2,3], gap: 5, speed: 24, hit: 3, warn: 12, twin: 30 },
-            forgeheart: { interval: [45,38,32], count: 3, spread: .14, speed: 22, hit: 3, warn: 12 },
+            herald: { interval: [45,38,30], count: 3, spread: .1, speed: 25, life: 75, hit: 4, warn: 13 },
+            guardian: { interval: [45,38,30], count: [3,3,5], spread: .1, speed: 25, life: 75, hit: 4 },
+            summoner: { interval: [45,38,30], count: [3,4,5], gap: 3, speed: 25, life: 75, hit: 3 },
+            defender: { interval: [45,38,32], count: [2,3,3], gap: 5, speed: 28, life: 79, hit: 4 },
+            fallenOverlord: { interval: [40,34,28], superInterval: [40,36,32,28], count: 3, spread: .1, speed: 23, life: 74, hit: 4 },
+            fallenBooster: { interval: [45,38,30], count: 3, spread: .1, speed: 28, life: 73, hit: 4 },
+            icebreaker: { interval: [45,38,32], count: [2,2,3], gap: 5, speed: 28, life: 73, hit: 4, warn: 12, twin: 30 },
+            forgeheart: { interval: [45,38,32], count: 3, spread: .1, speed: 25, life: 75, hit: 4, warn: 12 },
         },
         stillness: { distance: 160, wait: 75, repeat: 50, warn: 18, radius: 230, hit: 6 },
         seek: { speed: 14, lifetime: 140, health: 2.5, droneHit: 3, cubeHit: 3 },
@@ -486,7 +486,8 @@ export const EXPEDITION = {
         bladeHarm: [2,2,2,2,2,2,2,1.475], every: 20, summons: 2, recall: 500 },
     citadel: { superThresholds: [75,50,25],
         variants: ["ac","spike","megaTrapper"], wave: 5, recall: 68 },
-    ruins: { range: 1300, turn: .035, halfArc: Math.PI/3, salvo: 60, missileSpeed: 9, mineSpeed: 38, speed: 21, life: 85,
+    ruins: { range: 1300, turn: .035, halfArc: Math.PI/3, salvo: 60, missileSpeed: 12, missileLife: 64, mineSpeed: 38, speed: 21, life: 85,
+        shellSpeed: 26, shellLife: 69,
         weapons: ["trapper","factory","rocket","machinegun","hunter","destroyer","mortar","frost"], reload: 24, recall: 55, drones: 4, carrierCycle: 155, strafe: 5 },
     defender: { reduction: .8, halfArc: Math.PI/3 },
     // Speed per tick of what a breaking Marble throws back, before its knockback factor; friction makes ten times that way
@@ -497,7 +498,7 @@ export const EXPEDITION = {
     // `pull` is a share of what the tank itself can drive with
     snarevine: { range: 560, length: 750, warn: 15, hold: 50, rest: 75, pull: .65 },
     // `shore`: how far off the shore it cruises; `guns`: where they stand along the hull, in radii
-    gunboat: { range: 900, speed: 5, turn: .035, warn: 20, reload: 75, life: 55, shore: 150, guns: [-.55, 0, .55] },
+    gunboat: { range: 900, speed: 5, turn: .035, warn: 20, reload: 75, life: 44, shore: 150, guns: [-.55, 0, .55] },
     // Shots add `push` up to `speed`. From `fast` on it hurts, mobs `mobs` times as much as tanks
     boulder: { push: 4.5, speed: 16, friction: .985, fast: 5, bounce: .8, mobs: 3 },
     // One for the whole zone at a time. `pace`: its speed as a share of that of the tank behind it, but at least `speed`;
@@ -516,7 +517,7 @@ export const EXPEDITION = {
     // `keep`: how near and how far it wants a tank. A row of `count` blocks, each `block` wide, stands for `melt` ticks and
     // leaves `gap` free on all sides, more than the widest tank
     icewright: { range: 1100, keep: [550, 800], speed: 6, warn: 15, melt: 150, rest: 260, count: 4, block: 112, gap: 215,
-        reload: 65, life: 50 },
+        reload: 65, life: 40 },
     // It leaves mud every `step` units, for `lasts` ticks. By generation: `sizes`, `hp`; the last leaves no mud
     mudling: { range: 900, speed: 3, radius: 85, step: 95, lasts: 125, slow: .35, slowSec: 3, pieces: 2,
         sizes: [1, .72, .52], hp: [1, .45, .2], life: 750 },
@@ -575,7 +576,7 @@ export const EXPEDITION = {
     // Whatever moves a tank from outside never adds up to more than this share of its own drive
     maxPush: .75,
     ice: { radius: 450, duration: 50, slow: .4, cooldown: 100 },
-    venom: { interval: 50, count: 5, speed: 16, life: 70, poison: 3 },
+    venom: { interval: 50, count: 5, speed: 20, life: 56, poison: 3 },
     wyrm: { min: 6, max: 12, speed: 6 },
     summoner: { shieldCount: 8, radius: 325 },
     charge: { warn: 25, ticks: 20, speed: 36, cooldown: 100, spacing: 15 },
@@ -665,8 +666,31 @@ export const EXPEDITION = {
     // #142: Unusual through Ultra exceeded their time bands. Only body health may fall, by at most 40%.
     hp: [1, 1.32, 3, 9.6, 45, 330, 5400, 240000].map(n => n * 2.8),
     shotHp: [1, 2.5, 6.2, 16, 39, 98, 244, 610].map(n => n * 2.8),
-    // Match florr Hornet missiles: 0.5 × (5/3)^rarity hits from a Basic weapon of the same rarity.
-    roundHp: [1, 5, 25, 125, 625, 3125, 15625, 78125].map(n => n * 2.1725),
+    // Flying rounds double the base floor (4.345 * 5^r); mines and summons keep 2.1725 * 5^r.
+    roundHp: [4.345, 21.725, 108.625, 543.125, 2715.625, 13578.125, 67890.625, 339453.125],
+    unitRoundHp: [2.1725, 10.8625, 54.3125, 271.5625, 1357.8125, 6789.0625, 33945.3125, 169726.5625],
+    // Default look name for untagged `shell` rounds, by firing species.
+    shellLooks: {
+        square: "tile",
+        triangle: "dart",
+        hive: "stinger",
+        gunboat: "naval",
+        sandWyrm: "sand",
+        icewright: "snow",
+        sentry: "tracer",
+        carrier: "pellet",
+        fallenTank: "slug",
+        alphaPentagon: "facet",
+        minion: "pellet",
+        guardian: "kiteshield",
+        summoner: "glyph",
+        defender: "rivet",
+        fallenBooster: "flare",
+        fallenOverlord: "seal",
+        champion: "splinter",
+        icebreaker: "breaker",
+        forgeheart: "ingot",
+    },
     damage: [1, 3, 9, 27, 81, 243, 729, 2187],
     size: [1, 1.15, 1.35, 1.65, 2.3, 3.3, 4.8, 7],
     bossSize: [1, 1.1, 1.2, 1.35, 1.6, 1.95, 2.4, 3],
@@ -699,6 +723,7 @@ export const EXPEDITION = {
 
 /** Includes summoned units which collide as projectiles. Wards and Wyrm segments are ordinary bodies. */
 const shots = new Set<Species>(["shell", "bolt", "missile", "mine", "stone", "venomShot", "drone", "cube", "minion", "torpedo"]);
+const flyingRounds = new Set<Species>(["shell", "bolt", "stone", "venomShot", "torpedo", "missile"]);
 const fixedSize = new Set<Species>(["bolt", "blade", "egg", "rod", "icePillar"]);
 const compactUnits = new Set<Species>(["ward", "relay", "vent"]);
 /** Naturally huge or multi-segment elites use Boss-tier size scaling so they don't fill the screen. */
@@ -743,10 +768,20 @@ export function mobAuraRadius(kind: MobAuraKind, curSize: number): number {
     }
 }
 
+/** Default look name for a `shell` fired by `kind`, or `"plain"` when unmapped. */
+export function shellLook(kind: Species): string {
+    return (EXPEDITION.shellLooks as Partial<Record<Species, string>>)[kind] ?? "plain";
+}
+
+/** Minimum health floor for a projectile, mine, or summoned unit at `rarity`. */
+export function roundFloor(kind: Species, rarity: number): number {
+    return (flyingRounds.has(kind) ? EXPEDITION.roundHp : EXPEDITION.unitRoundHp)[rarity];
+}
+
 /** How many times the health its shape gives it a mob's shot, mine or drone really has. */
 export function roundThickness(kind: Species, rarity: number): number {
     if (!shots.has(kind)) return 1;
-    return Math.max(1, EXPEDITION.roundHp[rarity] / (EXPEDITION.species[kind].hp * EXPEDITION.shotHp[rarity]));
+    return Math.max(1, roundFloor(kind, rarity) / (EXPEDITION.species[kind].hp * EXPEDITION.shotHp[rarity]));
 }
 
 export function mobHealth(kind: Species, rarity: number): number {

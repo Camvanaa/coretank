@@ -339,7 +339,7 @@ class IronFlow extends Formation {
     }
 }
 
-const moltenRange = rules.uncast.speed*rules.life;
+const moltenRange = rules.uncast.speed*rules.uncast.life;
 const moltenRadius = (mob: Mob)=>rules.uncast.radius*catalog.shotSize[mob.rarity];
 
 /** Overlap the aim lines so even the last shot gets a full warning. */
@@ -356,13 +356,13 @@ class MoltenBurst extends Move {
         for (const side of i===count-1 ? [0,-1,1] : [0]) {
             const angle = heading+side*Math.PI/2, radius = side ? this.size("shell") : moltenRadius(this.mob);
             const from = this.edge(angle,radius), length = this.mob.reach(moltenRange,radius,from,angle);
-            if (length) paths.push({ from,angle,radius,side:!!side,mark:this.mark(`dash:${2*radius}`,from,length,angle,this.warn+1) });
+            if (length) paths.push({ from,angle,radius,side:!!side,mark:this.mark(`shot:${2*radius}`,from,length,angle,this.warn+1) });
         }
         this.volleys.push(paths);
     }
     protected override warning() { this.aimNext(); }
     protected override run(age: number) {
-        const { count,gap,hit,slag,speed } = rules.uncast;
+        const { count,gap,hit,slag,speed,life } = rules.uncast;
         this.aimNext();
         const paths = this.volleys[age/gap];
         if (!paths) return true;
@@ -373,7 +373,7 @@ class MoltenBurst extends Move {
         for (const {from,angle,radius,side,mark} of paths) {
             const length = mark.physicsData.size;
             mark.destroy(false);
-            const shot = this.round("shell",from,angle,side ? slag : hit,rules.life,side ? "slag" : "molten",this.target,radius);
+            const shot = this.round("shell",from,angle,side ? slag : hit,life,side ? "slag" : "molten",this.target,radius);
             if (shot) {
                 shot.onHullHit = this.intercept;
                 this.fly(shot,angle,speed,length);
@@ -405,10 +405,9 @@ class Overdrive extends SuperSkill {
         if (age%this.warn) return true;
         const intercept = oneImpact();
         for (const {from,angle,length,width} of this.paths) {
-            const shot = this.body("shell",from,angle,this.spec.hit,rules.life,width/2);
+            const shot = this.body("shell",from,angle,this.spec.hit,rules.uncast.life,width/2,"molten");
             if (shot) {
                 this.mob.setFree(shot);
-                shot.nameData.name += ":molten";
                 shot.onHullHit = intercept;
                 this.fly(shot,angle,rules.uncast.speed,length);
             }
@@ -664,14 +663,14 @@ class ValveJet extends Move {
         return true;
     }
     protected override run(age: number) {
-        const { width,lasts,every,hit,sparkWarn,sparkSpeed,sparkHit } = rules.conduitvalve, length = this.reachFor(rules.conduitvalve.length);
+        const { width,lasts,every,hit,sparkWarn,sparkSpeed,sparkLife,sparkHit } = rules.conduitvalve, length = this.reachFor(rules.conduitvalve.length);
         if (age===lasts-sparkWarn) {
-            const r = this.size("shell"), range = sparkSpeed*rules.life;
+            const r = this.size("shell"), range = sparkSpeed*sparkLife;
             for (let i=0;i<4;i++) {
                 const angle = this.base+(i+.5)*Math.PI/2, from = this.edge(angle,r);
                 const reach = this.mob.reach(range,r,from,angle);
                 if (reach>0) {
-                    this.mark(`dash:${2*r}`,from,reach,angle,sparkWarn);
+                    this.mark(`shot:${2*r}`,from,reach,angle,sparkWarn);
                     this.sparkPaths.push({ from,angle,length:reach,width:2*r });
                 }
             }
@@ -679,7 +678,7 @@ class ValveJet extends Move {
         if (age>=lasts) {
             const intercept = oneImpact();
             for (const { from,angle,length:span } of this.sparkPaths) {
-                const shot = this.round("shell",from,angle,sparkHit,rules.life,"spark");
+                const shot = this.round("shell",from,angle,sparkHit,sparkLife,"spark");
                 if (shot) {
                     shot.onHullHit = intercept;
                     this.fly(shot,angle,sparkSpeed,span);
@@ -765,7 +764,7 @@ class WheelJet extends SuperSkill {
     protected override end() { this.clearJets(); }
 }
 
-const sparkRange = rules.heatsink.speed*rules.life;
+const sparkRange = rules.heatsink.speed*rules.heatsink.life;
 
 class SparkBurst extends Move {
     public override get warn() { return rules.heatsink.warn; }
@@ -780,11 +779,11 @@ class SparkBurst extends Move {
         }
     }
     protected override run() {
-        const { speed,hit } = rules.heatsink;
+        const { speed,life,hit } = rules.heatsink;
         if (this.full(this.paths.length)) return true;
         const intercept = oneImpact();
         for (const { from,angle,length } of this.paths) {
-            const shot = this.round("shell",from,angle,hit,rules.life,"spark");
+            const shot = this.round("shell",from,angle,hit,life,"spark");
             if (shot) {
                 shot.onHullHit = intercept;
                 this.fly(shot,angle,speed,length);

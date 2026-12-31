@@ -1,17 +1,16 @@
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { drawAnthillWarning } from "./anthillWarnings";
+import { drawSingleAttackWarning, parsePitMark, SCRATCH_MARK, WARN_CONTROL, WARN_INK, WARN_SKILL, WARN_SKILL_HI } from "./attackWarnings";
 import { drawForgeWarning } from "./forgeWarnings";
 import { drawForgeHeartWarning } from "./forgeHeart";
 import { drawPyramidWarning } from "./pyramidWarnings";
 import { drawMobBody, mobBody, type BodyColors, type MobBody } from "./mobBodies";
 import { PIT_SHOTS } from "./pitGear";
-import { raceLane, type TrackSection } from "../../../shared/src/raceTrack";
-import { zoneMap } from "../../../shared/src/zoneMap";
 
 let net: MobBody | undefined;
-const curves = new Map<string,TrackSection[]>();
 
 const PI2 = Math.PI * 2;
+const TWO_SIDES = [0, Math.PI] as const;
 
 /** Local world units, facing right. The server sends the final footprint and the fraction of time elapsed. */
 export function drawPitWarning(
@@ -25,14 +24,19 @@ export function drawPitWarning(
     frozen = false,
     forge = false,
     anthill = false,
-    pyramid = false
+    pyramid = false,
+    scale = 0.38
 ) {
     if (drawAnthillWarning(ctx, name, length, age, now, calm, anthill)) return;
     if (drawForgeHeartWarning(ctx, name, length, age, now, calm, forge)) return;
-    const [, , kind, width, state] = name.split(":"), w = Number(width);
+    if (!parsePitMark(name, SCRATCH_MARK)) return;
+    const kind = SCRATCH_MARK.kind, width = SCRATCH_MARK.p3, state = SCRATCH_MARK.p4, w = SCRATCH_MARK.w;
 
-    if (drawForgeWarning(ctx, kind, width, state, length, age, now, calm, forge)) return;
+    if (drawForgeWarning(ctx, kind, width || undefined, state || undefined, length, age, now, calm, forge)) return;
     if (drawPyramidWarning(ctx, name, length, age, now, calm, pyramid)) return;
+
+    // Unified six-category attack warnings (shot, dash/curve, skill AoE, drop, control, spawn, neutral ring)
+    if (drawSingleAttackWarning(ctx, name, length, age, now, calm, scale)) return;
 
     // Stormheights-exclusive live / wire / status / residual / drum marks (old zone marks fall through untouched).
     if (kind === "sector" && state === "live") {
@@ -121,29 +125,27 @@ export function drawPitWarning(
     if (kind === "lane" && state === "wire") {
         const half = w / 2;
         ctx.save();
+        ctx.fillStyle = "rgba(241, 78, 84, 0.20)";
+        ctx.fillRect(0, -half, length, w);
         ctx.fillStyle = "rgba(241, 78, 84, 0.26)";
         ctx.fillRect(0, -half, length * Math.max(0, Math.min(1, age)), w);
-        ctx.strokeStyle = "#f14e54";
-        ctx.lineWidth = 3;
-        ctx.setLineDash([16, 10]);
-        ctx.strokeRect(0, -half, length, w);
-        // Center conductor guide line + end caps strictly inside the lane width
+        // Center bright conductor line (linear skill warning, no arrows)
         ctx.beginPath();
         ctx.moveTo(0, 0);
         ctx.lineTo(length, 0);
-        ctx.strokeStyle = "rgba(255, 224, 224, 0.85)";
-        ctx.lineWidth = 2.5;
-        ctx.setLineDash([10, 10]);
+        ctx.strokeStyle = WARN_INK;
+        ctx.lineWidth = Math.min(w * 0.24, 6);
         ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.strokeStyle = "#f14e54";
-        ctx.lineWidth = 3.5;
-        ctx.beginPath();
-        ctx.moveTo(0, -half);
-        ctx.lineTo(0, half);
-        ctx.moveTo(length, -half);
-        ctx.lineTo(length, half);
+        ctx.strokeStyle = WARN_SKILL_HI;
+        ctx.lineWidth = Math.min(w * 0.12, 2.8);
         ctx.stroke();
+        // Dark-outlined solid red outer border & end caps
+        ctx.strokeStyle = WARN_INK;
+        ctx.lineWidth = Math.min(w * 0.3, 6.5);
+        ctx.strokeRect(0, -half, length, w);
+        ctx.strokeStyle = WARN_SKILL;
+        ctx.lineWidth = Math.min(w * 0.15, 3.2);
+        ctx.strokeRect(0, -half, length, w);
         ctx.restore();
         return;
     }
@@ -179,18 +181,24 @@ export function drawPitWarning(
             ctx.lineWidth = 3.5;
             ctx.stroke();
         } else {
+            // Jammer / silence warning -> Control blue dashed rim + light fill
+            ctx.beginPath();
+            ctx.arc(0, 0, length, 0, PI2);
+            ctx.fillStyle = "rgba(76, 201, 240, 0.14)";
+            ctx.fill();
             ctx.beginPath();
             ctx.arc(0, 0, length * Math.max(0, Math.min(1, age)), 0, PI2);
-            ctx.fillStyle = "rgba(155, 167, 186, 0.24)";
+            ctx.fillStyle = "rgba(76, 201, 240, 0.18)";
             ctx.fill();
             ctx.beginPath();
             ctx.arc(0, 0, length, 0, PI2);
-            ctx.strokeStyle = "#344152";
-            ctx.lineWidth = 5;
-            ctx.setLineDash([18, 12]);
+            ctx.lineCap = "round";
+            ctx.setLineDash([18, 14]);
+            ctx.strokeStyle = WARN_INK;
+            ctx.lineWidth = 7.5;
             ctx.stroke();
-            ctx.strokeStyle = "#cfdbe8";
-            ctx.lineWidth = 2.5;
+            ctx.strokeStyle = WARN_CONTROL;
+            ctx.lineWidth = 3.5;
             ctx.stroke();
             ctx.setLineDash([]);
         }
@@ -313,10 +321,10 @@ export function drawPitWarning(
             // Exact final danger ring outside the 60° opening
             ctx.beginPath();
             ctx.arc(0, 0, length, half, PI2 - half);
-            ctx.strokeStyle = "#8a1e22";
-            ctx.lineWidth = 9;
+            ctx.strokeStyle = WARN_INK;
+            ctx.lineWidth = 10;
             ctx.stroke();
-            ctx.strokeStyle = "#f14e54";
+            ctx.strokeStyle = WARN_SKILL;
             ctx.lineWidth = 5;
             ctx.stroke();
             // High-contrast 60° safe exit arc + boundary pillar ticks (readable even on copperfield green)
@@ -374,7 +382,7 @@ export function drawPitWarning(
         return;
     }
 
-    ctx.strokeStyle = ctx.fillStyle = "#f14e54";
+    ctx.strokeStyle = ctx.fillStyle = WARN_SKILL;
     ctx.lineWidth = 3;
     ctx.beginPath();
     if (kind === "blade") {
@@ -386,58 +394,6 @@ export function drawPitWarning(
         const step = EXPEDITION.wraith.speed;
         ctx.globalAlpha = .85;
         ctx.fillRect(Math.max(0,length*age-step),-w/2,Math.min(step,length),w);
-    } else if (kind === "bash" || kind === "sector") {
-        const half = kind === "sector" ? w * Math.PI / 180 : EXPEDITION.superSkills.shieldBearer.half;
-        ctx.moveTo(0,0);
-        ctx.arc(0,0,length,-half,half);
-        ctx.closePath();
-        ctx.globalAlpha = .85;
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(0,0);
-        ctx.arc(0,0,length*age,-half,half);
-        ctx.globalAlpha = .28;
-        ctx.fill();
-    } else if (kind === "curve") {
-        const parts = name.split(":");
-        const x = w, y = Number(parts[4]), cw = Number(parts[5]) || EXPEDITION.superSkills.chariot.width;
-        if (!Number.isFinite(x + y)) return;
-        let path = curves.get(name);
-        if (!path) {
-            path = raceLane(zoneMap("colosseum"), { x, y }, cw);
-            if (curves.size >= 32) curves.clear();
-            curves.set(name, path);
-        }
-        if (!path.length) return;
-        const strip = (points: TrackSection[],last: number) => {
-            ctx.beginPath();
-            ctx.moveTo(points[0].inner.x-x,points[0].inner.y-y);
-            for (let i=1;i<=last;i++) ctx.lineTo(points[i].inner.x-x,points[i].inner.y-y);
-            for (let i=last;i>=0;i--) ctx.lineTo(points[i].outer.x-x,points[i].outer.y-y);
-            ctx.closePath();
-        };
-        strip(path,path.length-1);
-        ctx.globalAlpha = .85;
-        ctx.stroke();
-        strip(path,Math.round((path.length-1)*Math.min(1,Math.max(0,age))));
-        ctx.globalAlpha = .28;
-        ctx.fill();
-    } else if (kind === "band") {
-        const inner = length*w/100;
-        const band = (outer: number) => {
-            ctx.beginPath();
-            ctx.arc(0,0,outer,0,2*Math.PI);
-            if (inner) {
-                ctx.moveTo(inner,0);
-                ctx.arc(0,0,inner,0,2*Math.PI,true);
-            }
-        };
-        band(length);
-        ctx.globalAlpha = .85;
-        ctx.stroke();
-        band(inner+(length-inner)*age);
-        ctx.globalAlpha = .28;
-        ctx.fill("evenodd");
     } else if (kind === "wave" && (width === "track" || width === "course")) {
         const ice = EXPEDITION.superSkills.iceskiff;
         const trackW = Number(state) || ice.width;
@@ -456,30 +412,29 @@ export function drawPitWarning(
             ctx.lineWidth = trackW;
             ctx.stroke();
 
-            // Crisp dashed outer & inner danger edges strictly on the exact hitbox bounds
-            ctx.setLineDash([20, 12]);
-            for (const r of [innerR + 2, outerR - 2]) {
+            // Crisp outer & inner danger edges strictly on the exact hitbox bounds
+            for (let ri = 0; ri < 2; ri++) {
+                const r = ri === 0 ? innerR + 2 : outerR - 2;
                 ctx.beginPath();
                 ctx.arc(0, 0, r, 0, arcRad);
-                ctx.strokeStyle = "#8a1e22";
-                ctx.lineWidth = 6;
+                ctx.strokeStyle = WARN_INK;
+                ctx.lineWidth = 6.5;
                 ctx.stroke();
-                ctx.strokeStyle = "#f14e54";
-                ctx.lineWidth = 3;
+                ctx.strokeStyle = WARN_SKILL;
+                ctx.lineWidth = 3.2;
                 ctx.stroke();
             }
-            ctx.setLineDash([]);
 
             // Radial start/end boundary caps at 0 and 270°
             ctx.beginPath();
-            for (const a of [0, arcRad]) {
-                ctx.moveTo(innerR * Math.cos(a), innerR * Math.sin(a));
-                ctx.lineTo(outerR * Math.cos(a), outerR * Math.sin(a));
-            }
-            ctx.strokeStyle = "#8a1e22";
+            ctx.moveTo(innerR, 0);
+            ctx.lineTo(outerR, 0);
+            ctx.moveTo(innerR * Math.cos(arcRad), innerR * Math.sin(arcRad));
+            ctx.lineTo(outerR * Math.cos(arcRad), outerR * Math.sin(arcRad));
+            ctx.strokeStyle = WARN_INK;
             ctx.lineWidth = 6.5;
             ctx.stroke();
-            ctx.strokeStyle = "#f14e54";
+            ctx.strokeStyle = WARN_SKILL;
             ctx.lineWidth = 3.2;
             ctx.stroke();
 
@@ -497,10 +452,10 @@ export function drawPitWarning(
                 ctx.moveTo(cx - tx * 16 - rx * 16, cy - ty * 16 - ry * 16);
                 ctx.lineTo(cx + tx * 12, cy + ty * 12);
                 ctx.lineTo(cx - tx * 16 + rx * 16, cy - ty * 16 + ry * 16);
-                ctx.strokeStyle = "rgba(138, 30, 34, 0.72)";
+                ctx.strokeStyle = WARN_INK;
                 ctx.lineWidth = 7;
                 ctx.stroke();
-                ctx.strokeStyle = "rgba(255, 214, 214, 0.85)";
+                ctx.strokeStyle = WARN_SKILL_HI;
                 ctx.lineWidth = 3;
                 ctx.stroke();
             }
@@ -657,10 +612,10 @@ export function drawPitWarning(
                 // Exact final danger fog-wall arcs outside the two 50° gaps
                 ctx.beginPath();
                 ctx.arc(0, 0, length, a + half, a + Math.PI - half);
-                ctx.strokeStyle = "#8a1e22";
-                ctx.lineWidth = 10;
+                ctx.strokeStyle = WARN_INK;
+                ctx.lineWidth = 10.5;
                 ctx.stroke();
-                ctx.strokeStyle = "#f14e54";
+                ctx.strokeStyle = WARN_SKILL;
                 ctx.lineWidth = 5.5;
                 ctx.stroke();
                 // High-contrast 50° safe-exit arcs + pillar edge ticks
@@ -764,43 +719,45 @@ export function drawPitWarning(
         if (preview) {
             const clampedAge = Math.max(0.06, Math.min(1, age));
             const progR = Math.max(18, length * clampedAge);
-            for (const a of [0, Math.PI]) {
+            for (let si = 0; si < TWO_SIDES.length; si++) {
+                const a = TWO_SIDES[si];
                 // 1. Approaching inner wave front at `length * age` so two-stage Guardian waves separate into two concentric rings
                 ctx.beginPath();
                 ctx.arc(0, 0, progR, a + half, a + Math.PI - half);
-                ctx.strokeStyle = "rgba(24, 32, 38, 0.58)";
+                ctx.strokeStyle = WARN_INK;
                 ctx.lineWidth = 8.5;
                 ctx.stroke();
-                ctx.strokeStyle = "rgba(255, 102, 92, 0.78)";
+                ctx.strokeStyle = "rgba(241, 78, 84, 0.82)";
                 ctx.lineWidth = 4.5;
                 ctx.stroke();
 
                 // 2. High-contrast outer reach boundary
                 ctx.beginPath();
                 ctx.arc(0, 0, length, a + half, a + Math.PI - half);
-                ctx.strokeStyle = "rgba(24, 32, 38, 0.72)";
-                ctx.lineWidth = 8;
+                ctx.strokeStyle = WARN_INK;
+                ctx.lineWidth = 8.5;
                 ctx.stroke();
-                ctx.strokeStyle = "#ff4d54";
-                ctx.lineWidth = 4;
+                ctx.strokeStyle = WARN_SKILL;
+                ctx.lineWidth = 4.2;
                 ctx.stroke();
 
                 // 3. Outlined safe-gap arc + radial gate ticks + outward directional chevron on the approaching ring
                 ctx.beginPath();
                 ctx.arc(0, 0, length, a - half, a + half);
-                ctx.strokeStyle = "#182026";
+                ctx.strokeStyle = WARN_INK;
                 ctx.lineWidth = 13;
                 ctx.stroke();
                 ctx.strokeStyle = "#9eff7a";
                 ctx.lineWidth = 7.5;
                 ctx.stroke();
 
-                for (const edge of [a - half, a + half]) {
+                for (let ei = -1; ei <= 1; ei += 2) {
+                    const edge = a + ei * half;
                     const c = Math.cos(edge), s = Math.sin(edge);
                     ctx.beginPath();
                     ctx.moveTo((length - 20) * c, (length - 20) * s);
                     ctx.lineTo((length + 14) * c, (length + 14) * s);
-                    ctx.strokeStyle = "#182026";
+                    ctx.strokeStyle = WARN_INK;
                     ctx.lineWidth = 7.5;
                     ctx.stroke();
                     ctx.strokeStyle = "#ffffff";
@@ -817,7 +774,7 @@ export function drawPitWarning(
                     ctx.moveTo(baseR * mc - 13 * px, baseR * ms - 13 * py);
                     ctx.lineTo(tipR * mc, tipR * ms);
                     ctx.lineTo(baseR * mc + 13 * px, baseR * ms + 13 * py);
-                    ctx.strokeStyle = "#182026";
+                    ctx.strokeStyle = WARN_INK;
                     ctx.lineWidth = 7.5;
                     ctx.stroke();
                     ctx.strokeStyle = "#b8ff8c";
@@ -827,13 +784,14 @@ export function drawPitWarning(
             }
         } else {
             const liveR = Math.max(0, length * age);
-            for (const a of [0, Math.PI]) {
+            for (let si = 0; si < TWO_SIDES.length; si++) {
+                const a = TWO_SIDES[si];
                 ctx.beginPath();
                 ctx.arc(0, 0, liveR, a + half, a + Math.PI - half);
                 ctx.strokeStyle = "rgba(24, 32, 38, 0.78)";
                 ctx.lineWidth = 14;
                 ctx.stroke();
-                ctx.strokeStyle = "#f14e54";
+                ctx.strokeStyle = WARN_SKILL;
                 ctx.lineWidth = 8.5;
                 ctx.stroke();
                 ctx.strokeStyle = "#ffd6d8";
@@ -848,16 +806,10 @@ export function drawPitWarning(
         ctx.scale(r,r);
         ctx.globalAlpha = .8;
         drawMobBody(ctx, net ??= PIT_SHOTS.net(), 5/r, colors);
-    } else if (kind === "follow" || kind === "aim") {
-        ctx.lineWidth = kind === "aim" ? 5 : 2;
-        ctx.globalAlpha = kind === "aim" ? .85 : .45;
-        ctx.moveTo(0,0);
-        ctx.lineTo(length,0);
-        ctx.stroke();
-    } else if (kind === "beat" || kind === "ring" || kind === "call") {
-        ctx.globalAlpha = kind === "beat" ? .5 : .55;
-        if (kind === "beat") ctx.strokeStyle = "#d19a3f";
-        ctx.arc(0,0,kind === "beat" ? length*age : length,0,2*Math.PI);
+    } else if (kind === "beat") {
+        ctx.globalAlpha = .5;
+        ctx.strokeStyle = "#d19a3f";
+        ctx.arc(0,0,length*age,0,2*Math.PI);
         ctx.stroke();
     } else if (kind === "spear") {
         ctx.fillStyle = "#ffffff";
@@ -873,24 +825,5 @@ export function drawPitWarning(
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
-    } else {
-        // An afterimage of a Wraith
-        if (width === "echo") ctx.strokeStyle = ctx.fillStyle = "#a06bff";
-        if (kind === "circle") ctx.arc(0,0,length,0,2*Math.PI);
-        else if (kind === "dash") ctx.roundRect(-w/2,-w/2,length+w,w,w/2);
-        else if (kind === "lane") ctx.rect(0,-w/2,length,w);
-        else return;
-        ctx.globalAlpha = .85;
-        ctx.stroke();
-        ctx.globalAlpha = .28;
-        if (kind === "circle") {
-            ctx.beginPath();
-            ctx.arc(0,0,length*age,0,2*Math.PI);
-            ctx.fill();
-        } else {
-            ctx.clip();
-            const cap = kind === "dash" ? w/2 : 0;
-            ctx.fillRect(-cap,-w/2,(length+2*cap)*age,w);
-        }
     }
 }

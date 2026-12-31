@@ -154,10 +154,9 @@ export class Mirror extends Mob {
         if (this.jammed || this.returning) return;
         for (const shot of this.summons) if (!alive(shot)) this.setFree(shot);
         if (this.summons.size >= this.shotLimit) return;
-        const shard = this.shot(angle, "shell", catalog.mirror.speed);
+        const shard = this.shot(angle, "shell", catalog.mirror.speed, "glass");
         shard.positionData.x = x;
         shard.positionData.y = y;
-        shard.nameData.name += ":glass";
         shard.lasts(catalog.mirror.life);
     }
 
@@ -417,7 +416,7 @@ export class Stone extends CitadelMob {
         if (!this.hash) return;
         if (this.zone.domeGrid.freeWay(fromX,fromY,x,y) < 1 || this.zone.map.walls.isWall(x,y) || solidContact(this.game,x,y,0)) return this.destroy(false);
         this.way = { from: { x: fromX, y: fromY }, to: { x, y }, since: this.game.tick };
-        if (cancellable && this.master) this.landing = new Mark(this.zone,"circle",this.way.to,radius,0,flight,this.master);
+        if (cancellable && this.master) this.landing = new Mark(this.zone,"circle:drop",this.way.to,radius,0,flight,this.master);
         else markLanding(this, this.way.to, radius, flight);
     }
 

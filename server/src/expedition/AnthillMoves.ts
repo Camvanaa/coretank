@@ -130,7 +130,7 @@ class AcidLob extends Move {
         this.mob.positionData.angle = this.mob.aim(this.target);
         (this.mob as AcidAnt).showAction("spit");
         for (let i = 0; i < this.sites.length; i++) {
-            this.circle(this.sites[i], rules.acidant.radius, this.warn);
+            this.circle(this.sites[i], rules.acidant.radius, this.warn, "drop");
         }
     }
 
@@ -147,7 +147,7 @@ class AcidLob extends Move {
             if (!shot) continue;
             shot.elementMove = "acidant:acid";
             shot.sweep(true);
-            const mark = new Mark(this.zone, "circle", p, radius, 0, flight, this.mob);
+            const mark = new Mark(this.zone, "circle:drop", p, radius, 0, flight, this.mob);
             const prevEnd = shot.onRoundEnd;
             shot.onRoundEnd = () => {
                 prevEnd?.();
@@ -284,7 +284,7 @@ class ThrowLeaf extends Move {
                     const sa = angle + shardAngles[i] * rad;
                     const sf = this.edge(sa, sr);
                     const slen = this.mob.reach(range, sr, sf, sa);
-                    if (slen > 0) this.shardMarks.push(new Mark(this.zone, `dash:${2 * sr}`, sf, slen, sa, ticks, this.mob));
+                    if (slen > 0) this.shardMarks.push(new Mark(this.zone, `shot:${2 * sr}`, sf, slen, sa, ticks, this.mob));
                 }
             }
 
@@ -628,7 +628,7 @@ class AcidDeluge extends SuperSkill {
             const p = offset(this.origin, a, d);
             if (this.blocked(p, 0, true) || !this.mob.clearPath(this.origin, p)) continue;
             sites.push(p);
-            this.circle(p, radius, this.warn);
+            this.circle(p, radius, this.warn, "drop");
         }
         this.waves[waveIndex] = sites;
     }
@@ -641,13 +641,12 @@ class AcidDeluge extends SuperSkill {
         const struck = new WeakSet<LivingEntity>();
         for (let i = 0; i < sites.length; i++) {
             const p = sites[i];
-            const shot = this.body("shell", from, toward(from, p), hit, flight + 2, r);
+            const shot = this.body("shell", from, toward(from, p), hit, flight + 2, r, "acidglob");
             if (!shot) continue;
             this.mob.setFree(shot);
-            shot.nameData.name += ":acidglob";
             shot.elementMove = "acidant:deluge";
             shot.sweep(true);
-            const mark = new Mark(this.zone, "circle", p, radius, 0, flight, this.mob);
+            const mark = new Mark(this.zone, "circle:drop", p, radius, 0, flight, this.mob);
             shot.onRoundEnd = () => {
                 if (mark.hash) mark.destroy(false);
             };
@@ -786,9 +785,8 @@ class LeafCyclone extends SuperSkill {
 
         for (let i = 0; i < this.lanes3.length; i++) {
             const { from, angle, length, width } = this.lanes3[i];
-            const disc = this.body("shell", from, angle, hit, 2 * Math.ceil(length / speed) + 4, width / 2);
+            const disc = this.body("shell", from, angle, hit, 2 * Math.ceil(length / speed) + 4, width / 2, "leafshield");
             if (!disc) continue;
-            disc.nameData.name += ":leafshield";
             disc.elementMove = "leafcutter:leaf";
             disc.orbiting = disc.hasCustomCollision = true;
             disc.damageReduction = 0;
@@ -859,10 +857,9 @@ class LeafCyclone extends SuperSkill {
             const intercept = oneImpact();
             for (let i = 0; i < shards; i++) {
                 const a = base + (i * turn) / shards;
-                const shot = this.body("shell", this.edge(a, r), a, shardHit, shardLife, r);
+                const shot = this.body("shell", this.edge(a, r), a, shardHit, shardLife, r, "leafshard");
                 if (shot) {
                     this.mob.setFree(shot);
-                    shot.nameData.name += ":leafshard";
                     shot.elementMove = "leafcutter:shard";
                     shot.onHullHit = intercept;
                     this.fly(shot, a, shardSpeed, shardSpeed * shardLife);

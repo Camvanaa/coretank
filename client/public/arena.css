@@ -3048,6 +3048,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     pointer-events: auto;
 }
 #arena-hud .zone-task[hidden] { display: none; }
+#arena-hud .zone-task.zone-track { color: #c8f1ff; }
 #arena-hud .zone-task-mark {
     flex: none;
     width: .52em;
@@ -3057,6 +3058,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     background: #ffb830;
     transform: rotate(45deg);
 }
+#arena-hud .zone-task-mark.is-track { background: #5fd8ff; }
 #arena-hud .zone-task-text { min-width: 0; overflow-wrap: anywhere; }
 @media (hover: hover) and (pointer: fine) {
     #arena-hud .zone-task:hover { filter: brightness(1.1); }
@@ -7407,6 +7409,7 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; 
     #arena-hud .zone-story-title { font-size: 12px; }
     #arena-hud .zone-story-body { font-size: 13px; line-height: 1.3; }
     #arena-hud .zone-task { max-width: 136px; font-size: 11px; }
+    #arena-hud:has(.zone-track:not([hidden])) .zone-task:not(.zone-track) { display: none; }
     #arena-hud .vt-mates { gap: 4px; }
     #arena-hud .vt-card.is-mate { --portrait: 1.8em; }
     #arena-hud:has(.zone-story:not([hidden])) .ah-chat:not(:focus-within) .ah-chat-log { visibility: hidden; }
@@ -8402,6 +8405,7 @@ html[data-ui="arena"][data-motion="off"] #arena-hud .wp-dot { transition: none; 
         width: min(136px, 30vw - 98px);
         padding: 2px 4px;
     }
+    #arena-hud:has(.zone-track:not([hidden])) .zone-task:not(.zone-track) { display: none; }
     #arena-hud .zone-boss { width: 38%; }
     #arena-hud.has-zone-boss:has(.zone-story:not([hidden])) .zone-boss-banner { display: none; }
     #arena-hud .zone-story { max-width: min(38%, 100% - 2 * clamp(14px, 10%, 100px) - var(--stick) - 256px); }

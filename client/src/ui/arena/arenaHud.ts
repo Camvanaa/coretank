@@ -517,7 +517,7 @@ export class ArenaHud {
             onModalOpen: () => this.input?.resetHeld(),
         });
         this.invites = new SquadInvites(this.net, this.renderer, (text) => this.expedition.notice(text, 2));
-        this.tr = el("div", "ah-tr", {}, [this.mapBox, this.expedition.title, this.expedition.mazeTimer.root, this.spiral.minimapSub, this.players, this.expedition.storyTask, this.board, this.damageMeterPanel.root]);
+        this.tr = el("div", "ah-tr", {}, [this.mapBox, this.expedition.title, this.expedition.mazeTimer.root, this.spiral.minimapSub, this.players, this.expedition.storyTask, this.expedition.storyTrack, this.board, this.damageMeterPanel.root]);
         this.mapBox.hidden = this.players.hidden = this.board.hidden = true;
 
         this.toasts = el("div", "ah-toasts", { "aria-live": "polite" });
@@ -820,6 +820,7 @@ export class ArenaHud {
             this.spiral.minimapSub,
             this.players,
             this.expedition.storyTask,
+            this.expedition.storyTrack,
             this.board,
             this.damageMeterPanel.root,
         ];
@@ -1235,7 +1236,7 @@ export class ArenaHud {
         if (!this.mapBox.hidden && this.mapBox.offsetWidth > 0 && this.mapBox.offsetHeight > 0) {
             const left = this.tr.offsetLeft + this.mapBox.offsetLeft;
             let bottom = this.tr.offsetTop + this.mapBox.offsetTop + this.mapBox.offsetHeight;
-            for (const line of [this.expedition.title, this.expedition.mazeTimer.root, this.spiral.minimapSub, this.players, this.expedition.storyTask]) {
+            for (const line of [this.expedition.title, this.expedition.mazeTimer.root, this.spiral.minimapSub, this.players, this.expedition.storyTask, this.expedition.storyTrack]) {
                 if (!line.hidden && line.offsetHeight > 0) bottom = Math.max(bottom, this.tr.offsetTop + line.offsetTop + line.offsetHeight);
             }
             this.renderer.setLeaderArrowAvoidTopRight(left, bottom);

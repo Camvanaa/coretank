@@ -58,7 +58,7 @@ class ScarabSwarm extends PharaohMove {
                 const p = offset(this.origin, base + shift, away);
                 if (this.blocked(p, r) || !this.mob.clearPath(this.origin, p) || this.spots.some(q => distance(p, q) < 2 * r)) continue;
                 this.spots.push(p);
-                this.circle(p, r);
+                this.circle(p, r, this.warn, "spawn");
                 break;
             }
         }
@@ -559,7 +559,7 @@ export class SecondDynasty extends SuperSkill {
                 if (this.blocked(from, r, true) || !pillar.clearPath(at(pillar), from)) continue;
                 const len = pillar.reach(range, r, from, angle);
                 if (!len) continue;
-                this.mark(`dash:${2 * r}`, from, len, angle, diskWarn);
+                this.mark(`shot:${2 * r}`, from, len, angle, diskWarn);
                 this.diskPreviews.push({ pillar, line: { from, angle, length: len, width: 2 * r }, fireAt });
             }
         }
@@ -569,9 +569,8 @@ export class SecondDynasty extends SuperSkill {
         const intercept = oneImpact();
         for (const { pillar, line } of due) {
             if (!alive(pillar)) continue;
-            const shot = this.body("shell", line.from, line.angle, dynasty.diskHit, catalog.ruins.life);
+            const shot = this.body("shell", line.from, line.angle, dynasty.diskHit, catalog.ruins.life, undefined, "sundisk");
             if (!shot) continue;
-            shot.nameData.name += ":sundisk";
             shot.onHullHit = intercept;
             this.fly(shot, line.angle, dynasty.diskSpeed, line.length);
         }

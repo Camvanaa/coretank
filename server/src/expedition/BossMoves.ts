@@ -45,16 +45,16 @@ export abstract class Move extends RoundAttack {
     protected override hit(tank: LivingEntity, hit: number, from: GroundSpot = at(this.mob), moveKind?: string) {
         return super.hit(tank,hit*this.brain.damageShare,from,moveKind);
     }
-    protected override body(...[kind,p,angle,hit,life,radius]: Parameters<RoundAttack["body"]>) {
-        return super.body(kind,p,angle,hit*this.brain.damageShare,life,radius);
+    protected override body(...[kind,p,angle,hit,life,radius,look]: Parameters<RoundAttack["body"]>) {
+        return super.body(kind,p,angle,hit*this.brain.damageShare,life,radius,look);
     }
     protected push(tank: LivingEntity, force: number) {
         const angle = this.mob.aim(tank);
         tank.applyExternalKnockback(force*Math.cos(angle),force*Math.sin(angle));
     }
     protected muzzle(angle: number, centre = this.origin) { return offset(centre,angle,this.mob.physicsData.size+rules.muzzle); }
-    protected bullet(angle: number, speed: number, hit: number, p = this.muzzle(angle), life: number = catalog.ruins.life, radius = this.size("shell")) {
-        const shot = this.body("shell",p,angle,hit,life,radius);
+    protected bullet(angle: number, speed: number, hit: number, p = this.muzzle(angle), life: number = catalog.ruins.life, radius = this.size("shell"), look = "") {
+        const shot = this.body("shell",p,angle,hit,life,radius,look);
         if (shot) this.fly(shot,angle,speed,speed*life);
         return shot;
     }
@@ -87,6 +87,7 @@ export abstract class Move extends RoundAttack {
 interface FlatFireSpec {
     count: number;
     speed: number;
+    life?: number;
     hit: number;
     gap?: number;
     spread?: number;
@@ -109,7 +110,7 @@ class FlatFire extends RoundAttack {
     }
     protected begin() {
         if (!this.warn) return;
-        const { count,speed,spread,twin,gap = 0 } = this.spec, reach = speed*catalog.ruins.life, r = this.size("shell"), centre = this.heading();
+        const { count,speed,spread,twin,gap = 0 } = this.spec, life = this.spec.life ?? catalog.ruins.life, reach = speed*life, r = this.size("shell"), centre = this.heading();
         const muzzle = offset(this.origin,centre,this.mob.physicsData.size+rules.muzzle);
         for (let i=0;i<count;i++) {
             if (twin===undefined) {
@@ -118,7 +119,7 @@ class FlatFire extends RoundAttack {
                 continue;
             }
             const from = offset(muzzle,centre+Math.PI/2,i%2 ? twin : -twin), length = this.mob.reach(reach,r,from,centre);
-            this.mark(`dash:${2*r}`,from,length,centre,this.warn+i*gap);
+            this.mark(`shot:${2*r}`,from,length,centre,this.warn+i*gap);
             this.paths.push({from,angle:centre,length,width:2*r});
         }
     }
@@ -126,7 +127,7 @@ class FlatFire extends RoundAttack {
         return this.lead ? this.mob.lead(this.target,this.spec.speed,this.warn,at(this.mob)) : this.mob.aim(this.target);
     }
     private shot(angle: number, line?: Lane) {
-        const life = catalog.ruins.life, p = line?.from ?? offset(at(this.mob),angle,this.mob.physicsData.size+rules.muzzle);
+        const life = this.spec.life ?? catalog.ruins.life, p = line?.from ?? offset(at(this.mob),angle,this.mob.physicsData.size+rules.muzzle);
         const shot = this.body(this.spec.kind,p,angle,this.spec.hit*this.brain.damageShare,life);
         if (shot) this.fly(shot,angle,this.spec.speed,line?.length ?? this.spec.speed*life);
     }
@@ -144,8 +145,9 @@ class FlatFire extends RoundAttack {
     }
     protected override strike() {
         if (this.warn && this.spec.spread !== undefined) {
+            const life = this.spec.life ?? catalog.ruins.life;
             if (this.brain.present(this.target)) signalShots(this.paths,this.spec.speed,this.spec.hit*this.brain.damageShare,
-                (line,hit)=>this.body("shell",line.from,line.angle,hit,catalog.ruins.life), this.fly.bind(this),
+                (line,hit)=>this.body("shell",line.from,line.angle,hit,life), this.fly.bind(this),
                 this.mob.kind==="herald" ? "signal" : this.mob.kind==="antqueen" ? "acidshot" : this.mob.kind==="pharaoh" ? "sundisk" : "");
             return false;
         }
@@ -214,7 +216,7 @@ class Barrage extends Move {
             if (d*side>=first && d*side<first+gap) continue;
             const p = offset(this.muzzle(angle),angle+Math.PI/2,d*spacing);
             if (!this.mob.clearPath(this.origin,p)) continue;
-            const line = this.lane(p,angle,speed*life,spacing);
+            const line = this.lane(p,angle,speed*life,spacing,this.warn,"shot");
             if (line.length) this.paths.push(line);
         }
     }
@@ -313,7 +315,7 @@ class Rotation extends Move {
         this.heading = this.angle;
         this.direction = this.zone.random()<.5 ? -1 : 1;
         const { arms,width } = summoner.rotation, length = this.reachFor(summoner.rotation.length);
-        for (let i=0;i<(this.mob.phase>=2 ? arms : 1);i++) this.lane(this.origin,this.heading+i*Math.PI,length,width,this.warn);
+        for (let i=0;i<(this.mob.phase>=2 ? arms : 1);i++) this.lane(this.origin,this.heading+i*Math.PI,length,width,this.warn,"shot");
     }
     protected override run(age: number) {
         const { lasts,interval,turn,arms,speed,life,hit } = summoner.rotation;
@@ -378,7 +380,7 @@ class Wyrm extends Move {
         if (!want) return;
         const r = mobRadius("sandWyrm", this.childRarity);
         this.spots = this.places(this.origin, this.mob.physicsData.size + r, r, want, attempts);
-        for (const spot of this.spots) this.circle(spot, r);
+        for (const spot of this.spots) this.circle(spot, r, this.warn, "spawn");
     }
     protected override strike() {
         const { attempts, limit } = summoner.wyrm, rarity = this.childRarity;
@@ -415,7 +417,7 @@ class Traps extends Move {
             if (!shell) continue;
             this.shells.push(shell);
             this.sites.push(p);
-            this.circle(p,radius);
+            this.circle(p,radius,this.warn,"drop");
         }
     }
     protected override strike() {
@@ -452,7 +454,7 @@ class Cannon extends Move {
                 aim.mark.positionData.angle = aim.angle;
                 aim.mark.physicsData.size = length;
             }
-            if (age===follow) aim.mark = this.mark(`dash:${2*radius}`,this.origin,length,aim.angle,warn);
+            if (age===follow) aim.mark = this.mark(`shot:${2*radius}`,this.origin,length,aim.angle,warn);
             if (age===this.warn && aim.mark) {
                 const shot = this.bullet(aim.angle,speed,hit,this.origin,catalog.ruins.life,radius);
                 if (shot) {
@@ -857,7 +859,7 @@ class Basic extends Move {
 class Net extends Move {
     private centre = at(this.target);
     public override get warn() { return catalog.retiarius.warn; }
-    protected override begin() { this.circle(this.centre,catalog.champion.radius); }
+    protected override begin() { this.circle(this.centre,catalog.champion.radius,this.warn,"hold"); }
     protected override strike() { this.pit.landNet(this.centre,catalog.champion.radius); return false; }
 }
 
@@ -871,7 +873,7 @@ class SpearThrow extends Jump {
     protected override begin() {
         const length = this.reachFor(champion.spear.length), angle = this.mob.positionData.angle = this.angle;
         const reach = this.mob.reach(length,this.mob.physicsData.size,this.origin,angle,true);
-        this.line = this.lane(this.origin,angle,reach,this.size("bolt")*2);
+        this.line = this.lane(this.origin,angle,reach,this.size("bolt")*2,this.warn,"shot");
     }
     protected override strike() {
         const { speed,hit } = champion.spear;
@@ -935,9 +937,8 @@ class Reflect extends Move {
         this.pit.reflect((p,angle)=>{
             for (const shot of shards) if (!alive(shot)) shards.delete(shot);
             if (shards.size>=catalog.mirror.most) return;
-            const shard = this.bullet(angle,catalog.mirror.speed,catalog.species.shell.damage,p,catalog.mirror.life);
+            const shard = this.bullet(angle,catalog.mirror.speed,catalog.species.shell.damage,p,catalog.mirror.life,undefined,"glass");
             if (!shard) return;
-            shard.nameData.name += ":glass";
             shards.add(shard);
         });
     }
@@ -1000,7 +1001,7 @@ function signalShots(paths: Lane[],speed: number,hit: number,make: (path: Lane,h
     for (const path of paths) {
         const shot = make(path,hit);
         if (!shot) continue;
-        if (look) shot.nameData.name += `:${look}`;
+        if (look) shot.setLook(look);
         shot.onHullHit = intercept;
         fly(shot,path.angle,speed,path.length);
     }
@@ -1073,7 +1074,7 @@ class DeckGuns extends Move {
             const p = offset(at(tank),this.mob.aim(tank),side*spread);
             if (this.blocked(p,0,true) || !this.mob.clearPath(this.origin,p)) continue;
             this.sites.push(p);
-            this.circle(p,radius);
+            this.circle(p,radius,this.warn,"drop");
             this.lob(this.origin,p,this.warn);
         }
     }
@@ -1334,7 +1335,7 @@ class Fracture extends RoundAttack {
                 const length = this.mob.reach(speed*life,r,p,angle);
                 if (!length) continue;
                 paths.push({from:p,angle,length,width:r*2});
-                marks.push(this.mark(`dash:${r*2}`,p,length,angle,this.warn));
+                marks.push(this.mark(`shot:${r*2}`,p,length,angle,this.warn));
             }
             this.lines.set(block,paths);
             block.onRoundEnd = ()=>{
@@ -1349,9 +1350,8 @@ class Fracture extends RoundAttack {
             if (!alive(block)) continue;
             block.destroy(false);
             for (const path of paths) {
-                const shot = this.body("shell",path.from,path.angle,fleet.ice.hit*share,1);
+                const shot = this.body("shell",path.from,path.angle,fleet.ice.hit*share,1,undefined,"icicle");
                 if (!shot) continue;
-                shot.nameData.name += ":icicle";
                 shot.onHullHit = intercept;
                 this.fly(shot,path.angle,fleet.ice.speed,path.length);
             }
@@ -1389,10 +1389,10 @@ abstract class BreakThrough extends Charges {
             const angle = path.angle+side*Math.PI/2;
             if (preview) {
                 const r = this.size("shell"), length = this.mob.reach(flight*life,r,p,angle);
-                this.mark(`dash:${r*2}`,p,length,angle,this.duration);
+                this.mark(`shot:${r*2}`,p,length,angle,this.duration);
             } else {
-                const shot = this.bullet(angle,flight,shard,p,life);
-                if (shot) { shot.nameData.name += ":icicle"; shot.onHullHit = this.intercept; }
+                const shot = this.bullet(angle,flight,shard,p,life,undefined,"icicle");
+                if (shot) shot.onHullHit = this.intercept;
             }
         }
     }
@@ -1433,7 +1433,7 @@ class Ridges extends BreakThrough {
                     const p = offset(row,angle,length*f);
                     if (this.blocked(p,0,true) || !this.mob.clearPath(this.origin,p)) continue;
                     this.sites.push(p);
-                    this.circle(p,radius,flight);
+                    this.circle(p,radius,flight,"drop");
                     this.lob(this.origin,p,flight);
                 }
             }
@@ -1586,6 +1586,7 @@ interface FlatCatalogSpec {
     superInterval?: readonly number[];
     count: number | readonly number[];
     speed: number;
+    life?: number;
     hit: number;
     gap?: number;
     spread?: number;
@@ -1810,7 +1811,7 @@ export class BossMoves {
             this.pit?.endBasic(true);
             this.previous = undefined;
             this.ready = tick;
-            this.flatReady = tick+25;
+            this.flatReady = tick+10;
         }
         const wasEngaged = this.engaged;
         const present = this.zone.targets.some(t=>this.inRange(t));
@@ -1822,7 +1823,7 @@ export class BossMoves {
         }
         this.inArena = inside;
         this.engaged = true;
-        if (!wasEngaged) this.flatReady = tick+25;
+        if (!wasEngaged) this.flatReady = tick+10;
         return changing;
     }
     public pause() {
@@ -1883,7 +1884,7 @@ export class BossMoves {
         const index = Math.min(this.phase-1,intervals.length-1);
         const count = typeof spec.count === "number" ? spec.count : spec.count[Math.min(this.phase-1,spec.count.length-1)];
         const volley = new FlatFire(this,target,{
-            count, speed:spec.speed, hit:spec.hit, gap:spec.gap, spread:spec.spread, warn:spec.warn, twin:spec.twin,
+            count, speed:spec.speed, life:spec.life, hit:spec.hit, gap:spec.gap, spread:spec.spread, warn:spec.warn, twin:spec.twin,
             kind:this.mob.kind==="fallenOverlord" ? "drone" : "shell",
         },!this.gapShot());
         this.flatVolleys.push(volley);
@@ -2029,7 +2030,7 @@ export class BossMoves {
             this.background = [];
         }
         this.restingUntil = this.ready = this.now+rest;
-        this.flatReady = this.restingUntil+25;
+        this.flatReady = this.restingUntil+10;
         for (const volley of this.flatVolleys) volley.cancel();
         this.flatVolleys = [];
         this.mob.effects.stagger(this.now,rest,rules.vulnerable);

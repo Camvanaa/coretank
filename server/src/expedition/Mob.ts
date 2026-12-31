@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, mobDefensePoints, mobHardness, mobHealth, mobRadius, mobReach, mobSizeDelta, mobWallRadius, pool, roundThickness, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobDefensePoints, mobHardness, mobHealth, mobRadius, mobReach, mobSizeDelta, mobWallRadius, pool, roundFloor, roundThickness, shellLook, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import { mobAffinity } from "../../../shared/src/catalog/affinities";
 import type { EffectId } from "../../../shared/src";
 import { withinSpawnRange } from "../../../shared/src/expedition";
@@ -238,9 +238,14 @@ export class Mob extends LivingEntity {
 
     public override get roundThickness(): number { return this.thickness; }
 
+    /** Sets or replaces the visual look segment (`mob:<kind>:<rarity>:<look>`). */
+    public setLook(look: string): void {
+        this.nameData.name = look ? `${this.label}:${look}` : this.label;
+    }
+
     /** Gives a new round another health of its own. What its rarity asks for stays the least it has. */
     public setRoundHealth(base: number): void {
-        const health = Math.max(base, catalog.roundHp[this.rarity]);
+        const health = Math.max(base, roundFloor(this.kind, this.rarity));
         this.thickness = health / base;
         this.healthData.health = this.healthData.maxHealth = health;
     }
@@ -253,6 +258,11 @@ export class Mob extends LivingEntity {
     public clearArc() {}
     public attracted(): LivingEntity[] { return []; }
     public override get duelOwner(): Mob { return this.master?.duelOwner ?? this; }
+    /** A shot is credited under its launcher's name, but keeps its own key: element cooldowns are counted per shot. */
+    public override toCombatActorRef(): CombatActorRef {
+        const ref = super.toCombatActorRef();
+        return this.master && this.isProjectile() ? { ...ref, name: this.duelOwner.nameData.values.name } : ref;
+    }
     public get timedFragment() { return this.isPiece; }
     public override isExpeditionBoss() { return this.isBoss; }
     public override isPveDefenseTarget() { return !this.isProjectile(); }
@@ -1305,10 +1315,14 @@ export class Mob extends LivingEntity {
         }
     }
 
-    public shot(angle: number, kind: "mine" | "missile" | "shell" | "minion" | "stone" | "venomShot", speed: number = catalog.ruins.speed) {
+    public shot(angle: number, kind: "mine" | "missile" | "shell" | "minion" | "stone" | "venomShot", speed: number = catalog.ruins.speed, look = "") {
         const shot = this.summon(angle, kind);
         shot.shellSpeed = speed;
-        if (kind === "shell" || kind === "missile") shot.expires = this.game.tick + catalog.ruins.life;
+        if (kind === "shell") {
+            shot.expires = this.game.tick + catalog.ruins.life;
+            shot.setLook(look || shellLook(this.kind));
+        }
+        if (kind === "missile") shot.expires = this.game.tick + catalog.ruins.missileLife;
         if (kind === "venomShot") shot.lasts(catalog.venom.life);
         if (kind === "mine") shot.move(angle, catalog.ruins.mineSpeed);
         if (this.fallen && (kind === "shell" || kind === "mine")) {
@@ -1393,9 +1407,10 @@ export class Mob extends LivingEntity {
             const shot = this.shot(this.lead(target,r.missileSpeed,0,this.moves && this.positionData.values),"missile");
             this.moves?.track(shot,target);
         } else if (this.kind === "sentry") {
-            const centre = this.lead(target,r.speed,0,this.moves && this.positionData.values);
-            for (const offset of [-.24,0,.24]) {
-                const shot = this.shot(centre+offset,"shell");
+            const centre = this.lead(target,r.shellSpeed,0,this.moves && this.positionData.values);
+            for (const offset of [-.1,0,.1]) {
+                const shot = this.shot(centre+offset,"shell",r.shellSpeed);
+                shot.lasts(r.shellLife);
                 this.moves?.track(shot,target);
             }
         } else this.shot(angle, "shell");
@@ -1644,7 +1659,8 @@ export class Mob extends LivingEntity {
                     if (this.moves && !this.clearPath(this.positionData.values,target.positionData.values)) this.nextAttack = tick+aggression.look;
                     else if (this.moves && !this.moves.roomFor(target)) this.nextAttack = tick+aggression.retry;
                     else {
-                        const shot = this.fallen === "ac" ? this.shot(this.lead(target),"shell") : this.shot(angle,"mine");
+                        const shot = this.fallen === "ac" ? this.shot(this.lead(target,catalog.ruins.shellSpeed),"shell",catalog.ruins.shellSpeed) : this.shot(angle,"mine");
+                        if (this.fallen === "ac") shot.lasts(catalog.ruins.shellLife);
                         if (this.moves && shot.hash && !this.clearPath(this.positionData.values,shot.positionData.values)) shot.destroy(false);
                         else this.moves?.track(shot,target);
                         this.nextAttack = tick + this.pace(catalog.ruins.salvo);

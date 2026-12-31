@@ -322,7 +322,7 @@ class Icewright extends Mob {
         }
         if (tick < this.nextAttack || tick < this.covered || this.zone.map.walls.crosses(x, y, to.x, to.y)) return;
         this.nextAttack = tick + this.pace(reload);
-        this.shot(this.lead(target), "shell").lasts(life);
+        this.shot(this.lead(target, catalog.ruins.shellSpeed), "shell", catalog.ruins.shellSpeed).lasts(life);
     }
 
     /**

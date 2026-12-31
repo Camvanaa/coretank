@@ -37,8 +37,10 @@ import {
 import { ZoneGroundLayer } from "./zoneGround";
 import { requestZonesPack } from "./zonesPack";
 import { PORTAL_COLOR, Portals } from "./portals";
-import { StoryObjects, drawStoryTargetMarker } from "./storyObjects";
-import { storyTargetPlaces } from "../hud/storyState";
+import { StoryObjects, TRACKED_TEXT_COLOR, drawStoryTargetMarker } from "./storyObjects";
+import { getTrackedText, storyTargetPlaces } from "../hud/storyState";
+import { localToWorld } from "../hud/worldMapMath";
+import { originOf } from "../../../shared/src/world";
 import { BEACON_HOMECOMING_COLOR, BeaconFieldLayer, drawMapBeaconMark } from "./beacon";
 import { isReducedEffects as isReducedMotion } from "../ui/components/alloyFly";
 import { ShortcutCover } from "./shortcutCover";
@@ -84,6 +86,21 @@ import { PIT_SHOTS } from "./pitGear";
 import { dummyBody, dummyTag } from "./dummyLook";
 import { MobLabels, bodyRadius, mobTag, type MobTag } from "./mobLabels";
 import { SUPER_LOOKS, crackBody, dizzy } from "./superLooks";
+import {
+    WARN_CAT_CHARGE,
+    WARN_CAT_CONTROL,
+    WARN_CAT_SHOT,
+    WARN_CAT_SKILL,
+    WARN_SHAPE_CIRCLE,
+    WARN_SHAPE_DASH,
+    WARN_SHAPE_SECTOR,
+    WARN_SHAPE_SHOT,
+    WARN_SUB_PLAIN,
+    WARN_SUB_SECTOR_OUTLINE,
+    WARN_SUB_SUDDEN,
+    WarningBatch,
+    type SpecialEntry,
+} from "./attackWarnings";
 import {
     drawZoneAntEggCracks,
     drawZoneAnthillUnderlay,
@@ -238,9 +255,6 @@ function getPoisonAuraSprite(): CachedSurface | null {
     return poisonAuraSprite;
 }
 
-const CONTACT_RING_KINDS: ReadonlySet<string> = new Set([
-    "chariot", "rodder", "windvane", "capacitor", "railgunner", "sparkmoth", "thunderdrum", "herald",
-]);
 const TELEGRAPH_ACTIONS: ReadonlySet<string> = new Set([
     "charge", "leap", "sector", "ice", "port", "starboard", "snare", "snap", "bite", "burst", "fuse",
 ]);
@@ -561,6 +575,61 @@ export class WorldRenderer {
     private readonly groundLayerBuckets: ClientEntity[][] = GROUND_LAYERS.map(() => []);
     private readonly groundLayerMobs: (MobTag | null)[] = [];
     private readonly telegraphRoots: ClientEntity[] = [];
+    private readonly warningBatch = new WarningBatch<ClientEntity>();
+    private readonly warningRayClip = (x: number, y: number, angle: number, reach: number): number =>
+        clearBeam(this.frameWalls, x, y, angle, reach);
+    private telCtx: CanvasRenderingContext2D | null = null;
+    private telViewW = 0;
+    private telViewH = 0;
+    private telDpr = 1;
+    private telScale = 1;
+    private telNow = 0;
+    private telCalm = false;
+    private telFrozen = false;
+    private telForge = false;
+    private telAnthill = false;
+    private telPyramid = false;
+    private readonly drawSpecialWarning = (entry: SpecialEntry<ClientEntity>, alpha: number): void => {
+        const ctx = this.telCtx;
+        if (!ctx) return;
+        const e = entry.item;
+        const scale = this.telScale;
+        ctx.save();
+        ctx.setTransform(this.telDpr, 0, 0, this.telDpr, 0, 0);
+        ctx.globalAlpha = alpha;
+        ctx.translate(
+            (e.worldX - this.drawCamX) * scale + this.telViewW * 0.5,
+            (e.worldY - this.drawCamY) * scale + this.telViewH * 0.5
+        );
+        ctx.scale(scale, scale);
+        if (entry.wallClip) {
+            const r = entry.clipRadius;
+            ctx.beginPath();
+            for (let j = 0; j < 128; j++) {
+                const angle = (j * PI2) / 128;
+                const d = clearBeam(this.frameWalls, e.worldX, e.worldY, angle, r);
+                ctx.lineTo(d * Math.cos(angle), d * Math.sin(angle));
+            }
+            ctx.closePath();
+            ctx.clip();
+        }
+        if (entry.rotated) ctx.rotate(e.worldAngle);
+        drawZonePitWarning(
+            ctx,
+            e.name,
+            e.renderSize,
+            e.renderWidth,
+            this.bodyColors(0, false),
+            this.telNow,
+            this.telCalm,
+            this.telFrozen,
+            this.telForge,
+            this.telAnthill,
+            this.telPyramid,
+            scale
+        );
+        ctx.restore();
+    };
     private readonly prismRoots: ClientEntity[] = [];
     private readonly mimicRoots: ClientEntity[] = [];
     private readonly exposedRoots: ClientEntity[] = [];
@@ -1485,10 +1554,7 @@ export class WorldRenderer {
             );
             const isLiveAura = (shot === "sunflare" || shot === "voltpulse" || (shot === "rimewheel" && (e.styleFlags & StyleFlags.isFragment) !== 0) || (shot === "scarabgun" && e.renderWidth > 0))
                 && (e.styleFlags & StyleFlags.isVisible) !== 0 && e.renderOpacity > 0.05;
-            const isMobTel = mob !== null && (
-                (CONTACT_RING_KINDS.has(mob.kind) && mob.action !== "down" && mob.action !== "rest") ||
-                TELEGRAPH_ACTIONS.has(mob.action)
-            );
+            const isMobTel = mob !== null && TELEGRAPH_ACTIONS.has(mob.action);
             if (isGroundTel || isLiveAura || isMobTel) {
                 const unculled = isGroundTel && (
                     e.name.startsWith("ground:pit:curve:") ||
@@ -2173,7 +2239,16 @@ export class WorldRenderer {
     ): void {
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        const pulse = 0.5 + 0.5 * Math.sin(now * 0.012);
+        const state = this.frameState;
+        const selfEnt = state?.getPlayer() ?? null;
+        const hasSelf =
+            selfEnt !== null &&
+            selfEnt.renderOpacity > 0.02 &&
+            state !== null &&
+            state.camera !== null &&
+            (state.camera.cameraFlags & CameraFlags.showingDeathStats) === 0;
+        const selfPlayerKey = selfEnt?.key ?? 0;
+        this.warningBatch.begin(hasSelf, selfEnt ? selfEnt.worldX : 0, selfEnt ? selfEnt.worldY : 0, selfEnt ? selfEnt.renderSize : 0);
 
         for (let i = 0; i < roots.length; i++) {
             const e = roots[i];
@@ -2194,8 +2269,6 @@ export class WorldRenderer {
             const pyramid = e.name.startsWith("ground:pyramid:");
             const caseGround = e.name.startsWith("ground:case:");
             const liveShot = e.sides === 1 && (e.styleFlags & StyleFlags.isShield) === 0 ? lookOf(e.styleFlags) : undefined;
-            const state = this.frameState;
-            const selfPlayerKey = state?.getPlayer()?.key ?? 0;
             const resolveShotRarity = (kind: WeaponId): Rarity => {
                 if (state && selfPlayerKey !== 0 && e.ownerKey === selfPlayerKey && state.camera) {
                     const ownBuild = state.builds.get(state.camera.tank);
@@ -2312,31 +2385,59 @@ export class WorldRenderer {
                 ctx.restore();
                 continue;
             }
-            const mine = e.name === "ground:frozen:mine" && e.renderWidth > 0;
-            if ((e.name.startsWith("ground:pit:") || pin || frozen || forge || spiral || anthill || pyramid || caseGround) && (!e.sides || mine) && (e.nameFlags & NameFlags.hiddenName)) {
-                ctx.save();
-                ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
-                ctx.scale(scale, scale);
+            // Queue `ground:pit:*` mob marks into the unified non-stacking layered batch
+            if (e.name.startsWith("ground:pit:") && !e.sides && (e.nameFlags & NameFlags.hiddenName)) {
                 const wave = e.name.startsWith("ground:pit:wave");
-                const drumWave = e.name.startsWith("ground:pit:wave:drum");
-                const arc = e.name.startsWith("ground:pit:wave:track") || e.name.startsWith("ground:pit:wave:course");
-                const arcW = arc ? (Number(e.name.split(":")[4]) || EXPEDITION.superSkills.iceskiff.width) : 0;
+                const arc = wave && (e.name.startsWith("ground:pit:wave:track") || e.name.startsWith("ground:pit:wave:course"));
+                let arcW = 0;
+                if (arc) {
+                    const lastColon = e.name.lastIndexOf(":");
+                    const parsedW = lastColon > 15 ? Number(e.name.slice(lastColon + 1)) : NaN;
+                    arcW = parsedW > 0 ? parsedW : EXPEDITION.superSkills.iceskiff.width;
+                }
+                const drumWave = wave && e.name.startsWith("ground:pit:wave:drum");
                 const frozenWave = wave && !arc && (isFrozen || e.name.startsWith("ground:pit:wave:full") || e.name.startsWith("ground:pit:wave:in"));
                 const forgeWave = isForge && wave;
                 const antWave = wave && e.name.startsWith("ground:pit:wave:60");
-                const circle = frozen || pin || spiral || anthill || pyramid || caseGround || e.name === "ground:forge:molten" || e.name.startsWith("ground:pit:band:") || e.name.startsWith("ground:pit:circle") || e.name === "ground:pit:net" || e.name.startsWith("ground:pit:ring") || e.name === "ground:pit:beat";
+                const clipR = e.renderSize + (forgeWave || antWave ? 44 : drumWave || frozenWave ? 18 : arc ? 3 + arcW * 0.5 : 3);
+                const needClip = Boolean(
+                    walls.domes?.near(e.worldX, e.worldY) ||
+                    walls.outline?.near(e.worldX, e.worldY, clipR) ||
+                    walls.boxes.length > 0
+                );
+                if (this.warningBatch.addPitMark(
+                    e,
+                    e.name,
+                    e.worldX,
+                    e.worldY,
+                    e.worldAngle,
+                    e.renderSize,
+                    e.renderWidth,
+                    needClip,
+                    needClip ? this.warningRayClip : null,
+                    clipR
+                )) {
+                    continue;
+                }
+            }
+            const mine = e.name === "ground:frozen:mine" && e.renderWidth > 0;
+            if ((pin || frozen || forge || spiral || anthill || pyramid || caseGround) && (!e.sides || mine) && (e.nameFlags & NameFlags.hiddenName)) {
+                ctx.save();
+                ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
+                ctx.scale(scale, scale);
+                const circle = frozen || pin || spiral || anthill || pyramid || caseGround || e.name === "ground:forge:molten";
                 const radius = mine ? atRarity(WEAPON_BY_ID.minelayer, resolveShotRarity("minelayer")).mine!.radius : e.renderSize;
-                const r = radius + (forgeWave || antWave ? 44 : drumWave || frozenWave ? 18 : arc ? 3 + arcW / 2 : 3);
-                if ((circle || wave || e.name === "ground:pit:bash" || e.name.startsWith("ground:pit:sector:")) && (walls.domes?.near(e.worldX,e.worldY) || walls.outline?.near(e.worldX,e.worldY,r) || walls.boxes.length)) {
+                const r = radius + 3;
+                if (circle && (walls.domes?.near(e.worldX, e.worldY) || walls.outline?.near(e.worldX, e.worldY, r) || walls.boxes.length)) {
                     ctx.beginPath();
                     for (let j = 0; j < 128; j++) {
-                        const angle = j*PI2/128, d = clearBeam(walls,e.worldX,e.worldY,angle,r);
-                        ctx.lineTo(d*Math.cos(angle),d*Math.sin(angle));
+                        const angle = j * PI2 / 128, d = clearBeam(walls, e.worldX, e.worldY, angle, r);
+                        ctx.lineTo(d * Math.cos(angle), d * Math.sin(angle));
                     }
                     ctx.closePath();
                     ctx.clip();
                 }
-                if (!circle || e.name === "ground:pit:circle:hole" || e.name === "ground:pit:circle:landing") ctx.rotate(e.worldAngle);
+                if (!circle) ctx.rotate(e.worldAngle);
                 if (caseGround) {
                     drawCaseGround(ctx, e.name, radius, e.renderWidth, e.worldAngle, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
                 } else if (pyramid) {
@@ -2369,108 +2470,139 @@ export class WorldRenderer {
                 } else if (pin) {
                     const totalTicks = Math.ceil(WEAPON_BY_ID.lightningrod.pin!.delaySec * 25);
                     drawStormPinGround(ctx, e.renderSize, e.renderWidth, totalTicks, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
-                } else drawZonePitWarning(ctx, e.name, e.renderSize, e.renderWidth, this.bodyColors(0, false), now, isReducedMotion(), isFrozen, isForge, isAnthill, isPyramid);
+                }
                 ctx.restore();
                 continue;
             }
             const mob = mobTag(e);
             if (!mob) continue;
             const { kind, action } = mob;
-            if ((kind === "chariot" || kind === "rodder" || kind === "windvane" || kind === "capacitor" || kind === "railgunner" ||
-                kind === "sparkmoth" || kind === "thunderdrum" || kind === "herald") && action !== "down" && action !== "rest") {
-                ctx.beginPath();
-                ctx.arc((e.worldX - this.drawCamX)*scale + viewW/2, (e.worldY - this.drawCamY)*scale + viewH/2,
-                    (e.renderSize + EXPEDITION.contact.gap)*scale, 0, PI2);
-                ctx.lineWidth = 3*scale;
-                ctx.strokeStyle = "rgba(241,78,84,.55)";
-                ctx.stroke();
-                continue;
-            }
-            const broadside = action === "port" ? -1 : action === "starboard" ? 1 : 0;
-            // Where a vine, jaws, a cloud, an explosion or a drill is about to reach
-            const baseCircle = action === "snare" ? EXPEDITION.snarevine.range : action === "snap" ? EXPEDITION.antlion.bite :
-                action === "bite" ? EXPEDITION.mimic.bite : action === "burst" ? EXPEDITION.burrower.radius :
-                action === "fuse" ? EXPEDITION[kind === "barrel" ? "barrel" : "sporecap"].radius : 0;
-            const circle = baseCircle ? mobReach(kind, e.renderSize, baseCircle) : 0;
-            if (action !== "charge" && action !== "leap" && action !== "sector" && action !== "ice" && !circle && !broadside) continue;
-
-            const x = (e.worldX - this.drawCamX) * scale + viewW * 0.5;
-            const y = (e.worldY - this.drawCamY) * scale + viewH * 0.5;
-            // What it hits with, which is less than its drawing
-            const radius = Math.max(10, e.renderSize * scale + 4);
 
             if (action === "sector") {
-                const arc = EXPEDITION.defender.halfArc;
-                const r = sweepRange * scale;
-                ctx.beginPath();
-                ctx.moveTo(x, y);
-                ctx.arc(x, y, r, e.worldAngle - arc, e.worldAngle + arc);
-                ctx.closePath();
-                ctx.fillStyle = `rgba(241, 78, 84, ${(0.10 + 0.04 * pulse).toFixed(3)})`;
-                ctx.fill();
-                ctx.lineWidth = Math.max(2, 5 * scale);
-                ctx.strokeStyle = "rgba(241, 78, 84, 0.58)";
-                ctx.stroke();
-            } else if (circle) {
-                const isSudden = action === "snap" || action === "bite" || action === "burst";
-                ctx.beginPath();
-                ctx.arc(x, y, circle * scale, 0, PI2);
-                ctx.fillStyle = `rgba(241, 78, 84, ${((isSudden ? 0.3 : 0.12) + 0.06 * pulse).toFixed(3)})`;
-                ctx.fill();
-                ctx.setLineDash([Math.max(8, 22 * scale), Math.max(5, 14 * scale)]);
-                ctx.lineWidth = Math.max(2, 4.5 * scale);
-                ctx.strokeStyle = "rgba(241, 78, 84, 0.82)";
-                ctx.stroke();
-                ctx.setLineDash([]);
-            } else if (action === "charge" || action === "leap" || broadside) {
-                // The lane of a charge or a leap, or of the shells that a Gunboat is about to fire from one side
+                this.warningBatch.addActionWarning(
+                    WARN_CAT_SHOT,
+                    WARN_SHAPE_SECTOR,
+                    WARN_SUB_SECTOR_OUTLINE,
+                    e.worldX,
+                    e.worldY,
+                    e.worldAngle,
+                    sweepRange,
+                    0,
+                    EXPEDITION.defender.halfArc,
+                    0,
+                    sweepRange,
+                    false,
+                    null
+                );
+            } else if (action === "snare" || action === "ice") {
+                const r = mobReach(kind, e.renderSize, action === "snare" ? EXPEDITION.snarevine.range : EXPEDITION.ice.radius);
+                this.warningBatch.addActionWarning(
+                    WARN_CAT_CONTROL,
+                    WARN_SHAPE_CIRCLE,
+                    WARN_SUB_PLAIN,
+                    e.worldX,
+                    e.worldY,
+                    0,
+                    r,
+                    0,
+                    0,
+                    0,
+                    r,
+                    false,
+                    null
+                );
+            } else if (action === "snap" || action === "bite" || action === "burst" || action === "fuse") {
+                const baseCircle =
+                    action === "snap" ? EXPEDITION.antlion.bite :
+                    action === "bite" ? EXPEDITION.mimic.bite :
+                    action === "burst" ? EXPEDITION.burrower.radius :
+                    EXPEDITION[kind === "barrel" ? "barrel" : "sporecap"].radius;
+                const r = mobReach(kind, e.renderSize, baseCircle);
+                this.warningBatch.addActionWarning(
+                    WARN_CAT_SKILL,
+                    WARN_SHAPE_CIRCLE,
+                    action === "fuse" ? WARN_SUB_PLAIN : WARN_SUB_SUDDEN,
+                    e.worldX,
+                    e.worldY,
+                    0,
+                    r,
+                    0,
+                    0,
+                    0,
+                    r,
+                    false,
+                    null
+                );
+            } else if (action === "charge" || action === "leap") {
+                const len =
+                    action === "leap" ? EXPEDITION.sucker.speed * EXPEDITION.sucker.fly :
+                    kind === "wraith" ? EXPEDITION.wraith.speed * EXPEDITION.wraith.dash :
+                    EXPEDITION.charge.speed * EXPEDITION.charge.ticks;
+                const halfW = Math.max(10 / scale, e.renderSize + 4 / scale);
+                const segEnd = len > halfW ? len - halfW : halfW;
+                this.warningBatch.addActionWarning(
+                    WARN_CAT_CHARGE,
+                    WARN_SHAPE_DASH,
+                    WARN_SUB_PLAIN,
+                    e.worldX,
+                    e.worldY,
+                    e.worldAngle,
+                    len,
+                    halfW * 2,
+                    0,
+                    halfW,
+                    segEnd,
+                    false,
+                    null
+                );
+            } else if (action === "port" || action === "starboard") {
+                const broadside = action === "port" ? -1 : 1;
                 const { guns, life } = EXPEDITION.gunboat;
-                const { speed, fly } = EXPEDITION.sucker;
-                const { wraith } = EXPEDITION;
-                const dash = action === "leap" ? { speed, ticks: fly } : kind === "wraith" ? { speed: wraith.speed, ticks: wraith.dash } : EXPEDITION.charge;
-                const shellRadius = broadside ? mobRadius("shell", mob.rarity) : 0;
-                const len = (broadside ? e.renderSize + EXPEDITION.ruins.speed * life + shellRadius : dash.speed * dash.ticks) * scale;
-                const halfW = broadside ? radius * guns[guns.length - 1] + shellRadius * scale : radius;
-                ctx.save();
-                ctx.translate(x, y);
-                ctx.rotate(e.worldAngle + broadside * Math.PI / 2);
-                ctx.beginPath();
-                ctx.roundRect(0, -halfW, len, halfW * 2, halfW);
-                ctx.fillStyle = `rgba(241, 78, 84, ${(0.22 + 0.08 * pulse).toFixed(3)})`;
-                ctx.fill();
-                ctx.setLineDash([Math.max(8, 22 * scale), Math.max(5, 14 * scale)]);
-                ctx.lineWidth = Math.max(2, 4.5 * scale);
-                ctx.strokeStyle = "rgba(241, 78, 84, 0.82)";
-                ctx.stroke();
-                ctx.setLineDash([]);
-
-                // Subtle directional chevrons along the lane
-                const step = Math.max(36, 140 * scale);
-                const chev = Math.min(halfW * 0.45, Math.max(7, 18 * scale));
-                ctx.strokeStyle = "rgba(255, 220, 220, 0.72)";
-                ctx.lineWidth = Math.max(2, 4 * scale);
-                ctx.lineCap = "round";
-                ctx.lineJoin = "round";
-                for (let d = step * 0.6; d < len - chev * 2; d += step) {
-                    ctx.beginPath();
-                    ctx.moveTo(d - chev, -chev);
-                    ctx.lineTo(d + chev * 0.5, 0);
-                    ctx.lineTo(d - chev, chev);
-                    ctx.stroke();
+                const shellRadius = mobRadius("shell", mob.rarity);
+                const heading = e.worldAngle;
+                const fireAngle = heading + broadside * (Math.PI * 0.5);
+                const cosF = Math.cos(fireAngle), sinF = Math.sin(fireAngle);
+                const cosH = Math.cos(heading), sinH = Math.sin(heading);
+                const shotLen = EXPEDITION.ruins.shellSpeed * life + shellRadius;
+                for (let g = 0; g < guns.length; g++) {
+                    const gun = guns[g];
+                    const sx = e.worldX + e.renderSize * (cosF + gun * cosH);
+                    const sy = e.worldY + e.renderSize * (sinF + gun * sinH);
+                    this.warningBatch.addActionWarning(
+                        WARN_CAT_SHOT,
+                        WARN_SHAPE_SHOT,
+                        WARN_SUB_PLAIN,
+                        sx,
+                        sy,
+                        fireAngle,
+                        shotLen,
+                        shellRadius * 2,
+                        0,
+                        0,
+                        shotLen,
+                        false,
+                        null
+                    );
                 }
-                ctx.restore();
-            } else if (action === "ice") {
-                const r = mobReach(kind, e.renderSize, EXPEDITION.ice.radius) * scale;
-                ctx.beginPath();
-                ctx.arc(x, y, r, 0, PI2);
-                ctx.fillStyle = "rgba(76, 201, 240, 0.24)";
-                ctx.fill();
-                ctx.setLineDash([Math.max(6, 18 * scale), Math.max(4, 12 * scale)]);
-                ctx.lineWidth = Math.max(2, 4.5 * scale);
-                ctx.strokeStyle = "rgba(165, 242, 243, 0.86)";
-                ctx.stroke();
-                ctx.setLineDash([]);
             }
+        }
+
+        if (this.warningBatch.hasAny) {
+            this.telCtx = ctx;
+            this.telViewW = viewW;
+            this.telViewH = viewH;
+            this.telDpr = dpr;
+            this.telScale = scale;
+            this.telNow = now;
+            this.telCalm = isReducedMotion();
+            this.telFrozen = isFrozen;
+            this.telForge = isForge;
+            this.telAnthill = isAnthill;
+            this.telPyramid = isPyramid;
+            const originX = (viewW * 0.5 - this.drawCamX * scale) * dpr;
+            const originY = (viewH * 0.5 - this.drawCamY * scale) * dpr;
+            this.warningBatch.render(ctx, scale, originX, originY, dpr, now, this.telCalm, this.drawSpecialWarning);
+            this.telCtx = null;
         }
         ctx.restore();
     }
@@ -4716,13 +4848,37 @@ export class WorldRenderer {
             } else {
                 paintStaticMinimap(ctx);
             }
+            const tracked = state.story && originOf(zoneTheme.id) ? getTrackedText() : null;
+            const trackedId = tracked ? tracked.place.id : null;
+            const flagSize = Math.max(6.5, dotR * 1.9);
             for (const storyTarget of storyTargetPlaces(zoneTheme.id, state.story)) {
+                if (storyTarget.id === trackedId) continue;
                 drawStoryTargetMarker(
                     ctx,
                     ((storyTarget.x - arena.leftX) / aw) * width,
                     ((storyTarget.y - arena.topY) / ah) * height,
-                    Math.max(6.5, dotR * 1.9)
+                    flagSize
                 );
+            }
+            if (tracked) {
+                if (tracked.zone === zoneTheme.id) {
+                    drawStoryTargetMarker(
+                        ctx,
+                        ((tracked.place.x - arena.leftX) / aw) * width,
+                        ((tracked.place.y - arena.topY) / ah) * height,
+                        flagSize,
+                        TRACKED_TEXT_COLOR
+                    );
+                } else if (originOf(tracked.zone)) {
+                    const self = state.getPlayer();
+                    const from = localToWorld(zoneTheme.id, self ? self.worldX : 0, self ? self.worldY : 0);
+                    const to = localToWorld(tracked.zone, tracked.place.x, tracked.place.y);
+                    const dx = to.wx - from.wx;
+                    const dy = to.wy - from.wy;
+                    if (dx !== 0 || dy !== 0) {
+                        drawMinimapEdgeArrow(ctx, width, height, Math.atan2(dy, dx), TRACKED_TEXT_COLOR);
+                    }
+                }
             }
             for (const {x,y} of state.superMarkers.values()) {
                 drawSuperMarker(ctx,(x-arena.leftX)/aw*width,(y-arena.topY)/ah*height,Math.max(7,dotR*1.7));
@@ -4785,6 +4941,43 @@ export class WorldRenderer {
         }
         ctx.setTransform(1, 0, 0, 1, 0, 0);
     }
+}
+
+function drawMinimapEdgeArrow(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    angle: number,
+    color: string
+): void {
+    const size = Math.max(5.5, Math.min(7.5, Math.min(width, height) * 0.068));
+    const pad = size + 2.5;
+    const rx = Math.max(1, width * 0.5 - pad);
+    const ry = Math.max(1, height * 0.5 - pad);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const tx = Math.abs(cos) > 1e-6 ? rx / Math.abs(cos) : Infinity;
+    const ty = Math.abs(sin) > 1e-6 ? ry / Math.abs(sin) : Infinity;
+    const dist = Math.min(tx, ty);
+    const ax = width * 0.5 + cos * dist;
+    const ay = height * 0.5 + sin * dist;
+
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(size * 0.95, 0);
+    ctx.lineTo(-size * 0.72, -size * 0.74);
+    ctx.lineTo(-size * 0.36, 0);
+    ctx.lineTo(-size * 0.72, size * 0.74);
+    ctx.closePath();
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = "#161b22";
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.restore();
 }
 
 function isAttachedTankShield(e: ClientEntity): boolean {

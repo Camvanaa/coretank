@@ -354,16 +354,15 @@ class BandageBind extends SuperSkill {
             const line = this.flightPath(this.edge(angle, r), angle, speed * life, r);
             if (line) this.paths.push(line);
         }
-        this.mark("ring", this.origin, this.reachFor(this.spec.pullRadius), 0, this.warn + pullTicks);
+        this.mark("ring:hold", this.origin, this.reachFor(this.spec.pullRadius), 0, this.warn + pullTicks);
     }
 
     protected override strike() {
         const { speed, life, hit, slow, slowTicks } = this.spec;
         const intercept = oneImpact();
         for (const line of this.paths) {
-            const shot = this.body("shell", line.from, line.angle, hit, life);
+            const shot = this.body("shell", line.from, line.angle, hit, life, undefined, "bandage");
             if (!shot) continue;
-            shot.nameData.name += ":bandage";
             shot.onHullHit = tank => {
                 if (intercept(tank)) return true;
                 tank.applyEffect("slow", { amount: slow, durationSec: slowTicks / SERVER_TPS, sourceKey: "mummy:bandage" });
@@ -415,7 +414,7 @@ class CoffinPull extends Move {
     protected override begin() {
         const { half } = rules.sarcophagus;
         this.heading = this.mob.positionData.angle = this.mob.aim(this.target);
-        this.mark(`sector:${half}`, this.origin, this.reachFor(rules.sarcophagus.length), this.heading, this.warn);
+        this.mark(`sector:${half}:hold`, this.origin, this.reachFor(rules.sarcophagus.length), this.heading, this.warn);
     }
 
     protected override strike() {
@@ -475,7 +474,7 @@ class TombDevour extends SuperSkill {
 
     protected begin() {
         (this.mob as Sarcophagus).setAction("open");
-        this.mark("ring", this.origin, this.reachFor(this.spec.reach), 0, this.warn + this.spec.pullTicks);
+        this.mark("ring:hold", this.origin, this.reachFor(this.spec.reach), 0, this.warn + this.spec.pullTicks);
     }
 
     protected override strike() { return true; }

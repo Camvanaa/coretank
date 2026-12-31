@@ -103,7 +103,7 @@ abstract class Fighter extends Mob {
         const angle = toward(this.at, p), length = distance(this.at, p);
         const t = freeWay(this.game, this.at.x, this.at.y, p.x, p.y);
         const centre = t === 1 ? p : step(this.at, angle, Math.max(0, t*length - 1));
-        this.mark("circle", radius, retiarius.warn, centre);
+        this.mark("circle:hold", radius, retiarius.warn, centre);
     }
 
     protected land() {

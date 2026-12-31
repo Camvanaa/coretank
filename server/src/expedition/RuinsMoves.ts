@@ -28,20 +28,20 @@ class Hunter extends Burst {
 }
 
 abstract class Cannon extends Move {
-    protected abstract spec: { speed: number; hit: number; radius: number };
+    protected abstract spec: { speed: number; life: number; hit: number; radius: number };
     protected abstract look: string;
     protected angle = 0;
     public override ready() { return room(this.target)>0; }
     protected lock() {
-        const { speed,radius } = this.spec, from = this.edge(this.angle,radius);
+        const { speed,life,radius } = this.spec, from = this.edge(this.angle,radius);
         this.mob.positionData.angle = this.angle;
-        this.mark(`dash:${2*radius}`,from,this.mob.reach(speed*rules.life,radius,from,this.angle),this.angle,-this.age);
+        this.mark(`shot:${2*radius}`,from,this.mob.reach(speed*life,radius,from,this.angle),this.angle,-this.age);
     }
     protected override run() {
         if (!room(this.target)) { this.postpone(aggression.retry); return true; }
-        const { speed,hit,radius } = this.spec, from = this.edge(this.angle,radius);
-        const shot = this.round("shell",from,this.angle,hit,rules.life,this.look,this.target,radius);
-        if (shot) this.fly(shot,this.angle,speed,speed*rules.life);
+        const { speed,life,hit,radius } = this.spec, from = this.edge(this.angle,radius);
+        const shot = this.round("shell",from,this.angle,hit,life,this.look,this.target,radius);
+        if (shot) this.fly(shot,this.angle,speed,speed*life);
         return false;
     }
 }
@@ -60,7 +60,7 @@ class Heavy extends Cannon {
         this.line.positionData.x = from.x;
         this.line.positionData.y = from.y;
         this.line.positionData.angle = this.angle;
-        this.line.physicsData.size = this.mob.reach(this.spec.speed*rules.life,this.spec.radius,from,this.angle);
+        this.line.physicsData.size = this.mob.reach(this.spec.speed*this.spec.life,this.spec.radius,from,this.angle);
     }
 }
 
@@ -106,7 +106,7 @@ class SplitRocket extends Move {
     public override ready() { return room(this.target)>0; }
     protected override strike() {
         const spec = rules.rocketNest, angle = this.aim(spec.speed), since = this.now;
-        const missile = this.round("missile",this.edge(angle,this.size("missile")),angle,catalog.species.missile.damage,ruins.life,"big");
+        const missile = this.round("missile",this.edge(angle,this.size("missile")),angle,catalog.species.missile.damage,ruins.missileLife,"big");
         if (!missile) return false;
         missile.scaleRoundHealth(spec.hp);
         let split = since+spec.split;
@@ -119,8 +119,8 @@ class SplitRocket extends Move {
                     missile.destroy(false);
                     for (let i=0;i<spec.count;i++) {
                         const a = heading+spec.half*(2*i/(spec.count-1)-1);
-                        const child = this.round("missile",p,a,spec.hit,rules.life,"split");
-                        if (child) this.fly(child,a,spec.speed,spec.speed*rules.life);
+                        const child = this.round("missile",p,a,spec.hit,spec.life,"split");
+                        if (child) this.fly(child,a,spec.speed,spec.speed*spec.life);
                     }
                     return;
                 }

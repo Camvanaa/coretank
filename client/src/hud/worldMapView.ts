@@ -12,7 +12,7 @@ import { watchDomCanvas } from "../render/canvasGuard";
 import { DIFFICULTY_WATER_COLOR, mapWaters } from "../render/layeredGround";
 import { PORTAL_COLOR } from "../render/portals";
 import { SPIRAL_MAP, isSpiralUnlocked, spiralChapterProgress } from "../render/spiralMap";
-import { drawStoryTargetMarker } from "../render/storyObjects";
+import { STORY_TARGET_COLOR, TRACKED_TEXT_COLOR, drawStoryTargetMarker } from "../render/storyObjects";
 import { CANVAS_FONT } from "../render/textCache";
 import { drawWorldLandmass, type WorldMapViewMode } from "../render/worldMap";
 import { seamArrow } from "../render/seamWeather";
@@ -67,7 +67,8 @@ export interface WorldMapRenderData {
     readonly localMates?: readonly SquadUpdate["markers"][number][];
     readonly awayMates?: readonly { readonly name: string; readonly zone: ZoneId }[];
     readonly superMarkers?: ReadonlyMap<string, { readonly x: number; readonly y: number }>;
-    readonly storyTargets?: readonly { readonly x: number; readonly y: number }[];
+    readonly storyTargets?: readonly { readonly id?: string; readonly x: number; readonly y: number }[];
+    readonly trackedText?: { readonly id: string; readonly zone: ZoneId; readonly x: number; readonly y: number } | null;
 }
 
 interface CheckpointSlot {
@@ -238,6 +239,16 @@ export class WorldMapView {
         } else {
             this.camera = focusZoneCamera(zoneId, w, h, localPoint);
         }
+        this.clearOpenTip();
+        this.onCameraChange?.();
+    }
+
+    public focusPoint(zoneId: ZoneId, x: number, y: number): void {
+        const w = this.cssW || this.root.clientWidth || 560;
+        const h = this.cssH || this.root.clientHeight || 560;
+        const base = focusZoneCamera(zoneId, w, h);
+        const { wx, wy } = localToWorld(zoneId, x, y);
+        this.camera = clampWorldCamera({ x: wx, y: wy, scale: base.scale }, w, h);
         this.clearOpenTip();
         this.onCameraChange?.();
     }
@@ -663,12 +674,21 @@ export class WorldMapView {
 
         // 4. Live match markers (in travel mode, when not blinded, on surface maps only)
         const currentSurface = data.currentZone && originOf(data.currentZone) ? data.currentZone : null;
+        const tracked = !data.blinded ? data.trackedText : null;
+        const flagSize = Math.max(8 * dpr, cpR * 1.9);
         if (data.mode === "travel" && !data.blinded && currentSurface) {
             for (const target of data.storyTargets ?? []) {
+                if (
+                    tracked &&
+                    tracked.zone === currentSurface &&
+                    (target.id ? target.id === tracked.id : target.x === tracked.x && target.y === tracked.y)
+                ) {
+                    continue;
+                }
                 const { wx, wy } = localToWorld(currentSurface, target.x, target.y);
                 const tx = toSX(wx), ty = toSY(wy);
                 if (tx >= -30 && ty >= -30 && tx <= bw + 30 && ty <= bh + 30) {
-                    drawStoryTargetMarker(ctx, tx, ty, Math.max(8 * dpr, cpR * 1.9));
+                    drawStoryTargetMarker(ctx, tx, ty, flagSize, STORY_TARGET_COLOR);
                 }
             }
             if (data.superMarkers) {
@@ -742,6 +762,15 @@ export class WorldMapView {
                     ctx.fill();
                     ctx.restore();
                 }
+            }
+        }
+
+        // Tracked lore text marker (any surface region, visible in both travel and home start map)
+        if (tracked && originOf(tracked.zone)) {
+            const { wx, wy } = localToWorld(tracked.zone, tracked.x, tracked.y);
+            const tx = toSX(wx), ty = toSY(wy);
+            if (tx >= -30 && ty >= -30 && tx <= bw + 30 && ty <= bh + 30) {
+                drawStoryTargetMarker(ctx, tx, ty, flagSize, TRACKED_TEXT_COLOR);
             }
         }
 
@@ -1208,7 +1237,8 @@ export function buildWorldMapLegend(
     view: WorldMapViewMode,
     focusedZone: ZoneId,
     wide: boolean,
-    hasStoryTarget = false
+    hasStoryTarget = false,
+    hasTrackedText = false
 ): void {
     const items: HTMLElement[] = [];
     const addChip = (color: string, label: string, kind: "box" | "dot" | "boss" | "ring" | "flag" = "box") => {
@@ -1216,10 +1246,13 @@ export function buildWorldMapLegend(
         swatch.style.setProperty("--sw", color);
         if (kind === "flag") {
             swatch.innerHTML =
-                '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 14V2.5l9.5 4.1L4 10.6" fill="none" stroke="#161b22" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 2.5 13.5 6.6 4 10.6Z" fill="#ffb830"/><path d="M4 14V2.5" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"/></svg>';
+                '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 14V2.5l9.5 4.1L4 10.6" fill="none" stroke="#161b22" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 2.5 13.5 6.6 4 10.6Z" fill="var(--sw)"/><path d="M4 14V2.5" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"/></svg>';
         }
         items.push(el("span", "zm-item ol-thin", {}, [swatch, el("span", "", {}, [label])]));
     };
+
+    if (hasStoryTarget) addChip(STORY_TARGET_COLOR, t("map.storyTarget"), "flag");
+    if (hasTrackedText) addChip(TRACKED_TEXT_COLOR, t("map.trackedText"), "flag");
 
     if (view === "difficulty") {
         const zones = wide ? WORLD_COOP_ZONES : [focusedZone];
@@ -1249,7 +1282,6 @@ export function buildWorldMapLegend(
     if (wide || focusedZone === "fields" || focusedZone === "wastes") addChip("#d4aa52", t("map.dungeonEntrance"), "dot");
     if (wide || focusedZone === "fields") addChip("#3ea8db", st("spiral.legend"), "dot");
     addChip("#f14e54", t("map.boss"), "boss");
-    if (hasStoryTarget) addChip("#ffb830", t("map.storyTarget"), "flag");
 
     legend.replaceChildren(...items);
 }

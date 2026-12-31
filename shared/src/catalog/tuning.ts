@@ -231,7 +231,7 @@ export const FIELDS: readonly TuneField[] = [
     ofWeapon("plate.delaySec", { zh: "未受击多久后恢复", en: "Recovers after" }, "s", 0, 60),
     ofWeapon("plate.regen", { zh: "每秒恢复", en: "Recovery per second" }, "%", 0, 1, 100),
     ofWeapon("autoTargetRange", { zh: "索敌范围", en: "Targeting range" }, "", 50, 3000),
-    ofRarity("bodyDamage", { zh: "撞击伤害", en: "Ramming damage" }, "", 0, 100, (_, rarity) => expedition.damage[rarity]),
+    ofRarity("bodyDamage", { zh: "撞击伤害", en: "Ramming damage" }, "", 0, 100, (_, rarity) => expedition.damage[rarity] * (expedition.ram?.spikes ?? 1)),
     ofRarity("pickupRange", { zh: "拾取距离", en: "Pickup range" }, "", 0, 5000),
     ofRarity("healPercent", { zh: "每秒恢复生命", en: "Health per second" }, "%", 0, 20),
     ofRarity("drumPercent", { zh: "每层装填速度", en: "Reload per stack" }, "%", 0, 10),

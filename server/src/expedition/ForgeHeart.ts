@@ -17,7 +17,7 @@ abstract class ForgeMove extends Move {
         if (this.blocked(from, radius, true) || !this.mob.clearPath(this.origin, from)) return;
         const length = this.mob.reach(range, radius, from, angle);
         if (!length) return;
-        this.mark(`dash:${2 * radius}`, from, length, angle, ticks);
+        this.mark(`shot:${2 * radius}`, from, length, angle, ticks);
         return { from, angle, length, width: 2 * radius };
     }
     protected releaseRing(paths: Lane[], speed: number, hit: number, life: number) {
@@ -152,7 +152,7 @@ class CastOut extends ForgeMove {
                 const p = offset(this.origin, heading + side * Math.PI / 2 + shift, away);
                 if (this.blocked(p, r) || !this.mob.clearPath(this.origin, p) || this.spots.some(q => distance(p, q) < 2 * r)) continue;
                 this.spots.push(p);
-                this.circle(p, r);
+                this.circle(p, r, this.warn, "spawn");
                 break;
             }
         }
@@ -180,7 +180,7 @@ class Intake extends ForgeMove {
         this.mob.positionData.angle = this.heading;
         this.brain.show("intake");
         this.circle(this.origin, this.scorchRadius);
-        this.mark("ring", this.origin, heart.overload.radius, 0, this.warn);
+        this.mark("ring:hold", this.origin, heart.overload.radius, 0, this.warn);
     }
     private previewRing(index: number) {
         const { count, speed, life, gap, turn: shift, preview } = heart.intake;
@@ -214,7 +214,7 @@ class Intake extends ForgeMove {
         }
         if (!this.vents.length) return false;
         this.mark("circle:field:live", this.origin, this.scorchRadius, 0, lasts);
-        this.mark("ring", this.origin, heart.overload.radius, 0, lasts);
+        this.mark("ring:hold", this.origin, heart.overload.radius, 0, lasts);
         return true;
     }
     protected override run(age: number) {
@@ -318,7 +318,7 @@ class Overload extends ForgeMove {
                 tryAdd(inward + sign * Math.ceil(k / 2) * (Math.PI / 36), true);
             }
         }
-        this.mark("ring", this.origin, radius, 0, pullTicks);
+        this.mark("ring:hold", this.origin, radius, 0, pullTicks);
     }
     protected override warning(left: number) {
         const { warn, pull, radius, cellRadius } = heart.overload;

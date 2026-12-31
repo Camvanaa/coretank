@@ -2,16 +2,20 @@ import type { Account } from "../../../../shared/src/account";
 import { CHAPTERS, TEXT_COLLECTION_POINTS, TEXT_POINTS, type Chapter, type TextLook } from "../../../../shared/src/catalog/story";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import type { SquadZone } from "../../../../shared/src/squad";
-import { chapterOpen, textId, type StoryProgress } from "../../../../shared/src/story";
+import { chapterOpen, textId, zoneOpen, type StoryProgress } from "../../../../shared/src/story";
 import { account as currentAccount } from "../../account";
 import {
+    clearTrackedText,
     formatChapterRequirement,
     formatChapterTitle,
     formatPointsBadge,
     formatStepTask,
     getStoryRevision,
+    getTrackedText,
     hasExtraCheckpoint,
     mergedStoryProgress,
+    setTrackedText,
+    type TrackedText,
 } from "../../hud/storyState";
 import { getLocale, localizeText, t, type MessageKey } from "../../i18n";
 import { closeButton, el, noFocus } from "../arena/dom";
@@ -23,10 +27,13 @@ const CHAPTER_LIST = Object.entries(CHAPTERS) as [ZoneId, Chapter][];
 const TEXT_ZONE_LIST = Object.entries(TEXT_POINTS) as [ZoneId, readonly NonNullable<(typeof TEXT_POINTS)[ZoneId]>[number][]][];
 
 const LOOK_ICONS: Readonly<Record<TextLook, string>> = {
-    stone: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="#fff" d="M3 13.5v-1.6h10v1.6ZM4.2 11V3.2L5.4 2h5.2l1.2 1.2V11Zm1.8-6.4h4v1.1H6Zm0 2.2h3.2v1.1H6Z"/></svg>',
-    wreck: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="9" r="4.4" fill="#fff"/><path fill="#fff" d="M9.6 7.3h5l-1 1.7.8 1.5h-4.8Z"/><path fill="none" stroke="#6b2525" stroke-width="1.3" stroke-linecap="round" d="M5.4 7.2 7.8 10.6"/></svg>',
-    mast: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" d="M8 14V2.5M4.5 5h7M5.5 7.8h5M3.5 14 8 8.8 12.5 14"/><circle cx="8" cy="2.5" r="1.5" fill="#fff"/></svg>',
+    stone: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 13.5v-1.6h10v1.6ZM4.2 11V3.2L5.4 2h5.2l1.2 1.2V11Zm1.8-6.4h4v1.1H6Zm0 2.2h3.2v1.1H6Z"/></svg>',
+    wreck: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="9" r="4.4" fill="currentColor"/><path fill="currentColor" d="M9.6 7.3h5l-1 1.7.8 1.5h-4.8Z"/><path fill="none" stroke="var(--wreck-crack, #6b2525)" stroke-width="1.3" stroke-linecap="round" d="M5.4 7.2 7.8 10.6"/></svg>',
+    mast: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8 14V2.5M4.5 5h7M5.5 7.8h5M3.5 14 8 8.8 12.5 14"/><circle cx="8" cy="2.5" r="1.5" fill="currentColor"/></svg>',
 };
+
+const TRACK_FLAG_SVG =
+    '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 14V2.5l9.5 4.1L4 10.6" fill="none" stroke="var(--flag-ol, #161b22)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 2.5 13.5 6.6 4 10.6Z" fill="var(--flag-fill, currentColor)"/><path d="M4 14V2.5" stroke="var(--flag-pole, #ffffff)" stroke-width="1.5" stroke-linecap="round"/></svg>';
 
 const EMPTY_STORY: StoryProgress = { steps: {}, kills: {}, texts: [] };
 
@@ -37,6 +44,10 @@ export class LorePanel extends Panel {
     private storyRev = -1;
     private lastAccount: Account | undefined;
     private readonly expandedChapters = new Set<ZoneId>();
+    private readonly expandedTextZones = new Set<ZoneId>();
+    private readonly manualCollapsedTextZones = new Set<ZoneId>();
+    private textZonesInit = false;
+    private lastAutoTrackedZone: ZoneId | null = null;
     private openTextId: string | null = null;
 
     public constructor(host: PanelHost, private readonly zone: SquadZone | null) {
@@ -74,15 +85,62 @@ export class LorePanel extends Panel {
         return hasExtraCheckpoint(zone);
     }
 
+    private orderedTextZones(): readonly [ZoneId, readonly NonNullable<(typeof TEXT_POINTS)[ZoneId]>[number][]][] {
+        const current = this.zone && this.zone in TEXT_POINTS ? (this.zone as ZoneId) : null;
+        if (!current) return TEXT_ZONE_LIST;
+        const out: [ZoneId, readonly NonNullable<(typeof TEXT_POINTS)[ZoneId]>[number][]][] = [];
+        for (const entry of TEXT_ZONE_LIST) {
+            if (entry[0] === current) out.unshift(entry);
+            else out.push(entry);
+        }
+        return out;
+    }
+
+    private syncDefaultTextZones(
+        story: StoryProgress,
+        readSet: ReadonlySet<string>,
+        tracked: TrackedText | null,
+        ordered: readonly [ZoneId, readonly NonNullable<(typeof TEXT_POINTS)[ZoneId]>[number][]][]
+    ): void {
+        const current = this.zone && this.zone in TEXT_POINTS ? (this.zone as ZoneId) : null;
+        if (!this.textZonesInit) {
+            this.textZonesInit = true;
+            if (current) this.expandedTextZones.add(current);
+            if (tracked) this.expandedTextZones.add(tracked.zone);
+            if (!current && !tracked) {
+                const firstOpenIncomplete = ordered.find(
+                    ([z, pts]) => zoneOpen(z, story.steps) && pts.some((_, i) => !readSet.has(textId(z, i + 1)))
+                );
+                if (firstOpenIncomplete) this.expandedTextZones.add(firstOpenIncomplete[0]);
+            }
+            this.lastAutoTrackedZone = tracked?.zone ?? null;
+            return;
+        }
+        if (tracked && tracked.zone !== this.lastAutoTrackedZone) {
+            this.lastAutoTrackedZone = tracked.zone;
+            if (!this.manualCollapsedTextZones.has(tracked.zone)) {
+                this.expandedTextZones.add(tracked.zone);
+            }
+        } else if (!tracked) {
+            this.lastAutoTrackedZone = null;
+        }
+    }
+
     private renderLore(acct: Account, story: StoryProgress): void {
         const readSet = new Set(story.texts);
+        const tracked = getTrackedText();
+        const orderedZones = this.orderedTextZones();
+        this.syncDefaultTextZones(story, readSet, tracked, orderedZones);
+
         const cpKey = CHAPTER_LIST.map(([z]) => (this.checkpointDone(acct, z) ? "1" : "0")).join("");
         const key = [
             getLocale(),
             cpKey,
             CHAPTER_LIST.map(([z]) => `${story.steps[z] ?? 0}:${story.kills[z] ?? 0}`).join(","),
             story.texts.length,
+            tracked?.place.id ?? "",
             [...this.expandedChapters].sort().join(","),
+            [...this.expandedTextZones].sort().join(","),
             this.openTextId ?? "",
         ].join("|");
         if (key === this.drawnLore) return;
@@ -104,14 +162,40 @@ export class LorePanel extends Panel {
             0
         );
         nodes.push(el("div", "pn-section ol-thin", {}, [`${t("book.loreTexts")} ${totalRead}/${totalTexts}`]));
+        if (tracked) {
+            nodes.push(this.buildTrackBar(acct, tracked));
+        }
         const groupsWrap = el("div", "pn-lore-groups");
-        for (const [zone, points] of TEXT_ZONE_LIST) {
-            groupsWrap.append(this.buildTextGroup(zone, points, readSet));
+        for (const [zone, points] of orderedZones) {
+            groupsWrap.append(this.buildTextGroup(acct, story, zone, points, readSet, tracked));
         }
         nodes.push(groupsWrap);
 
         this.lore.replaceChildren(...nodes);
         this.lore.scrollTop = scrollTop;
+    }
+
+    private buildTrackBar(acct: Account, tracked: TrackedText): HTMLElement {
+        const flag = el("span", "pn-lore-flag is-lit", { "aria-hidden": "true" });
+        flag.innerHTML = TRACK_FLAG_SVG;
+        const label = `${t("book.loreTracking")}${t("book.colon")}${localizeText(tracked.place.place)} · ${t(`mode.${tracked.zone}` as MessageKey)}`;
+        const stopBtn = el(
+            "button",
+            "pn-lore-track-stop ol-thin",
+            { type: "button" },
+            [t("book.loreUntrack")]
+        );
+        noFocus(stopBtn);
+        stopBtn.addEventListener("click", () => {
+            clearTrackedText();
+            this.storyRev = getStoryRevision();
+            this.renderLore(acct, mergedStoryProgress(acct.story) ?? EMPTY_STORY);
+        });
+        return el("div", "pn-lore-track-bar", {}, [
+            flag,
+            el("span", "pn-lore-track-text ol-thin", { title: label }, [label]),
+            stopBtn,
+        ]);
     }
 
     private buildChapterCard(acct: Account, story: StoryProgress, zone: ZoneId, chapter: Chapter): HTMLElement {
@@ -218,79 +302,151 @@ export class LorePanel extends Panel {
     }
 
     private buildTextGroup(
+        acct: Account,
+        story: StoryProgress,
         zone: ZoneId,
         points: readonly NonNullable<(typeof TEXT_POINTS)[ZoneId]>[number][],
-        readSet: ReadonlySet<string>
+        readSet: ReadonlySet<string>,
+        tracked: TrackedText | null
     ): HTMLElement {
         const readCount = points.filter((_, i) => readSet.has(textId(zone, i + 1))).length;
         const done = readCount === points.length;
-        const head = el("div", "pn-lore-group-head", {}, [
-            el("span", "pn-lore-group-name ol-thin", {}, [t(`mode.${zone}` as MessageKey)]),
-            el("div", "pn-lore-group-right", {}, [
-                el(
-                    "span",
-                    `pn-lore-pts ol-thin${done ? " is-earned" : ""}`,
-                    { title: t("book.loreTextRewardTip", { n: TEXT_COLLECTION_POINTS }) },
-                    [formatPointsBadge(TEXT_COLLECTION_POINTS)]
-                ),
-                el(
-                    "span",
-                    `pn-lore-group-count ol-thin${done ? " is-done" : ""}`,
-                    {},
-                    [done ? `✓ ${readCount}/${points.length}` : `${readCount}/${points.length}`]
-                ),
-            ]),
-        ]);
+        const open = zoneOpen(zone, story.steps);
+        const expanded = this.expandedTextZones.has(zone);
+        const lockedTip = open ? undefined : t("map.firstForgeRequirement");
 
-        const grid = el("div", "pn-lore-grid");
-        let openIndex = -1;
-        points.forEach((_, i) => {
-            if (textId(zone, i + 1) === this.openTextId && readSet.has(this.openTextId)) openIndex = i;
-        });
-        const readerAfter = openIndex >= 0 ? Math.min(points.length - 1, openIndex | 1) : -1;
+        const rightChildren: HTMLElement[] = [];
+        if (!open) {
+            rightChildren.push(
+                el("span", "pn-lore-badge is-locked ol-thin", {}, [icon(SILHOUETTES.lock, "pn-lore-lock"), t("book.loreLocked")])
+            );
+        }
+        rightChildren.push(
+            el(
+                "span",
+                `pn-lore-pts ol-thin${done ? " is-earned" : ""}`,
+                { title: t("book.loreTextRewardTip", { n: TEXT_COLLECTION_POINTS }) },
+                [formatPointsBadge(TEXT_COLLECTION_POINTS)]
+            ),
+            el(
+                "span",
+                `pn-lore-group-count ol-thin${done ? " is-done" : ""}`,
+                {},
+                [done ? `✓ ${readCount}/${points.length}` : `${readCount}/${points.length}`]
+            ),
+            icon(SILHOUETTES.chevDown, `pn-lore-chev${expanded ? " is-open" : ""}`)
+        );
 
-        points.forEach((point, i) => {
-            const id = textId(zone, i + 1);
-            const isRead = readSet.has(id);
-            if (!isRead) {
-                grid.append(el("div", "pn-lore-slot is-empty", { "aria-label": t("book.loreUnread") }));
+        const head = el(
+            "button",
+            "pn-lore-group-head",
+            { type: "button", "aria-expanded": String(expanded), title: lockedTip },
+            [
+                el("span", "pn-lore-group-name ol-thin", {}, [t(`mode.${zone}` as MessageKey)]),
+                el("div", "pn-lore-group-right", {}, rightChildren),
+            ]
+        );
+        noFocus(head);
+        head.addEventListener("click", () => {
+            if (this.expandedTextZones.has(zone)) {
+                this.expandedTextZones.delete(zone);
+                this.manualCollapsedTextZones.add(zone);
+                if (this.openTextId?.startsWith(`${zone}.`)) this.openTextId = null;
             } else {
-                const selected = this.openTextId === id;
+                this.expandedTextZones.add(zone);
+                this.manualCollapsedTextZones.delete(zone);
+            }
+            this.renderLore(acct, mergedStoryProgress(acct.story) ?? EMPTY_STORY);
+        });
+
+        const groupChildren: HTMLElement[] = [head];
+        if (expanded) {
+            const grid = el("div", "pn-lore-grid");
+            let openIndex = -1;
+            points.forEach((_, i) => {
+                if (textId(zone, i + 1) === this.openTextId && readSet.has(this.openTextId)) openIndex = i;
+            });
+            const readerAfter = openIndex >= 0 ? Math.min(points.length - 1, openIndex | 1) : -1;
+
+            points.forEach((point, i) => {
+                const id = textId(zone, i + 1);
+                const isRead = readSet.has(id);
+                const placeName = localizeText(point.place);
                 const ico = el("span", "pn-lore-look", { "aria-hidden": "true" });
                 ico.innerHTML = LOOK_ICONS[point.look];
-                const btn = el(
-                    "button",
-                    `pn-lore-slot is-read ol-thin${selected ? " is-selected" : ""}`,
-                    { type: "button", "data-text-id": id, "aria-expanded": String(selected) },
-                    [ico, el("span", "pn-lore-place", {}, [localizeText(point.place)])]
-                );
-                noFocus(btn);
-                btn.addEventListener("click", () => {
-                    this.openTextId = this.openTextId === id ? null : id;
-                    if (this.lastAccount) this.renderLore(this.lastAccount, mergedStoryProgress(this.lastAccount.story) ?? EMPTY_STORY);
-                });
-                grid.append(btn);
-            }
+                if (!isRead) {
+                    const isTracked = open && tracked?.place.id === id;
+                    const flag = el("span", `pn-lore-flag${isTracked ? " is-lit" : ""}`, { "aria-hidden": "true" });
+                    flag.innerHTML = TRACK_FLAG_SVG;
+                    const btn = el(
+                        "button",
+                        `pn-lore-slot is-unread${isTracked ? " is-tracked ol-thin" : ""}${open ? "" : " is-locked"}`,
+                        {
+                            type: "button",
+                            "data-text-id": id,
+                            "aria-pressed": String(isTracked),
+                            disabled: !open,
+                            title: open ? t(isTracked ? "book.loreUntrack" : "book.loreTrack") : lockedTip,
+                            "aria-label": open
+                                ? `${placeName} · ${t(isTracked ? "book.loreUntrack" : "book.loreTrack")}`
+                                : `${placeName} · ${t("book.loreLocked")}`,
+                        },
+                        [ico, el("span", "pn-lore-place", {}, [placeName]), flag]
+                    );
+                    noFocus(btn);
+                    if (open) {
+                        btn.addEventListener("click", () => {
+                            if (isTracked) clearTrackedText();
+                            else setTrackedText(id);
+                            this.storyRev = getStoryRevision();
+                            if (this.lastAccount) {
+                                this.renderLore(this.lastAccount, mergedStoryProgress(this.lastAccount.story) ?? EMPTY_STORY);
+                            }
+                        });
+                    }
+                    grid.append(btn);
+                } else {
+                    const selected = this.openTextId === id;
+                    const btn = el(
+                        "button",
+                        `pn-lore-slot is-read ol-thin${selected ? " is-selected" : ""}`,
+                        { type: "button", "data-text-id": id, "aria-expanded": String(selected) },
+                        [ico, el("span", "pn-lore-place", {}, [placeName])]
+                    );
+                    noFocus(btn);
+                    btn.addEventListener("click", () => {
+                        this.openTextId = this.openTextId === id ? null : id;
+                        if (this.lastAccount) this.renderLore(this.lastAccount, mergedStoryProgress(this.lastAccount.story) ?? EMPTY_STORY);
+                    });
+                    grid.append(btn);
+                }
 
-            if (i === readerAfter && openIndex >= 0) {
-                const openPoint = points[openIndex];
-                const closeBtn = closeButton("pn-lore-reader-close", () => {
-                    this.openTextId = null;
-                    if (this.lastAccount) this.renderLore(this.lastAccount, mergedStoryProgress(this.lastAccount.story) ?? EMPTY_STORY);
-                });
-                closeBtn.setAttribute("aria-label", t("tree.close"));
-                closeBtn.title = t("tree.close");
-                const reader = el("div", "pn-lore-reader", {}, [
-                    el("div", "pn-lore-reader-head", {}, [
-                        el("strong", "pn-lore-reader-title ol-thin", {}, [localizeText(openPoint.place)]),
-                        closeBtn,
-                    ]),
-                    el("p", "pn-lore-reader-body", {}, [localizeText(openPoint.text)]),
-                ]);
-                grid.append(reader);
-            }
-        });
+                if (i === readerAfter && openIndex >= 0) {
+                    const openPoint = points[openIndex];
+                    const closeBtn = closeButton("pn-lore-reader-close", () => {
+                        this.openTextId = null;
+                        if (this.lastAccount) this.renderLore(this.lastAccount, mergedStoryProgress(this.lastAccount.story) ?? EMPTY_STORY);
+                    });
+                    closeBtn.setAttribute("aria-label", t("tree.close"));
+                    closeBtn.title = t("tree.close");
+                    const reader = el("div", "pn-lore-reader", {}, [
+                        el("div", "pn-lore-reader-head", {}, [
+                            el("strong", "pn-lore-reader-title ol-thin", {}, [localizeText(openPoint.place)]),
+                            closeBtn,
+                        ]),
+                        el("p", "pn-lore-reader-body", {}, [localizeText(openPoint.text)]),
+                    ]);
+                    grid.append(reader);
+                }
+            });
+            groupChildren.push(grid);
+        }
 
-        return el("div", "pn-lore-group", { "data-zone": zone }, [head, grid]);
+        return el(
+            "div",
+            `pn-lore-group${open ? "" : " is-locked"}${expanded ? " is-expanded" : ""}`,
+            { "data-zone": zone },
+            groupChildren
+        );
     }
 }

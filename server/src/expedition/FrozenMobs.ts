@@ -110,7 +110,7 @@ class MineLight extends Mark {
             const angle = i*2*Math.PI/count, d = mine.reach(size,Math.max(r,2),p,angle);
             const from = offset(p,angle,d<size ? Math.max(0,d-1) : size);
             const length = mine.reach(flight*life,r,from,angle);
-            const ray = new Mark(mine.sea,`dash:${r*2}`,from,length,angle,until-mine.game.tick,mine);
+            const ray = new Mark(mine.sea,`shot:${r*2}`,from,length,angle,until-mine.game.tick,mine);
             this.rays.add(ray);
             ray.onRemoved = ()=>this.rays.delete(ray);
         }

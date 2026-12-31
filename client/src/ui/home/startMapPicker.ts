@@ -2,6 +2,7 @@ import { EXPEDITION, parentZone } from "../../../../shared/src/catalog/expeditio
 import { zoneOpen } from "../../../../shared/src/story";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import { account } from "../../account";
+import { getTrackedText } from "../../hud/storyState";
 import { checkpointName } from "../../hud/waypoints";
 import { WORLD_COOP_ZONES, effectiveStartCheckpoint } from "../../hud/worldMapMath";
 import { WorldMapView, buildWorldMapLegend, type WorldMapRenderData } from "../../hud/worldMapView";
@@ -131,7 +132,7 @@ export class StartMapPicker {
         if (!this.isOpen) return;
         const startsRef = account?.starts;
         const startsSig = startsRef ? JSON.stringify(startsRef) : "";
-        const key = `${opts.zone}|${opts.checkpoint}|${opts.unitLevel}|${opts.lockedZone ?? ""}|${startsSig}|${zoneOpen("firstforge", account?.story?.steps)}`;
+        const key = `${opts.zone}|${opts.checkpoint}|${opts.unitLevel}|${opts.lockedZone ?? ""}|${startsSig}|${zoneOpen("firstforge", account?.story?.steps)}|${getTrackedText()?.place.id ?? ""}`;
         if (key === this.lastSyncKey) return;
         const lockedChanged = this.opts?.lockedZone !== opts.lockedZone;
         this.lastSyncKey = key;
@@ -171,10 +172,11 @@ export class StartMapPicker {
     private syncLegend(): void {
         const wide = this.mapView.isWide();
         const focused = this.mapView.focusedZone();
-        const key = `${this.mapView.viewMode}:${wide ? "wide" : focused}:${t("map.boss")}`;
+        const hasTrackedText = Boolean(getTrackedText());
+        const key = `${this.mapView.viewMode}:${wide ? "wide" : focused}:${hasTrackedText ? 1 : 0}:${t("map.boss")}`;
         if (key === this.legendKey) return;
         this.legendKey = key;
-        buildWorldMapLegend(this.legend, this.mapView.viewMode, focused, wide);
+        buildWorldMapLegend(this.legend, this.mapView.viewMode, focused, wide, false, hasTrackedText);
     }
 
     public render(): void {
@@ -189,6 +191,7 @@ export class StartMapPicker {
         }
         const rawZone = this.opts.lockedZone ?? this.opts.zone;
         const currentZone = parentZone(rawZone) ?? rawZone;
+        const tracked = getTrackedText();
         const data: WorldMapRenderData = {
             mode: "start",
             steps: account?.story?.steps,
@@ -197,6 +200,9 @@ export class StartMapPicker {
             openByZone,
             unitLevel: this.opts.unitLevel,
             lockedZone: this.opts.lockedZone,
+            trackedText: tracked
+                ? { id: tracked.place.id, zone: tracked.zone, x: tracked.place.x, y: tracked.place.y }
+                : null,
         };
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         this.mapView.render(data, dpr, stageW, stageH);

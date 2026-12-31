@@ -1,11 +1,17 @@
+import { parsePitMark, SCRATCH_MARK, WARN_CHARGE, WARN_CHARGE_HI, WARN_CONTROL, WARN_INK, WARN_SKILL, WARN_SKILL_HI } from "./attackWarnings";
+
 const PI = Math.PI;
 const PI2 = PI * 2;
 const clamp01 = (v: number): number => (v <= 0 ? 0 : v >= 1 ? 1 : v);
 
-// High-contrast flat warning palette designed for readability on BOTH pitch-dark shadow and warm sandstone.
-const WARN_DARK = "#4a0d14";
-const WARN = "#ff525c";
-const WARN_PALE = "#ffd8da";
+// High-contrast flat warning palette aligned with unified six-category colors + #161b22 dark outline.
+const WARN_DARK = WARN_INK;
+const WARN = WARN_SKILL;
+const WARN_PALE = WARN_SKILL_HI;
+const CHARGE = WARN_CHARGE;
+const CHARGE_PALE = WARN_CHARGE_HI;
+const CONTROL = WARN_CONTROL;
+const CONTROL_PALE = "#bceeff";
 const SOLAR_DARK = "#592506";
 const SOLAR_OUT = "#ff8c1a";
 const SOLAR_MID = "#ffda44";
@@ -22,6 +28,9 @@ const SAND_BRIGHT = "#ffe68a";
 const SLASH_DARK = "#10323a";
 const SLASH_MID = "#3ee0d4";
 const SLASH_CORE = "#fff9d6";
+const ECLIPSE_FRACS = [0.38, 0.72] as const;
+const SAND_SWIRLS = [[0.85, 0.001, 10], [0.69, 0.0015, 7]] as const;
+const SLASH_FRACS = [0.35, 0.7] as const;
 
 /** Flat two-tone directional chevron at `(cx, cy)` pointing along unit `(dx, dy)`. */
 function drawChevron(
@@ -67,8 +76,8 @@ export function drawPyramidWarning(
     calm: boolean,
     pyramid: boolean
 ): boolean {
-    const [, , kind, width, state] = name.split(":");
-    const w = Number(width);
+    if (!parsePitMark(name, SCRATCH_MARK)) return false;
+    const kind = SCRATCH_MARK.kind, width = SCRATCH_MARK.p3, state = SCRATCH_MARK.p4, w = SCRATCH_MARK.w;
     const t = clamp01(age);
 
     // --- 1. Unconditional Pyramid-exclusive semantic tags (safe in every zone & unit tests) ---
@@ -111,30 +120,6 @@ export function drawPyramidWarning(
         drawCoffinCorridor(ctx, length, w, t, now, calm);
         return true;
     }
-    if (kind === "dash" && !state && w > 0) {
-        drawPyramidDashWarn(ctx, length, w, t);
-        return true;
-    }
-    if (kind === "lane" && !state && w > 0) {
-        drawPyramidLaneWarn(ctx, length, w, t);
-        return true;
-    }
-    if (kind === "sector" && !state && w > 0) {
-        drawPyramidSectorWarn(ctx, length, w, t);
-        return true;
-    }
-    if (kind === "circle" && !width) {
-        drawPyramidCircleWarn(ctx, length, t);
-        return true;
-    }
-    if (kind === "ring" && !width) {
-        drawPyramidPullRing(ctx, length, now, calm);
-        return true;
-    }
-    if (kind === "band" && !state && w > 0) {
-        drawPyramidBandWarn(ctx, length, w, t);
-        return true;
-    }
 
     return false;
 }
@@ -173,10 +158,10 @@ function drawBlackoutDark(ctx: CanvasRenderingContext2D, radius: number, t: numb
 
     // Subtle concentric eclipse hazard reference arcs inside the huge arena (visible even when zoomed in near center)
     ctx.setLineDash([42 * k, 34 * k]);
-    for (const frac of [0.38, 0.72]) {
+    for (let idx = 0; idx < ECLIPSE_FRACS.length; idx++) {
         ctx.beginPath();
-        ctx.arc(0, 0, radius * frac, 0, PI2);
-        ctx.strokeStyle = "rgba(255, 82, 92, 0.42)";
+        ctx.arc(0, 0, radius * ECLIPSE_FRACS[idx], 0, PI2);
+        ctx.strokeStyle = "rgba(241, 78, 84, 0.42)";
         ctx.lineWidth = 4 * k;
         ctx.stroke();
     }
@@ -368,7 +353,7 @@ function drawJackalLanding(ctx: CanvasRenderingContext2D, radius: number, t: num
     ctx.restore();
 }
 
-/** Sandglass slow-time circle warning (`circle:time`, r = 380 / 560). */
+/** Sandglass slow-time circle warning (`circle:time`, r = 380 / 560): Control blue + clock-face ticks. */
 function drawTimeWarn(ctx: CanvasRenderingContext2D, radius: number, t: number): void {
     if (radius <= 1) return;
     const rimW = 12;
@@ -377,15 +362,15 @@ function drawTimeWarn(ctx: CanvasRenderingContext2D, radius: number, t: number):
     ctx.save();
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, PI2);
-    ctx.fillStyle = "rgba(46, 196, 182, 0.13)";
+    ctx.fillStyle = "rgba(76, 201, 240, 0.14)";
     ctx.fill();
 
     if (t > 0.01) {
         ctx.beginPath();
         ctx.arc(0, 0, radius * t, 0, PI2);
-        ctx.fillStyle = "rgba(125, 245, 232, 0.20)";
+        ctx.fillStyle = "rgba(76, 201, 240, 0.18)";
         ctx.fill();
-        ctx.strokeStyle = TIME_BRIGHT;
+        ctx.strokeStyle = CONTROL_PALE;
         ctx.lineWidth = 3.5;
         ctx.stroke();
     }
@@ -399,21 +384,21 @@ function drawTimeWarn(ctx: CanvasRenderingContext2D, radius: number, t: number):
         ctx.moveTo((radius - 10 - len) * Math.cos(a), (radius - 10 - len) * Math.sin(a));
         ctx.lineTo((radius - 10) * Math.cos(a), (radius - 10) * Math.sin(a));
     }
-    ctx.strokeStyle = TIME_DARK;
+    ctx.strokeStyle = WARN_DARK;
     ctx.lineWidth = 7;
     ctx.stroke();
-    ctx.strokeStyle = TIME_BRIGHT;
+    ctx.strokeStyle = CONTROL_PALE;
     ctx.lineWidth = 3;
     ctx.stroke();
 
-    // Dashed dark-anchored chrono-cyan outer rim
+    // Dashed dark-outlined Control-blue outer rim
     ctx.beginPath();
     ctx.arc(0, 0, rimR, 0, PI2);
     ctx.setLineDash([24, 14]);
-    ctx.strokeStyle = TIME_DARK;
+    ctx.strokeStyle = WARN_DARK;
     ctx.lineWidth = rimW;
     ctx.stroke();
-    ctx.strokeStyle = TIME_BRIGHT;
+    ctx.strokeStyle = CONTROL;
     ctx.lineWidth = 5.5;
     ctx.stroke();
     ctx.setLineDash([]);
@@ -511,31 +496,32 @@ function drawTimeLive(ctx: CanvasRenderingContext2D, radius: number, t: number, 
     ctx.restore();
 }
 
-/** Pharaoh Quicksand Array outer pull ring (`ring:sand`, r = 320): keeps inner r = 175 red burst crystal clear. */
+/** Pharaoh Quicksand Array outer pull ring (`ring:sand`, r = 320): Control blue rim + swirl arcs. */
 function drawQuicksandRing(ctx: CanvasRenderingContext2D, radius: number, now: number, calm: boolean): void {
     if (radius <= 1) return;
     const rimW = 11;
     const rimR = Math.max(4, radius - rimW * 0.5);
 
     ctx.save();
-    // Subtle sand pull wash strictly inside outer perimeter
+    // Subtle Control-blue pull wash strictly inside outer perimeter
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, PI2);
-    ctx.fillStyle = "rgba(224, 174, 68, 0.13)";
+    ctx.fillStyle = "rgba(76, 201, 240, 0.13)";
     ctx.fill();
 
-    // Two stepped broken desert-sand swirl arcs strictly in the outer pull band [0.68r..0.88r]
+    // Two stepped broken swirl arcs strictly in the outer pull band [0.68r..0.88r]
     ctx.lineCap = "round";
-    for (const [share, speed, lw] of [[0.85, 0.001, 10], [0.69, 0.0015, 7]] as const) {
+    for (let sIdx = 0; sIdx < SAND_SWIRLS.length; sIdx++) {
+        const [share, speed, lw] = SAND_SWIRLS[sIdx];
         const turn = calm ? share * 4 : share * 4 + now * speed;
         for (let i = 0; i < 4; i++) {
             const a0 = turn + (i * PI) / 2;
             ctx.beginPath();
             ctx.arc(0, 0, radius * share, a0, a0 + 0.85);
-            ctx.strokeStyle = "rgba(69, 44, 12, 0.58)";
+            ctx.strokeStyle = "rgba(22, 27, 34, 0.62)";
             ctx.lineWidth = lw + 4;
             ctx.stroke();
-            ctx.strokeStyle = "rgba(240, 190, 66, 0.78)";
+            ctx.strokeStyle = "rgba(76, 201, 240, 0.78)";
             ctx.lineWidth = lw * 0.75;
             ctx.stroke();
         }
@@ -548,18 +534,18 @@ function drawQuicksandRing(ctx: CanvasRenderingContext2D, radius: number, now: n
         const a = (i * PI2) / 8;
         const c = Math.cos(a), s = Math.sin(a);
         const r = radius - 26 - drift;
-        drawChevron(ctx, r * c, r * s, -c, -s, 18, 16, SAND_DARK, 10.5, SAND_BRIGHT, 4.8);
+        drawChevron(ctx, r * c, r * s, -c, -s, 18, 16, WARN_DARK, 10.5, CONTROL_PALE, 4.8);
     }
 
-    // Dashed dark-umber & sand-gold exact pull perimeter
+    // Dashed dark-outlined Control-blue exact pull perimeter
     ctx.lineCap = "butt";
     ctx.setLineDash([24, 14]);
     ctx.beginPath();
     ctx.arc(0, 0, rimR, 0, PI2);
-    ctx.strokeStyle = SAND_DARK;
+    ctx.strokeStyle = WARN_DARK;
     ctx.lineWidth = rimW;
     ctx.stroke();
-    ctx.strokeStyle = SAND_GOLD;
+    ctx.strokeStyle = CONTROL;
     ctx.lineWidth = 5;
     ctx.stroke();
     ctx.setLineDash([]);
@@ -691,14 +677,14 @@ function drawJackalLungeSlash(ctx: CanvasRenderingContext2D, length: number, wid
     if (length > 90) {
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
-        for (const frac of [0.35, 0.7]) {
-            drawChevron(ctx, length * frac, 0, 1, 0, half * 0.62, 22, SLASH_DARK, 8, SAFE_GOLD, 3.6);
+        for (let idx = 0; idx < SLASH_FRACS.length; idx++) {
+            drawChevron(ctx, length * SLASH_FRACS[idx], 0, 1, 0, half * 0.62, 22, SLASH_DARK, 8, SAFE_GOLD, 3.6);
         }
     }
     ctx.restore();
 }
 
-/** Pharaoh Coffin March & Second Dynasty sliding-coffin corridor (`dash:160`, exact capsule `[-80, length+80] × [-80, +80]`). */
+/** Pharaoh Coffin March & Second Dynasty sliding-coffin corridor (`dash:160:coffin`): Charge orange + tomb rails. */
 function drawCoffinCorridor(ctx: CanvasRenderingContext2D, length: number, width: number, t: number, now: number, calm: boolean): void {
     if (length <= 0.5 || width <= 0.5) return;
     const half = width * 0.5;
@@ -707,7 +693,7 @@ function drawCoffinCorridor(ctx: CanvasRenderingContext2D, length: number, width
     ctx.save();
     ctx.beginPath();
     ctx.roundRect(-half, -half, total, width, half);
-    ctx.fillStyle = "rgba(255, 82, 92, 0.16)";
+    ctx.fillStyle = "rgba(255, 143, 31, 0.18)";
     ctx.fill();
 
     ctx.save();
@@ -715,9 +701,9 @@ function drawCoffinCorridor(ctx: CanvasRenderingContext2D, length: number, width
     // Forward progress surge across the coffin lane
     const fillX = total * t;
     if (fillX > 1) {
-        ctx.fillStyle = "rgba(255, 82, 92, 0.28)";
+        ctx.fillStyle = "rgba(255, 143, 31, 0.26)";
         ctx.fillRect(-half, -half, fillX, width);
-        ctx.fillStyle = WARN;
+        ctx.fillStyle = CHARGE_PALE;
         ctx.fillRect(-half + fillX - 4, -half, 8, width);
     }
 
@@ -735,13 +721,13 @@ function drawCoffinCorridor(ctx: CanvasRenderingContext2D, length: number, width
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Forward coffin-slide chevrons marching along +x
+    // Forward coffin-slide chevrons marching along +x (static under reduced motion)
     const step = 220;
     const shift = calm ? 110 : (now * 0.22) % step;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     for (let x = shift; x < length - 20; x += step) {
-        drawChevron(ctx, x, 0, 1, 0, half * 0.44, 26, WARN_DARK, 12, WARN_PALE, 5);
+        drawChevron(ctx, x, 0, 1, 0, half * 0.44, 26, WARN_DARK, 12, CHARGE_PALE, 5);
     }
 
     // Stylized coffin-prow marker at the launch origin (`x = 0`)
@@ -752,326 +738,21 @@ function drawCoffinCorridor(ctx: CanvasRenderingContext2D, length: number, width
     ctx.lineTo(-34, 18);
     ctx.lineTo(14, 30);
     ctx.closePath();
-    ctx.fillStyle = "rgba(240, 190, 66, 0.82)";
+    ctx.fillStyle = "rgba(240, 190, 66, 0.85)";
     ctx.fill();
     ctx.strokeStyle = WARN_DARK;
     ctx.lineWidth = 5;
     ctx.stroke();
 
-    // Double-stroked dark-readable outer rim strictly clipped inside exact capsule
+    // Double-stroked dark-outlined Charge-orange rim strictly clipped inside exact capsule
     ctx.beginPath();
     ctx.roundRect(-half, -half, total, width, half);
     ctx.strokeStyle = WARN_DARK;
     ctx.lineWidth = 22;
     ctx.stroke();
-    ctx.strokeStyle = WARN;
+    ctx.strokeStyle = CHARGE;
     ctx.lineWidth = 10;
     ctx.stroke();
     ctx.restore();
-    ctx.restore();
-}
-
-/** Dark-readable Pyramid charge / shot capsule telegraph (`dash:<w>`, Scarab charge, Bandage/Sundisk flight path). */
-function drawPyramidDashWarn(ctx: CanvasRenderingContext2D, length: number, width: number, t: number): void {
-    if (length <= 0.5 || width <= 0.5) return;
-    const half = width * 0.5;
-    const total = length + width;
-    const rim = Math.max(5, Math.min(16, width * 0.24));
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(-half, -half, total, width, half);
-    ctx.fillStyle = "rgba(255, 82, 92, 0.16)";
-    ctx.fill();
-
-    ctx.save();
-    ctx.clip();
-    if (t > 0.01) {
-        ctx.fillStyle = "rgba(255, 82, 92, 0.30)";
-        ctx.fillRect(-half, -half, total * t, width);
-    }
-    // High-contrast centerline dash so narrow projectile lanes read cleanly on dark shadow
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(length, 0);
-    ctx.setLineDash([18, 14]);
-    ctx.strokeStyle = WARN_PALE;
-    ctx.lineWidth = Math.max(2, Math.min(4.5, width * 0.09));
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.beginPath();
-    ctx.roundRect(-half, -half, total, width, half);
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = rim;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = rim * 0.48;
-    ctx.stroke();
-    ctx.restore();
-    ctx.restore();
-}
-
-/** Dark-readable Pyramid beam start line (`40/46/48/50`) & Jackal lunge lane warning (`70/80`). */
-function drawPyramidLaneWarn(ctx: CanvasRenderingContext2D, length: number, width: number, t: number): void {
-    if (length <= 0.5 || width <= 0.5) return;
-    const half = width * 0.5;
-    const isLunge = width >= 65;
-    const rim = Math.max(6, Math.min(18, width * 0.28));
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, -half, length, width);
-    ctx.fillStyle = "rgba(255, 82, 92, 0.18)";
-    ctx.fill();
-
-    ctx.save();
-    ctx.clip();
-    if (t > 0.01) {
-        ctx.fillStyle = "rgba(255, 82, 92, 0.30)";
-        ctx.fillRect(0, -half, length * t, width);
-        ctx.fillStyle = WARN;
-        ctx.fillRect(length * t - 3, -half, 6, width);
-    }
-
-    if (isLunge) {
-        // Jackal lunge lane: sharp turquoise-gold directional lunge chevrons
-        const step = 120;
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        for (let x = 58; x < length - 20; x += step) {
-            drawChevron(ctx, x, 0, 1, 0, half * 0.54, 18, WARN_DARK, 8.5, TIME_BRIGHT, 3.8);
-        }
-    } else {
-        // Solar beam start line: bright solar-gold axis guide inside red danger lane
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(length, 0);
-        ctx.strokeStyle = SOLAR_MID;
-        ctx.lineWidth = Math.max(3, width * 0.14);
-        ctx.stroke();
-    }
-
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = rim;
-    ctx.strokeRect(0, -half, length, width);
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = rim * 0.5;
-    ctx.strokeRect(0, -half, length, width);
-    ctx.restore();
-    ctx.restore();
-}
-
-/** Dark-readable Pyramid sweep & slam sector warnings (`sector:15/25/30/35`). */
-function drawPyramidSectorWarn(ctx: CanvasRenderingContext2D, length: number, halfDeg: number, t: number): void {
-    if (length <= 1) return;
-    const half = (halfDeg * PI) / 180;
-    const isSweep = halfDeg <= 30 || length >= 800;
-    const rim = length > 900 ? 22 : 16;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, length, -half, half);
-    ctx.closePath();
-    ctx.fillStyle = "rgba(255, 82, 92, 0.15)";
-    ctx.fill();
-
-    ctx.save();
-    ctx.clip();
-    if (t > 0.01) {
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.arc(0, 0, length * t, -half, half);
-        ctx.closePath();
-        ctx.fillStyle = "rgba(255, 82, 92, 0.26)";
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(0, 0, length * t, -half, half);
-        ctx.strokeStyle = WARN;
-        ctx.lineWidth = 3;
-        ctx.stroke();
-    }
-
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    if (isSweep) {
-        // Clockwise sweep-direction chevrons scaled cleanly for wide Boss sweeps
-        const ar = length * 0.62;
-        const k = Math.max(0.85, Math.min(1.65, length / 700));
-        const angles = halfDeg <= 18 ? [0] : [-half * 0.42, 0, half * 0.42];
-        for (const a of angles) {
-            const c = Math.cos(a), s = Math.sin(a);
-            drawChevron(ctx, ar * c, ar * s, -s, c, 24 * k, 22 * k, WARN_DARK, 12 * k, SOLAR_MID, 5.2 * k);
-        }
-    } else {
-        // Sarcophagus lid-slam / pull sector: inward clamp arc ticks
-        const ar = length * 0.68;
-        ctx.beginPath();
-        ctx.arc(0, 0, ar, -half * 0.78, half * 0.78);
-        ctx.setLineDash([18, 12]);
-        ctx.strokeStyle = WARN_PALE;
-        ctx.lineWidth = 3.5;
-        ctx.stroke();
-        ctx.setLineDash([]);
-    }
-
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, length, -half, half);
-    ctx.closePath();
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = rim;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = rim * 0.5;
-    ctx.stroke();
-    ctx.restore();
-    ctx.restore();
-}
-
-/** Dark-readable Pyramid red burst circle (`circle`: Mummy/Sarcophagus/Sandglass/Pharaoh eruptions). */
-function drawPyramidCircleWarn(ctx: CanvasRenderingContext2D, radius: number, t: number): void {
-    if (radius <= 1) return;
-    const rim = Math.max(10, Math.min(22, radius * 0.08));
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, PI2);
-    ctx.fillStyle = "rgba(255, 82, 92, 0.16)";
-    ctx.fill();
-
-    ctx.save();
-    ctx.clip();
-    if (t > 0.01) {
-        ctx.beginPath();
-        ctx.arc(0, 0, radius * t, 0, PI2);
-        ctx.fillStyle = "rgba(255, 82, 92, 0.30)";
-        ctx.fill();
-        ctx.strokeStyle = WARN_PALE;
-        ctx.lineWidth = 2.8;
-        ctx.stroke();
-    }
-
-    // Four inward cardinal blast ticks
-    const tick = Math.min(26, radius * 0.14);
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    for (let i = 0; i < 4; i++) {
-        const a = (i * PI) / 2;
-        ctx.moveTo((radius - tick - 6) * Math.cos(a), (radius - tick - 6) * Math.sin(a));
-        ctx.lineTo((radius - 6) * Math.cos(a), (radius - 6) * Math.sin(a));
-    }
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = 8;
-    ctx.stroke();
-    ctx.strokeStyle = WARN_PALE;
-    ctx.lineWidth = 3.2;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, PI2);
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = rim;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = rim * 0.5;
-    ctx.stroke();
-    ctx.restore();
-    ctx.restore();
-}
-
-/** Dark-readable Pyramid untagged pull ring (`ring`: Mummy Super 460, Sarcophagus Super 650). */
-function drawPyramidPullRing(ctx: CanvasRenderingContext2D, radius: number, now: number, calm: boolean): void {
-    if (radius <= 1) return;
-    const rimW = 12;
-    const rimR = Math.max(4, radius - rimW * 0.5);
-
-    ctx.save();
-    ctx.setLineDash([28, 16]);
-    ctx.beginPath();
-    ctx.arc(0, 0, rimR, 0, PI2);
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = rimW;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 5.5;
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    const drift = calm ? 0 : ((now * 0.001) % 1) * 28;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    for (let i = 0; i < 8; i++) {
-        const a = (i * PI2) / 8;
-        const c = Math.cos(a), s = Math.sin(a);
-        const r = radius - 26 - drift;
-        drawChevron(ctx, r * c, r * s, -c, -s, 17, 16, WARN_DARK, 10, SAND_BRIGHT, 4.5);
-    }
-    ctx.restore();
-}
-
-/** Dark-readable Sandglass Super outer ring eruption (`band:50`, inner safe hole + outer danger ring). */
-function drawPyramidBandWarn(ctx: CanvasRenderingContext2D, radius: number, pct: number, t: number): void {
-    if (radius <= 1) return;
-    const inner = (radius * pct) / 100;
-    const rim = 14;
-
-    ctx.save();
-    // Base evenodd danger ring strictly between [inner, radius]
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, PI2);
-    if (inner > 0) {
-        ctx.moveTo(inner, 0);
-        ctx.arc(0, 0, inner, 0, PI2, true);
-    }
-    ctx.fillStyle = "rgba(255, 82, 92, 0.18)";
-    ctx.fill("evenodd");
-
-    // Expanding radial danger fill from inner -> radius
-    if (t > 0.01) {
-        const cur = inner + (radius - inner) * t;
-        ctx.beginPath();
-        ctx.arc(0, 0, cur, 0, PI2);
-        if (inner > 0) {
-            ctx.moveTo(inner, 0);
-            ctx.arc(0, 0, inner, 0, PI2, true);
-        }
-        ctx.fillStyle = "rgba(255, 82, 92, 0.30)";
-        ctx.fill("evenodd");
-    }
-
-    // Dark-anchored crimson outer & inner danger rims
-    ctx.beginPath();
-    ctx.arc(0, 0, Math.max(4, radius - rim * 0.5), 0, PI2);
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = rim;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = rim * 0.5;
-    ctx.stroke();
-
-    if (inner > 8) {
-        // Safe-center cue rim along inner edge ("step back inside!")
-        ctx.beginPath();
-        ctx.arc(0, 0, inner + 4, 0, PI2);
-        ctx.strokeStyle = WARN_DARK;
-        ctx.lineWidth = 10;
-        ctx.stroke();
-        ctx.strokeStyle = WARN;
-        ctx.lineWidth = 5;
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(0, 0, inner - 4, 0, PI2);
-        ctx.setLineDash([18, 12]);
-        ctx.strokeStyle = TIME_DARK;
-        ctx.lineWidth = 7;
-        ctx.stroke();
-        ctx.strokeStyle = SAFE_GOLD;
-        ctx.lineWidth = 3.2;
-        ctx.stroke();
-        ctx.setLineDash([]);
-    }
     ctx.restore();
 }

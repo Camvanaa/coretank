@@ -103,11 +103,11 @@ export const ANTHILL_MOVES = {
         hit: 12,
         epicShards: 4,
         shardAngles: [-60, -20, 20, 60],
-        shardSpeed: 15,
-        shardLife: 45,
+        shardSpeed: 20,
+        shardLife: 34,
         /** 1 × base damage (3) = 3 × damage[rarity]. */
         shardHit: 3,
-        shardWarn: 12,
+        shardWarn: 7,
     },
     nesthole: {
         thresholds: [0.75, 0.5, 0.25],
@@ -124,9 +124,10 @@ export const ANTHILL_MOVES = {
             interval: [45, 38, 32],
             superInterval: [45, 38, 32, 28],
             count: 3,
-            spread: 0.15,
-            speed: 22,
-            hit: 3,
+            spread: 0.1,
+            speed: 25,
+            life: 75,
+            hit: 4,
             warn: 12,
         },
         egg: {

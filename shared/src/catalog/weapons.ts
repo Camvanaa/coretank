@@ -1126,8 +1126,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "spikes",
         name: { zh: "尖刺装甲", en: "Spiked Armor" },
         description: {
-            zh: "增加车身撞击敌人时的伤害，不占挂点。",
-            en: "Adds damage when your tank rams an enemy. Takes no mount.",
+            zh: "增加车身撞击敌人时的伤害，不占挂点。加成随撞击天赋提高。",
+            en: "Adds damage when your tank rams an enemy. Takes no mount. The bonus scales with the Ramming talent.",
         },
         prototype: "Smasher(I) / Spike(II)",
         kind: "body",

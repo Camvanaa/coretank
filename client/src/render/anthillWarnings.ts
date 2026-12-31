@@ -1,9 +1,15 @@
+import { parsePitMark, SCRATCH_MARK, WARN_INK, WARN_SKILL, WARN_SKILL_HI } from "./attackWarnings";
+
 const PI = Math.PI;
 const PI2 = PI * 2;
 
-const WARN = "#ff3d47";
-const WARN_LINE = "#570d12";
-const WARN_HI = "#ffd9db";
+const WARN = WARN_SKILL;
+const WARN_LINE = WARN_INK;
+const WARN_HI = WARN_SKILL_HI;
+const TWO_SIDES = [0, PI] as const;
+const HOLE_CLODS = [[-2.3, 0.18], [2.3, 0.18], [PI, 0.2]] as const;
+const TIDE_LANES = [-0.54, 0, 0.54] as const;
+const WAVE_CHEV_OFFS = [-0.55, 0, 0.55] as const;
 const SAFE_DARK = "#092b16";
 const SAFE_MID = "#3df574";
 const SAFE_LIGHT = "#f0fff4";
@@ -75,10 +81,10 @@ export function drawAnthillWarning(
     age: number,
     now: number,
     calm: boolean,
-    anthill: boolean
+    _anthill: boolean
 ): boolean {
-    const [, , kind, width, state] = name.split(":");
-    const w = Number(width);
+    if (!parsePitMark(name, SCRATCH_MARK)) return false;
+    const kind = SCRATCH_MARK.kind, width = SCRATCH_MARK.p3, state = SCRATCH_MARK.p4, w = SCRATCH_MARK.w;
 
     if (kind === "circle" && width === "acid") {
         drawAcidPool(ctx, length, age, now, calm);
@@ -110,21 +116,6 @@ export function drawAnthillWarning(
     }
     if (kind === "wave" && w === 60) {
         drawQueenWave(ctx, length, age, state === "warn", state === "in");
-        return true;
-    }
-
-    if (!anthill) return false;
-
-    if (kind === "circle" && !width) {
-        drawAnthillCircleWarn(ctx, length, age);
-        return true;
-    }
-    if (kind === "dash" && !state && w > 0) {
-        drawAnthillDashWarn(ctx, length, w, age);
-        return true;
-    }
-    if (kind === "lane" && !state && w > 0) {
-        drawAnthillLaneWarn(ctx, length, w, age, now, calm);
         return true;
     }
 
@@ -407,7 +398,8 @@ function drawTideHole(ctx: CanvasRenderingContext2D, radius: number, age: number
 
     // Small rear earth clods anchoring the burrow edge
     ctx.fillStyle = NEST_MID;
-    for (const [a, rr] of [[-2.3, 0.18], [2.3, 0.18], [PI, 0.2]] as const) {
+    for (let idx = 0; idx < HOLE_CLODS.length; idx++) {
+        const [a, rr] = HOLE_CLODS[idx];
         ctx.beginPath();
         ctx.arc(radius * 0.76 * Math.cos(a), radius * 0.76 * Math.sin(a), radius * rr, 0, PI2);
         ctx.fill();
@@ -469,7 +461,7 @@ function drawTideSweep(ctx: CanvasRenderingContext2D, length: number, width: num
     const shift = calm ? 0 : ((now * 0.6) % stepX);
     const startCol = Math.floor((tailX - shift) / stepX);
     const endCol = Math.ceil((headX - shift) / stepX);
-    const lanes = [-0.54, 0, 0.54];
+    const lanes = TIDE_LANES;
     for (let col = startCol; col <= endCol; col++) {
         const bx = col * stepX + shift;
         for (let r = 0; r < lanes.length; r++) {
@@ -522,15 +514,16 @@ function drawQueenWave(ctx: CanvasRenderingContext2D, length: number, age: numbe
     if (preview) {
         const cur = length * t;
         const post = 52 * k;
-        for (const a of [0, PI]) {
+        for (let si = 0; si < TWO_SIDES.length; si++) {
+            const a = TWO_SIDES[si];
             if (cur > 2) {
                 ctx.beginPath();
                 ctx.arc(0, 0, cur, a + half, a + PI - half);
-                ctx.strokeStyle = "rgba(255, 61, 71, 0.38)";
+                ctx.strokeStyle = "rgba(241, 78, 84, 0.36)";
                 ctx.lineWidth = 14 * k;
                 ctx.stroke();
             }
-            // Bold dark-outlined crimson danger arcs outside the two 60° openings
+            // Bold dark-outlined red danger arcs outside the two 60° openings
             ctx.beginPath();
             ctx.arc(0, 0, length, a + half, a + PI - half);
             ctx.strokeStyle = WARN_LINE;
@@ -555,7 +548,8 @@ function drawQueenWave(ctx: CanvasRenderingContext2D, length: number, age: numbe
 
             // Chunky perpendicular gate posts marking the exact safe gap edges
             ctx.beginPath();
-            for (const edge of [a - half, a + half]) {
+            for (let ei = -1; ei <= 1; ei += 2) {
+                const edge = a + ei * half;
                 ctx.moveTo((length - post) * Math.cos(edge), (length - post) * Math.sin(edge));
                 ctx.lineTo((length + post) * Math.cos(edge), (length + post) * Math.sin(edge));
             }
@@ -585,7 +579,8 @@ function drawQueenWave(ctx: CanvasRenderingContext2D, length: number, age: numbe
         const skirtW = Math.min(72 * k, cur * 0.42);
         const skirtR = inward ? Math.min(length, cur + skirtW * 0.5) : Math.max(1, cur - skirtW * 0.5);
         const post = 46 * k;
-        for (const a of [0, PI]) {
+        for (let si = 0; si < TWO_SIDES.length; si++) {
+            const a = TWO_SIDES[si];
             ctx.beginPath();
             ctx.arc(0, 0, skirtR, a + half, a + PI - half);
             ctx.strokeStyle = "rgba(232, 56, 69, 0.30)";
@@ -621,7 +616,8 @@ function drawQueenWave(ctx: CanvasRenderingContext2D, length: number, age: numbe
             ctx.setLineDash([]);
 
             ctx.beginPath();
-            for (const edge of [a - half, a + half]) {
+            for (let ei = -1; ei <= 1; ei += 2) {
+                const edge = a + ei * half;
                 ctx.moveTo(Math.max(0, cur - post) * Math.cos(edge), Math.max(0, cur - post) * Math.sin(edge));
                 ctx.lineTo((cur + post) * Math.cos(edge), (cur + post) * Math.sin(edge));
             }
@@ -635,114 +631,13 @@ function drawQueenWave(ctx: CanvasRenderingContext2D, length: number, age: numbe
             // Bold outward / inward directional chevrons along each solid wall
             ctx.lineCap = "round";
             ctx.lineJoin = "round";
-            for (const off of [-0.55, 0, 0.55]) {
-                const ca = a + PI / 2 + off;
+            for (let oi = 0; oi < WAVE_CHEV_OFFS.length; oi++) {
+                const ca = a + PI / 2 + WAVE_CHEV_OFFS[oi];
                 const c = Math.cos(ca), s = Math.sin(ca);
                 drawChevron(ctx, cur * c, cur * s, c * dir, s * dir, 32 * k, 30 * k, WARN_LINE, 18 * k, TIDE_HI, 8 * k);
             }
             ctx.lineCap = "butt";
         }
     }
-    ctx.restore();
-}
-
-function drawAnthillCircleWarn(ctx: CanvasRenderingContext2D, radius: number, age: number): void {
-    if (radius <= 1) return;
-    const prog = clamp01(age);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, PI2);
-    ctx.fillStyle = "rgba(255, 61, 71, 0.18)";
-    ctx.fill();
-    ctx.clip();
-
-    if (prog > 0.01) {
-        ctx.beginPath();
-        ctx.arc(0, 0, radius * prog, 0, PI2);
-        ctx.fillStyle = "rgba(255, 61, 71, 0.30)";
-        ctx.fill();
-        ctx.strokeStyle = WARN;
-        ctx.lineWidth = 4;
-        ctx.stroke();
-    }
-
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, PI2);
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 20;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 10;
-    ctx.stroke();
-    ctx.restore();
-}
-
-function drawAnthillDashWarn(ctx: CanvasRenderingContext2D, length: number, width: number, age: number): void {
-    const half = width * 0.5;
-    const prog = clamp01(age);
-    const total = length + width;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(-half, -half, total, width, half);
-    ctx.fillStyle = "rgba(255, 61, 71, 0.16)";
-    ctx.fill();
-    ctx.clip();
-
-    if (prog > 0.01) {
-        ctx.fillStyle = "rgba(255, 61, 71, 0.30)";
-        ctx.fillRect(-half, -half, total * prog, width);
-    }
-
-    ctx.beginPath();
-    ctx.roundRect(-half, -half, total, width, half);
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = Math.min(16, width * 0.34);
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = Math.min(8, width * 0.17);
-    ctx.stroke();
-    ctx.restore();
-}
-
-function drawAnthillLaneWarn(ctx: CanvasRenderingContext2D, length: number, width: number, age: number, now: number, calm: boolean): void {
-    if (length <= 0.5 || width <= 0.5) return;
-    const half = width * 0.5;
-    const prog = clamp01(age);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, -half, length, width);
-    ctx.fillStyle = "rgba(255, 61, 71, 0.18)";
-    ctx.fill();
-    ctx.clip();
-
-    const fillLen = length * prog;
-    if (fillLen > 1) {
-        ctx.fillStyle = "rgba(255, 61, 71, 0.30)";
-        ctx.fillRect(0, -half, fillLen, width);
-        ctx.fillStyle = WARN;
-        ctx.fillRect(fillLen - 4, -half, 8, width);
-    }
-
-    if (length > 120) {
-        const step = Math.max(130, width * 1.45);
-        const offset = calm ? step * 0.5 : 40 + ((now * 0.18) % step);
-        const wing = Math.min(30, half * 0.46);
-        const depth = Math.min(24, wing * 0.9);
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        for (let x = offset; x < length - 32; x += step) {
-            drawChevron(ctx, x, 0, 1, 0, wing, depth, "rgba(87, 13, 18, 0.86)", Math.min(12, width * 0.16), "rgba(255, 224, 226, 0.94)", Math.min(5.5, width * 0.08));
-        }
-    }
-
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = Math.min(22, width * 0.32);
-    ctx.strokeRect(0, -half, length, width);
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = Math.min(11, width * 0.16);
-    ctx.strokeRect(0, -half, length, width);
     ctx.restore();
 }

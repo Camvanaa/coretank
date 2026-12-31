@@ -161,7 +161,7 @@ class Triple extends Burst {
     }
     protected override delayedShot() {
         const a = this.mob.positionData.angle, radius = this.size("bolt"), from = this.edge(a,radius);
-        this.mark(`dash:${2*radius}`,from,this.mob.reach(ballista.length,radius,from,a),a,catalog.aggression.retry);
+        this.mark(`shot:${2*radius}`,from,this.mob.reach(ballista.length,radius,from,a),a,catalog.aggression.retry);
     }
     protected override releaseShot() {
         const a = this.mob.positionData.angle, { speed,hit } = this.spec, from = this.edge(a,this.size("bolt"));
@@ -243,8 +243,8 @@ class Archer extends Move {
     protected override strike() {
         const spec = rules.archer, a = this.aim(spec.speed), r = this.size("bolt");
         for (const angle of this.epic ? this.fan(a,2,spec.spread/2) : [a]) {
-            const arrow = this.round("bolt",this.edge(angle,r),angle,spec.hit,rules.life,"arrow");
-            if (arrow) this.fly(arrow,angle,spec.speed,rules.life*spec.speed);
+            const arrow = this.round("bolt",this.edge(angle,r),angle,spec.hit,spec.life,"arrow");
+            if (arrow) this.fly(arrow,angle,spec.speed,spec.life*spec.speed);
         }
         return false;
     }

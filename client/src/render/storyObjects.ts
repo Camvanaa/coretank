@@ -3,7 +3,10 @@ import type { Biome, ZoneId } from "../../../shared/src/layeredMap";
 import type { TextPlace } from "../../../shared/src/story";
 import { hash } from "../../../shared/src/wavyOutline";
 import { zoneMap } from "../../../shared/src/zoneMap";
-import { cachedTextPlaces, hasReadText } from "../hud/storyState";
+import { cachedTextPlaces, getTrackedText, hasReadText } from "../hud/storyState";
+
+export const STORY_TARGET_COLOR = "#ffb830";
+export const TRACKED_TEXT_COLOR = "#5fd8ff";
 
 export type TerrainTone = "snow" | "sand" | "grass" | "stone" | "metal";
 export type StoryObjectShapePainter = (
@@ -84,8 +87,8 @@ export function drawStoryObjectShape(
     paintShape?.(ctx, look, tone, angle);
 }
 
-/** Paints the crisp white-on-black unread marker upright above a story object. */
-export function drawUnreadMarker(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+/** Paints the crisp unread marker upright above a story object. */
+export function drawUnreadMarker(ctx: CanvasRenderingContext2D, x: number, y: number, color = "#ffffff"): void {
     const unreadMark = getUnreadMark();
     ctx.save();
     ctx.translate(x, y);
@@ -94,13 +97,19 @@ export function drawUnreadMarker(ctx: CanvasRenderingContext2D, x: number, y: nu
     ctx.strokeStyle = "#161b22";
     ctx.lineWidth = 14;
     ctx.stroke(unreadMark);
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = color;
     ctx.fill(unreadMark);
     ctx.restore();
 }
 
 /** Draws a flat small quest pennant flag on the minimap or world map (anchored at pole foot x, y). */
-export function drawStoryTargetMarker(ctx: CanvasRenderingContext2D, x: number, y: number, size: number): void {
+export function drawStoryTargetMarker(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    size: number,
+    color = STORY_TARGET_COLOR
+): void {
     const top = y - size * 1.15;
     const mid = y - size * 0.68;
     const bot = y - size * 0.22;
@@ -124,7 +133,7 @@ export function drawStoryTargetMarker(ctx: CanvasRenderingContext2D, x: number, 
     ctx.lineTo(tip, mid);
     ctx.lineTo(x, bot);
     ctx.closePath();
-    ctx.fillStyle = "#ffb830";
+    ctx.fillStyle = color;
     ctx.fill();
     // Crisp white pole highlight
     ctx.beginPath();
@@ -177,7 +186,8 @@ export class StoryObjects {
         ctx: CanvasRenderingContext2D,
         zoneId: ZoneId,
         view: StoryView,
-        isRead: (id: string) => boolean = hasReadText
+        isRead: (id: string) => boolean = hasReadText,
+        trackedId: string | null = getTrackedText()?.place.id ?? null
     ): void {
         const { camX, camY, scale, width, height, dpr } = view;
         const halfW = (width * 0.5) / scale + OBJECT_REACH;
@@ -201,7 +211,7 @@ export class StoryObjects {
             drawStoryObjectShape(ctx, look, tone, angle);
             ctx.restore();
             if (!isRead(id)) {
-                drawUnreadMarker(ctx, x, y + MARKER_OFFSET_Y);
+                drawUnreadMarker(ctx, x, y + MARKER_OFFSET_Y, id === trackedId ? TRACKED_TEXT_COLOR : "#ffffff");
             }
         }
         ctx.restore();

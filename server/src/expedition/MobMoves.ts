@@ -50,10 +50,9 @@ export abstract class Move extends RoundAttack {
     }
     protected round(kind: "shell" | "venomShot" | "mine" | "missile" | "bolt" | "torpedo", p: Point, angle: number, hit: number, life: number, look = "", tank = this.target, radius?: number) {
         if (!room(tank)) return;
-        const shot = this.body(kind,p,angle,hit,life,radius);
+        const shot = this.body(kind,p,angle,hit,life,radius,look);
         if (!shot) return;
         this.mob.setFree(shot);
-        if (look) shot.nameData.name += `:${look}`;
         if (this.elementMove && (!look || !Object.prototype.hasOwnProperty.call(MOB_MOVE_AFFINITIES, `${kind}:${look}`))) {
             shot.elementMove = this.elementMove;
         }
@@ -92,7 +91,7 @@ export abstract class Move extends RoundAttack {
 
 /** A burst uses fixed spacing. A full projectile budget delays the next shot without losing it. */
 export abstract class Burst extends Move {
-    protected abstract spec: { count: number; gap: number; speed: number; hit: number };
+    protected abstract spec: { count: number; gap: number; speed: number; hit: number; life?: number };
     protected abstract look: string;
     private next = this.now;
     private fired = 0;
@@ -143,28 +142,28 @@ export abstract class Ring extends Move {
     protected override strike() { this.scatter(); return false; }
 }
 
-abstract class Radial extends Move {
-    protected abstract spec: Payload & { count: number; warn: number; again: number; life: number };
+abstract class AimedFan extends Move {
+    protected abstract spec: Payload & { count: number; half: number; warn: number; again: number; life: number };
+    protected look = "";
     public override get warn() { return this.spec.warn; }
-    protected angle = 0;
+    private angles: number[] = [];
     private second = false;
+    protected onShot(_shot: Mob) {}
     protected override begin() {
-        const { count,again } = this.spec, r = this.size("shell");
-        this.angle = this.owner.corner ?? this.mob.positionData.angle;
-        for (let i=0;i<count;i++) {
-            const a = this.angle+turn*i/count, b = a+Math.PI/count;
-            this.flight(a,this.spec,this.edge(a,r));
-            if (this.epic) this.lane(this.edge(b,r),b,this.spec.speed*this.spec.life,r*2,this.warn+again);
-        }
+        const { count,half,speed } = this.spec, r = this.size("shell");
+        const heading = this.mob.positionData.angle = this.aim(speed);
+        this.angles = this.fan(heading,count,half);
+        for (const a of this.angles) this.flight(a,this.spec,this.edge(a,r));
     }
     protected override run(age: number) {
-        const { count,again } = this.spec;
+        const { count,half,speed,again } = this.spec;
         if (this.second && age<again) return true;
         if (this.full(count)) return true;
         const r = this.size("shell");
-        for (let i=0;i<count;i++) {
-            const a = this.angle+turn*(i+(this.second ? .5 : 0))/count;
-            this.shoot(a,this.spec,"",this.edge(a,r));
+        const angles = this.second ? this.fan(this.mob.positionData.angle = this.mob.lead(this.target,speed,0),count,half) : this.angles;
+        for (const a of angles) {
+            const shot = this.shoot(a,this.spec,this.look,this.edge(a,r));
+            if (shot) this.onShot(shot);
         }
         if (!this.epic || this.second) return false;
         this.second = true;
@@ -172,19 +171,40 @@ abstract class Radial extends Move {
     }
 }
 
-class Corners extends Radial {
-    protected spec = rules.square;
+class Corners extends Move {
+    public override get warn() { return rules.square.warn; }
+    private base = 0;
+    private lines: { from: Point; angle: number }[] = [];
+    private second = false;
     protected override begin() {
-        this.owner.corner ??= this.mob.positionData.angle+Math.PI/this.spec.count;
-        this.mob.positionData.angle = this.owner.corner-Math.PI/this.spec.count;
-        super.begin();
+        const spec = rules.square, r = this.size("shell");
+        this.base = this.mob.positionData.angle+Math.PI/spec.count;
+        for (let i=0;i<spec.count;i++) {
+            const from = this.edge(this.base+turn*i/spec.count,r);
+            const angle = this.aim(spec.speed,from);
+            if (this.mob.clearPath(this.origin,from) && this.flight(angle,spec,from)) this.lines.push({ from,angle });
+        }
     }
-    protected override end(cut: boolean) {
-        if (!cut) this.owner.corner = this.angle+Math.PI/this.spec.count;
+    protected override run(age: number) {
+        const spec = rules.square;
+        if (this.second && age<spec.again) return true;
+        if (this.full(this.second ? spec.count : this.lines.length)) return true;
+        if (!this.second) {
+            for (const { from,angle } of this.lines) this.shoot(angle,spec,"",from);
+        } else {
+            const r = this.size("shell");
+            for (let i=0;i<spec.count;i++) {
+                const from = this.edge(this.base+turn*i/spec.count,r);
+                this.shoot(this.mob.lead(this.target,spec.speed,0,from),spec,"",from);
+            }
+        }
+        if (!this.epic || this.second) return false;
+        this.second = true;
+        return true;
     }
 }
 
-class Needles extends Radial { protected spec = rules.hive; }
+class Needles extends AimedFan { protected spec = rules.hive; }
 
 class Tremor extends Move {
     public override get warn() { return rules.pentagon.warn; }
@@ -393,7 +413,7 @@ export class SecondVine {
         this.baseLength = this.other ? catalog.snarevine.range : rules.snarevine.short;
         this.length = mob.reachFor(this.baseLength);
         const width = rules.snarevine.width;
-        this.mark = new Mark(zone,`lane:${width}`,at(mob),mob.reach(this.length,width/2,at(mob),this.angle),this.angle,catalog.snarevine.warn,mob);
+        this.mark = new Mark(zone,`lane:${width}:hold`,at(mob),mob.reach(this.length,width/2,at(mob),this.angle),this.angle,catalog.snarevine.warn,mob);
     }
     public grab() {
         if (!this.other) {
@@ -469,7 +489,7 @@ export abstract class Lob extends Move {
                 lob(shot,from,p,Math.min(1,(this.now-since)/flight),r);
                 if (!this.owner.flightClear(q,at(shot))) shot.destroy(false);
             };
-            this.shotsAt.push({ p, shot, mark:this.circle(p,this.spec.radius) });
+            this.shotsAt.push({ p, shot, mark:this.circle(p,this.spec.radius,this.warn,"drop") });
         }
     }
     protected override warning(_left: number) {
@@ -605,53 +625,34 @@ class Toss extends Move {
     }
 }
 
-class IceSpikes extends Move {
-    public override get warn() { return rules.frostCrystal.warn; }
-    private heading = 0;
-    protected override begin() {
-        const spec = rules.frostCrystal, r = this.size("shell");
-        this.heading = this.epic ? this.mob.lead(this.target,spec.speed,this.warn,this.origin,rules.epic) : this.mob.positionData.angle;
-        this.mob.positionData.angle = this.heading;
-        for (let i=0;i<spec.count;i++) {
-            const a = this.heading+i*turn/spec.count;
-            this.flight(a,spec,this.edge(a,r));
-        }
-    }
-    protected override run() {
-        const spec = rules.frostCrystal;
-        if (this.full(spec.count)) return true;
-        const r = this.size("shell");
-        for (let i=0;i<spec.count;i++) {
-            const a = this.heading+i*turn/spec.count;
-            const shot = this.shoot(a,spec,"icicle",this.edge(a,r));
-            if (!shot) continue;
-            const release = shot.onRoundEnd!;
-            shot.onRoundEnd = () => {
-                release();
-                const p = at(shot);
-                if (!this.blocked(p,0,true)) this.slow("ice",p,spec.radius,spec.slow,spec.lasts);
-            };
-        }
-        return false;
+class IceSpikes extends AimedFan {
+    protected spec = rules.frostCrystal;
+    protected override look = "icicle";
+    protected override onShot(shot: Mob) {
+        const { radius,slow,lasts } = rules.frostCrystal, release = shot.onRoundEnd;
+        shot.onRoundEnd = () => {
+            release?.();
+            const p = at(shot);
+            if (!this.blocked(p,0,true)) this.slow("ice",p,radius,slow,lasts);
+        };
     }
 }
 
 class VenomFan extends Move {
     public override get warn() { return rules.venomStar.warn; }
     private angles: number[] = [];
-    private spec = { ...rules.venomStar, life:catalog.venom.life, hit:catalog.species.venomShot.damage };
     protected override begin() {
-        const { speed,half,count } = this.spec, a = this.aim(speed), r = this.size("venomShot");
+        const { speed,half,count } = rules.venomStar, a = this.aim(speed), r = this.size("venomShot");
         for (let i=0;i<count;i++) {
             const angle = a+half*(2*i/(count-1)-1);
             this.angles.push(angle);
-            this.flight(angle,this.spec,this.edge(angle,r),"venomShot");
+            this.flight(angle,rules.venomStar,this.edge(angle,r),"venomShot");
         }
     }
     protected override run() {
-        if (this.full(this.spec.count)) return true;
+        if (this.full(rules.venomStar.count)) return true;
         const r = this.size("venomShot");
-        for (const angle of this.angles) this.shoot(angle,this.spec,"",this.edge(angle,r),"venomShot");
+        for (const angle of this.angles) this.shoot(angle,rules.venomStar,"",this.edge(angle,r),"venomShot");
         return false;
     }
 }
@@ -720,7 +721,7 @@ class Coil extends Move {
                 const sp = at(source), dir = toward(sp,this.centre), sr = source.physicsData.size;
                 const d = source.reach(sr,Math.max(this.size("shell"),2),sp,dir);
                 const from = offset(sp,dir,d < sr ? Math.max(0,d - 1) : sr);
-                this.shoot(dir,{speed:rules.sandWyrm.speed,hit},"sand",from);
+                this.shoot(dir,{speed:rules.sandWyrm.speed,life:rules.sandWyrm.life,hit},"sand",from);
                 this.index++;
                 this.next = age+every;
             } else this.next = age+aggression.retry;
@@ -772,7 +773,7 @@ class Relocate extends Move {
     }
     protected override begin() { this.lion.dive(); }
     protected override warning(left: number) {
-        if (left===rules.antlion.warn) this.circle(this.site,this.funnelRadius,left);
+        if (left===rules.antlion.warn) this.circle(this.site,this.funnelRadius,left,"hold");
     }
     protected override strike() {
         if (!this.valid(this.site)) return false;
@@ -962,7 +963,6 @@ export function makeMoves(mob: Mob,zone: Fields,book = books[mob.kind]) {
 
 export class MobMoves {
     public readonly epic: boolean;
-    public corner?: number;
     private current?: Move;
     private activeClock?: Timed;
     private clocks: { spec: Timed; due?: number }[];
@@ -1192,7 +1192,7 @@ export class MobMoves {
         }
         for (const clock of this.clocks) {
             const { spec } = clock;
-            clock.due ??= tick+Math.ceil(this.mob.pace(spec.interval,true)/2);
+            clock.due ??= tick+this.mob.id%6;
             if (tick<clock.due) continue;
             const target = spec.target ? spec.target(this.mob,this.zone) : spec.range ? this.mob.moveTarget(spec.range,undefined,spec.minimum) : tank;
             if (!target) { clock.due = tick+aggression.look; continue; }

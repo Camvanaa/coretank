@@ -154,9 +154,9 @@ export class SparkMoth extends StormMob {
     protected override act(tick: number) {
         const flock = this.flock, target = this.seek(aggression.range);
         if (!target) return this.wander(tick);
-        const { interval } = rules.sparkmoth, orbit = this.reachFor(rules.sparkmoth.orbit);
+        const orbit = this.reachFor(rules.sparkmoth.orbit);
         if (flock[0]===this && this.moves && this.canTrigger) {
-            if (!this.nextAttack) this.nextAttack = tick+Math.ceil(this.pace(interval,true)/2);
+            if (!this.nextAttack) this.nextAttack = tick+this.id%6;
             if (tick>=this.nextAttack) {
                 const prey = this.moveTarget();
                 if (prey) this.startPairs(tick,flock,prey);

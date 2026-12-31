@@ -151,7 +151,7 @@ export const TALENT_LINES: readonly TalentLineDef[] = [
     },
     {
         id: "ramming", name: { zh: "撞击", en: "Ramming" }, costs: FLAT,
-        label: { zh: "基础撞击伤害", en: "Base ramming damage" }, gain: n => `+${whole(n / 5)}`,
+        label: { zh: "撞击伤害", en: "Ramming damage" }, gain: n => `+${whole(n / 5)}`,
     },
     {
         id: "movement", name: { zh: "移速", en: "Movement" }, costs: FLAT,

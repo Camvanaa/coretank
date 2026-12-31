@@ -41,7 +41,7 @@ class Wall extends Move {
         if (this.now<this.next) return true;
         if (room(this.target)<this.row.length) {
             this.next = this.now+aggression.retry;
-            for (const p of this.row) this.mark(`dash:${2*this.size("shell")}`,p,this.mob.reach(rules.ac.speed*rules.life,this.size("shell"),p,this.angle),this.angle,aggression.retry);
+            for (const p of this.row) this.mark(`shot:${2*this.size("shell")}`,p,this.mob.reach(rules.ac.speed*rules.ac.life,this.size("shell"),p,this.angle),this.angle,aggression.retry);
             return true;
         }
         for (const p of this.row) this.shoot(this.angle,rules.ac,"",p);
@@ -331,9 +331,10 @@ class Rays extends Move {
 }
 
 class Spectrum extends Move {
+    private static readonly looks = ["prism10", "prism14", "prism18"] as const;
     public override get moving() { return true; }
     protected override strike() {
-        const {speeds,sides,angle,hit} = rules.prism, count = this.epic ? sides : 1;
+        const {speeds,life,sides,angle,hit} = rules.prism, count = this.epic ? sides : 1;
         const until = this.now+Math.floor(this.mob.pace(catalog.prism.rest)/2);
         this.owner.defer(()=>{
             if (this.now>=until || !this.owner.canReach(this.target)) return true;
@@ -341,7 +342,7 @@ class Spectrum extends Move {
             const heading = this.aim(speeds[1]), r = this.size("shell");
             for (let i=0;i<count;i++) {
                 const a = heading+(i-(count-1)/2)*angle, from = this.edge(a,r);
-                for (const speed of speeds) this.shoot(a,{speed,hit},`prism${speed}`,from);
+                for (let k=0;k<speeds.length;k++) this.shoot(a,{speed:speeds[k],life,hit},Spectrum.looks[k],from);
             }
             return true;
         });

@@ -40,7 +40,7 @@ class LayEggs extends Move {
             }
             if (overlaps) continue;
             this.spots.push(p);
-            this.circle(p, eggR);
+            this.circle(p, eggR, this.warn, "spawn");
         }
     }
 
@@ -75,7 +75,7 @@ class AcidRain extends Move {
             if (distance(p, this.sites[i]) < minGap) return false;
         }
         this.sites.push(p);
-        this.circle(p, queen.rain.radius);
+        this.circle(p, queen.rain.radius, this.warn, "drop");
         const shell = this.lob(this.origin, p, this.warn);
         if (shell) {
             shell.nameData.name += ":acidglob";
@@ -360,7 +360,7 @@ export class HiveResonance extends SuperSkill {
             const p = offset(this.centre, a, d);
             if (this.blocked(p, eggR) || !this.mob.clearPath(this.centre, p)) continue;
             this.nodeSpots.push(p);
-            this.circle(p, eggR);
+            this.circle(p, eggR, this.warn, "spawn");
         }
     }
 

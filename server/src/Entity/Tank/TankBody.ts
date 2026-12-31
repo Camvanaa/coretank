@@ -42,7 +42,7 @@ import { Inputs } from "../AI";
 import { ArenaState } from "../../Native/Arena";
 import { AccessLevel } from "../../config";
 import {
-    DEFAULT_TANK_LEVEL, SERVER_NOTIFICATION_IDS, SERVER_TPS, clampCoreTemper, dashExitScale, dashPace, firePoints, highestBarrel, loadoutFP, modelFactor, pvp, tankMaxHealth,
+    DEFAULT_TANK_LEVEL, SERVER_NOTIFICATION_IDS, SERVER_TPS, clampCoreTemper, dashExitScale, dashPace, firePoints, highestBarrel, loadoutFP, modelFactor, pvp, tankMaxHealth, tankRamDamage,
     temperBaseDpBonus, temperBonus, temperCombatScale, temperCooldownScale, temperHpScale, temperPassiveScale,
     WEAPON_BY_ID, TetherKind, VisualEventKind, type ActiveSkillDef, type CompactLoadout, type CoreDef, type CoreId, type CoreTemperLevel, type PassiveSkillDef, type Rarity, type TankModel,
 } from "../../../../shared/src";
@@ -643,6 +643,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public skillDamage = 1;
     public skillRarity: Rarity = 0;
     public skillHealth = 1;
+    /** Ramming damage against non-projectile targets; `damagePerTick` keeps projectile wear unchanged. */
+    public ramDamage = 5;
     /** Current hull HP per HP of this same build at the PvP reference level. */
     public hullScale = 1;
     private get multipliers() { return this.game.arena?.multipliers ?? pvp; }
@@ -759,6 +761,13 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     private viewAt(tick: number) {
         return tick - this.stillSince >= SERVER_TPS ? this.baseFieldFactor / modelFactor(this.model, "stillVision") : this.baseFieldFactor;
+    }
+
+    public override getCollisionDamageAgainst(other: LivingEntity): number {
+        if (!this.multipliers.ram || other.isProjectile() || other.isWeaponProjectile()) {
+            return this.damagePerTick;
+        }
+        return this.ramDamage;
     }
 
     protected override ramFactor(): number {
@@ -1585,7 +1594,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             this.shieldProvider?.scaleHealth?.(ratio);
             this.forcefieldProvider?.scaleHealth?.(ratio);
         }
-        this.damagePerTick = (this.cameraEntity.cameraData.statLevels[Stat.BodyDamage] + 5) * mode.body(level) + (this.definition.bodyDamage ?? 0);
+        const rammingStat = this.cameraEntity.cameraData.statLevels[Stat.BodyDamage];
+        this.damagePerTick = (rammingStat + 5) * mode.body(level) + (this.definition.bodyDamage ?? 0);
+        this.ramDamage = this.loadout
+            ? tankRamDamage(level, rammingStat, this.loadout.weapons, mode).total
+            : this.damagePerTick;
 
         // Max health
         const maxHealthCache = this.healthData.values.maxHealth;
@@ -1634,10 +1647,11 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (!client) return this.cameraEntity.delete();
         if (!(this.cameraEntity.cameraData.player === this)) return;
         this.cameraEntity.spectatee = Entity.exists(killer) ? killer : null;
+        const credit = killer !== this && killer.isProjectile() ? killer.duelOwner : killer;
         this.cameraEntity.cameraData.killedBy =
-            (killer !== this ? killer.nameData?.values.name : "") ||
+            (killer !== this ? credit.nameData?.values.name : "") ||
             this.lastKillAttribution?.killer?.name ||
-            (killer.nameData && killer.nameData.values.name) ||
+            (credit.nameData && credit.nameData.values.name) ||
             "";
         this.game.arena?.onPlayerTankDied(client, this);
     }

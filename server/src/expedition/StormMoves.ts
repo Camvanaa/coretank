@@ -119,7 +119,7 @@ class Crosswind extends Move {
     protected override begin() {
         const { half,radius,blades } = rules.windvane, length = this.reachFor(rules.windvane.length);
         this.mob.positionData.angle = this.angle;
-        this.mark(`sector:${half}`,this.origin,length,this.angle,this.warn);
+        this.mark(`sector:${half}:hold`,this.origin,length,this.angle,this.warn);
         if (this.epic) for (const a of this.fan(this.angle,blades,half*rad)) this.flightPath(this.edge(a,radius),a,length,radius);
     }
     protected override run(age: number) {
@@ -155,7 +155,7 @@ class Cyclone extends SuperSkill {
     protected begin(target: LivingEntity) {
         this.angle = this.mob.aim(target);
         const { count,half } = this.spec, length = this.reachFor(this.spec.length);
-        for (let i=0;i<count;i++) this.mark(`sector:${half}`,this.origin,length,this.heading(i,0),this.warn);
+        for (let i=0;i<count;i++) this.mark(`sector:${half}:hold`,this.origin,length,this.heading(i,0),this.warn);
     }
     private preview(age: number) {
         const { count,interval,lasts } = this.spec, length = this.reachFor(this.spec.length), r = rules.windvane.radius;
@@ -178,9 +178,8 @@ class Cyclone extends SuperSkill {
         this.gusts.forEach((mark,i)=>{
             const a = mark.positionData.angle = this.heading(i,age);
             if (age%interval) return;
-            const shot = this.body("shell",this.edge(a,radius),a,hit,Math.ceil(length/speed),radius);
+            const shot = this.body("shell",this.edge(a,radius),a,hit,Math.ceil(length/speed),radius,"windblade");
             if (!shot) return;
-            shot.nameData.name += ":windblade";
             this.fly(shot,a,speed,length);
         });
         blowWind(this.zone,this.mob,this.gusts,this.spec);
@@ -247,7 +246,7 @@ class RailShot extends Move {
         this.mob.positionData.angle = this.angle;
         this.from = this.edge(this.angle,radius);
         this.length = this.mob.reach(range,radius,this.from,this.angle);
-        this.mark(`dash:${2*radius}`,this.from,this.length,this.angle,this.warn+(this.epic ? gap : 0));
+        this.mark(`shot:${2*radius}`,this.from,this.length,this.angle,this.warn+(this.epic ? gap : 0));
     }
     protected override run(age: number) {
         const { radius,shot:speed,hit,gap } = rules.railgunner;
@@ -271,7 +270,7 @@ class Rails extends SuperSkill {
             if (this.blocked(p,radius,true) || !this.mob.clearPath(this.origin,p)) return;
             const length = this.mob.reach(range,radius,p,a);
             if (!length) return;
-            this.mark(`dash:${2*radius}`,p,length,a,this.warn+i*this.spec.gap);
+            this.mark(`shot:${2*radius}`,p,length,a,this.warn+i*this.spec.gap);
             return {from:p,angle:a,length,width:2*radius};
         });
     }
@@ -280,8 +279,8 @@ class Rails extends SuperSkill {
         const { gap,hit } = this.spec, path = this.paths[age/gap];
         if (path) {
             const { shot:speed,radius } = rules.railgunner;
-            const shot = this.body("shell",path.from,path.angle,hit,Math.ceil(path.length/speed),radius);
-            if (shot) { shot.nameData.name += ":railbolt"; this.fly(shot,path.angle,speed,path.length); }
+            const shot = this.body("shell",path.from,path.angle,hit,Math.ceil(path.length/speed),radius,"railbolt");
+            if (shot) this.fly(shot,path.angle,speed,path.length);
         }
         return age<(this.paths.length-1)*gap;
     }

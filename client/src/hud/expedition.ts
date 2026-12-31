@@ -127,6 +127,7 @@ export class ExpeditionHud {
     public readonly dungeonTip = new DungeonIntroTip();
     public readonly story: StoryHud;
     public get storyTask(): HTMLButtonElement { return this.story.task; }
+    public get storyTrack(): HTMLButtonElement { return this.story.track; }
     private readonly buttons = new Map<PanelId, { btn: HTMLButtonElement; key: HTMLElement }>();
     private readonly column = el("nav", "zone-column");
     private readonly pointsBadge = el("span", "hm-corner-badge is-points ol-thin", { hidden: true });
@@ -207,7 +208,10 @@ export class ExpeditionHud {
             },
             onSpiralDock
         );
-        this.story = new StoryHud(() => this.openLore());
+        this.story = new StoryHud(
+            () => this.openLore(),
+            (zone, x, y) => this.openMapAt(zone, x, y)
+        );
         for (const { id, className, svg } of PANELS) {
             const key = el("span", "hm-key ol-thin", { "aria-hidden": "true" });
             const btn = button(`hm-corner zone-btn is-${id} ${className}`, () => this.toggle(id), [icon(svg, "hm-sil"), key]);
@@ -313,6 +317,15 @@ export class ExpeditionHud {
         this.placeBanner.hidden = true;
         this.placeBanner.classList.remove("is-fading");
         this.mapOverlay.setOpen(true);
+    }
+
+    public openMapAt(zone: ZoneId, x: number, y: number): void {
+        if (this.root.hidden || isSpiralRoom(this.net.state) || !this.net.state.isAlive() || !resolveZoneId(this.net.state.serverGamemode)) return;
+        this.closePanels();
+        this.onDockOpen?.();
+        this.placeBanner.hidden = true;
+        this.placeBanner.classList.remove("is-fading");
+        this.mapOverlay.openOn(zone, x, y);
     }
 
     public get isPanelOpen(): boolean {

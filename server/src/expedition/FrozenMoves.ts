@@ -138,7 +138,7 @@ class Minefield extends FrozenMove {
                 mine.halt();
                 lob(mine,from,p,Math.min(1,(this.now-since)/this.warn),size);
             };
-            const mark = this.circle(p,radius,ticks);
+            const mark = this.circle(p,radius,ticks,"drop");
             this.sites.set(i*gap,{p,mine});
             mine.onRoundEnd = ()=>{ this.sites.delete(i*gap); mark.destroy(false); };
         }
@@ -187,7 +187,7 @@ class Breach extends FrozenMove {
         this.circle(this.origin,this.breachRadius,warn);
         if (!this.empowered) for (let i=0;i<count;i++) {
             const a = turn*i/count, r = this.size("shell"), from = this.edge(a,r), len = this.mob.reach(flight*life,r,from,a);
-            if (len) this.mark(`dash:${2*r}`,from,len,a,warn);
+            if (len) this.mark(`shot:${2*r}`,from,len,a,warn);
         }
     }
     protected override warning() { if (this.moving) this.pursue(); }
@@ -229,12 +229,12 @@ class Smash extends FrozenMove {
     }
     protected override begin() {
         this.face(this.mob.aim(this.target),this.warn);
-        if (this.epic && !this.empowered) this.flight(this.heading,{speed:rules.hullcracker.speed,hit:rules.hullcracker.plate},this.edge(this.heading,this.size("shell")));
+        if (this.epic && !this.empowered) this.flight(this.heading,{speed:rules.hullcracker.speed,life:rules.hullcracker.life,hit:rules.hullcracker.plate},this.edge(this.heading,this.size("shell")));
     }
     protected override run(age: number) {
         if (this.empowered && age && age<skills.hullcracker.again) return true;
         if (!this.empowered && this.epic && this.waitFor(1)) return true;
-        const { half,hit } = this.spec, length = this.length, { wear,push,speed,plate } = rules.hullcracker;
+        const { half,hit } = this.spec, length = this.length, { wear,push,speed,life,plate } = rules.hullcracker;
         const struck = new WeakSet<LivingEntity>();
         for (const tank of this.zone.targets.slice()) {
             const a = this.mob.aim(tank);
@@ -246,7 +246,7 @@ class Smash extends FrozenMove {
         }
         if (!this.active) return false;
         if (!this.empowered && this.epic) {
-            const shot = this.shoot(this.heading,{speed,hit:plate},"scrap",this.edge(this.heading,this.size("shell")));
+            const shot = this.shoot(this.heading,{speed,life,hit:plate},"scrap",this.edge(this.heading,this.size("shell")));
             if (shot) shot.onHullHit = tank=>struck.has(tank);
         }
         if (this.empowered && !age) { this.face(this.heading+Math.PI,skills.hullcracker.again); return true; }
@@ -332,7 +332,7 @@ class Glide extends Move {
             const r = this.size("shell"), reach = this.mob.reach(speed*life,r,p,a);
             if (!reach) continue;
             const ticks = this.warn+Math.ceil(this.line.length/(2*catalog.species.iceskiff.drift));
-            this.mark(`dash:${2*r}`,p,reach,a,ticks);
+            this.mark(`shot:${2*r}`,p,reach,a,ticks);
             this.side.push({from:p,angle:a,length:reach,width:2*r});
         }
     }
@@ -349,7 +349,7 @@ class Glide extends Move {
             if (room(this.target)<this.side.length) {
                 this.retry = this.now+catalog.aggression.retry;
                 this.mob.halt();
-                for (const l of this.side) this.mark(`dash:${l.width}`,l.from,l.length,l.angle,catalog.aggression.retry);
+                for (const l of this.side) this.mark(`shot:${l.width}`,l.from,l.length,l.angle,catalog.aggression.retry);
                 return true;
             }
             this.fired = true;

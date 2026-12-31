@@ -18,6 +18,8 @@ export interface Multipliers {
     /** On top of `health` for the tank itself, not for what its skills put up. */
     readonly hull: number;
     readonly body: (level: number) => number;
+    /** Expedition hull and Spiked Armor scaling for non-projectile ramming; omitted in PvP. */
+    readonly ram?: { readonly hull: number; readonly spikes: number };
 }
 
 const double = [1, 2, 4, 8, 16, 32, 64, 128] as const;
@@ -39,6 +41,7 @@ export const expedition: Multipliers = {
     },
     hull: 3,
     body: growth,
+    ram: { hull: 0.1, spikes: 8 },
 };
 
 export const pvp: Multipliers = {

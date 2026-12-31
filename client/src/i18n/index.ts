@@ -105,31 +105,7 @@ export function formatMobName(kind: Species, rarity: number): string {
 
 /** What to call a killer: mobs are sent by their internal name ("mob:pentagon:0"), players by their own. */
 export function formatKillerName(name: string): string {
-    const [, kind, rarity, look] = /^mob:(\w+):(\d)(?::(\w*)|$)/.exec(name) ?? [];
-    if (kind === "shell") {
-        const source =
-            look === "windblade"
-                ? "windvane"
-                : look === "railbolt"
-                  ? "railgunner"
-                  : look === "signal"
-                    ? "herald"
-                    : look === "acidshot"
-                      ? "antqueen"
-                      : look === "acidglob"
-                        ? "acidant"
-                        : look === "leafshield" || look === "leafshard"
-                          ? "leafcutter"
-                          : look === "bandage"
-                            ? "mummy"
-                            : look === "sundisk"
-                              ? "pharaoh"
-                              : undefined;
-        if (source) return formatMobName(source, Number(rarity));
-    }
-    if (kind === "stone" && look === "acidglob") {
-        return formatMobName("antqueen", Number(rarity));
-    }
+    const [, kind, rarity] = /^mob:(\w+):(\d)(?::|$)/.exec(name) ?? [];
     return kind && kind in EXPEDITION.species ? formatMobName(kind as Species, Number(rarity)) : name;
 }
 

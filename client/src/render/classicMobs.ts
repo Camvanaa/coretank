@@ -502,7 +502,7 @@ export const CLASSIC = {
     shell: (action) => (action in ROUNDS ? ROUNDS[action as keyof typeof ROUNDS]() : zoneMobRound(action)?.() ?? (action === "glass" ? { reach: 1.7, parts: [
         part(0xc9f1ff, shape([[1.65, 0], [0.1, 0.78], [-1.3, 0], [0.1, -0.78]]), { outline: 0x2f87a8 }),
         part(0xffffff, shape([[1.05, -0.04], [0.06, -0.46], [-0.7, -0.04]]), none),
-    ] } : { reach: 1.1, parts: [part(RED, discs([0, 0, 1])), part(0xff9c98, discs([-0.28, -0.3, 0.3]), none)] })),
+    ] } : ROUNDS.plain())),
 
     // Armored vanguard construct behind a curved energy-rimmed shield (trailing 3 parts sliced off on "lowered"!)
     shieldBearer: () => ({ reach: 1.55, parts: [

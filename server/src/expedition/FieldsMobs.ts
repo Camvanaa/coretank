@@ -262,7 +262,7 @@ export class Gunboat extends Mob {
         }
         const target = this.seek(range);
         if (!target) return this.cruise(tick,speed);
-        const angle = this.lead(target, catalog.ruins.speed, warn), side = Math.sin(angle - this.positionData.values.angle) < 0 ? -1 : 1;
+        const angle = this.lead(target, catalog.ruins.shellSpeed, warn), side = Math.sin(angle - this.positionData.values.angle) < 0 ? -1 : 1;
         const off = this.held ? Infinity : this.turn(angle - side * Math.PI / 2, turn);
         if (off < .05 && tick >= this.nextAttack && this.startWarning(target)) {
             this.salvo = { due: tick + warn, angle: this.positionData.values.angle + side * Math.PI / 2 };
@@ -294,7 +294,7 @@ export class Gunboat extends Mob {
     private fire(angle: number) {
         const { guns, life } = catalog.gunboat, { x, y, angle: heading } = this.positionData.values, { size } = this.physicsData.values;
         for (const gun of guns) {
-            const shell = this.shot(angle, "shell");
+            const shell = this.shot(angle, "shell", catalog.ruins.shellSpeed);
             shell.positionData.x = x + size * (Math.cos(angle) + gun * Math.cos(heading));
             shell.positionData.y = y + size * (Math.sin(angle) + gun * Math.sin(heading));
             if (shell.hash && this.zone.domeGrid.freeWay(x,y,shell.positionData.x,shell.positionData.y,shell.physicsData.size) < 1) shell.destroy(false);

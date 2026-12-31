@@ -77,7 +77,8 @@ export interface ZoneMobArt {
         frozen?: boolean,
         forge?: boolean,
         anthill?: boolean,
-        pyramid?: boolean
+        pyramid?: boolean,
+        scale?: number
     ) => void;
 }
 
@@ -265,10 +266,11 @@ export function drawZonePitWarning(
     frozen = false,
     forge = false,
     anthill = false,
-    pyramid = false
+    pyramid = false,
+    scale = 0.38
 ): void {
     if (registered?.drawPitWarning) {
-        registered.drawPitWarning(ctx, name, length, age, colors, now, calm, frozen, forge, anthill, pyramid);
+        registered.drawPitWarning(ctx, name, length, age, colors, now, calm, frozen, forge, anthill, pyramid, scale);
         return;
     }
     const [, , kind, widthStr] = name.split(":");

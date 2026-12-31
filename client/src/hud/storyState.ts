@@ -1,11 +1,17 @@
-import { CHAPTERS, type Chapter, type StoryStep } from "../../../shared/src/catalog/story";
-import { currentStep, readingOptions, textPlaces, type StoryProgress, type StorySteps, type StoryUpdate, type TextPlace } from "../../../shared/src/story";
+import { CHAPTERS, TEXT_POINTS, type Chapter, type StoryStep } from "../../../shared/src/catalog/story";
+import { currentStep, readingOptions, textPlaces, zoneOpen, type StoryProgress, type StorySteps, type StoryUpdate, type TextPlace } from "../../../shared/src/story";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { zoneMap } from "../../../shared/src/zoneMap";
 import { account } from "../account";
 import { getCatalogLocale, localizeText, t } from "../i18n";
 
+export interface TrackedText {
+    readonly zone: ZoneId;
+    readonly place: TextPlace;
+}
+
 const ZH_NUMS = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"] as const;
+const TRACK_KEY_PREFIX = "coretank:trackedText:";
 
 let sessionAccountId: string | undefined;
 const sessionRead = new Set<string>();
@@ -15,6 +21,56 @@ let liveKills = 0;
 let liveCheckpoint = false;
 let liveKey = "";
 let revision = 0;
+
+const placesCache = new Map<ZoneId, readonly TextPlace[]>();
+const textByIdCache = new Map<string, TrackedText>();
+
+let trackedEntry: TrackedText | null = null;
+let trackedVisible: TrackedText | null = null;
+let trackedValidatedRev = -1;
+let trackedAccountStory: StoryProgress | undefined;
+let trackedAccountTextsLen = -1;
+let trackedLiveSteps: StorySteps | undefined;
+
+function readStoredTracked(acctId: string | undefined): string | null {
+    if (!acctId) return null;
+    try {
+        const raw = localStorage.getItem(TRACK_KEY_PREFIX + acctId);
+        return typeof raw === "string" && raw.length > 0 ? raw : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeStoredTracked(acctId: string | undefined, id: string | null): void {
+    if (!acctId) return;
+    try {
+        if (id) localStorage.setItem(TRACK_KEY_PREFIX + acctId, id);
+        else localStorage.removeItem(TRACK_KEY_PREFIX + acctId);
+    } catch {}
+}
+
+function resolveTextById(id: string): TrackedText | null {
+    const cached = textByIdCache.get(id);
+    if (cached) return cached;
+    const dot = id.indexOf(".");
+    if (dot <= 0) return null;
+    const zone = id.slice(0, dot) as ZoneId;
+    if (!Object.prototype.hasOwnProperty.call(TEXT_POINTS, zone)) return null;
+    const nStr = id.slice(dot + 1);
+    const n = Number(nStr);
+    if (!Number.isInteger(n) || n < 1 || String(n) !== nStr) return null;
+    const place = cachedTextPlaces(zone)[n - 1];
+    if (!place || place.id !== id) return null;
+    const entry: TrackedText = { zone, place };
+    textByIdCache.set(id, entry);
+    return entry;
+}
+
+function isReadRaw(id: string): boolean {
+    if (sessionRead.has(id)) return true;
+    return Boolean(account?.story?.texts.includes(id));
+}
 
 function syncAccountScope(): void {
     const id = account?.id;
@@ -26,6 +82,13 @@ function syncAccountScope(): void {
     liveKills = 0;
     liveCheckpoint = false;
     liveKey = "";
+    const stored = readStoredTracked(id);
+    trackedEntry = stored ? resolveTextById(stored) : null;
+    trackedVisible = null;
+    trackedValidatedRev = -1;
+    trackedAccountStory = undefined;
+    trackedAccountTextsLen = -1;
+    trackedLiveSteps = undefined;
     revision++;
 }
 
@@ -33,8 +96,85 @@ function syncAccountScope(): void {
 export function recordReadText(id: string): void {
     syncAccountScope();
     if (sessionRead.has(id)) return;
+    const current = getTrackedText();
     sessionRead.add(id);
+    if (current && current.place.id === id) {
+        const places = cachedTextPlaces(current.zone);
+        let best: TextPlace | null = null;
+        let bestDistSq = Infinity;
+        for (let i = 0; i < places.length; i++) {
+            const p = places[i];
+            if (p.id === id || isReadRaw(p.id)) continue;
+            const dx = p.x - current.place.x;
+            const dy = p.y - current.place.y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestDistSq) {
+                bestDistSq = d2;
+                best = p;
+            }
+        }
+        trackedEntry = best ? resolveTextById(best.id) : null;
+        writeStoredTracked(sessionAccountId, trackedEntry ? trackedEntry.place.id : null);
+        trackedValidatedRev = -1;
+    }
     revision++;
+}
+
+/** Returns the currently tracked unread text (cached for per-frame map reads). */
+export function getTrackedText(): TrackedText | null {
+    syncAccountScope();
+    if (!trackedEntry) return null;
+    const acctStory = account?.story;
+    const textsLen = acctStory?.texts.length ?? -1;
+    if (
+        trackedValidatedRev === revision &&
+        trackedAccountStory === acctStory &&
+        trackedAccountTextsLen === textsLen &&
+        trackedLiveSteps === liveSteps
+    ) {
+        return trackedVisible;
+    }
+    trackedValidatedRev = revision;
+    trackedAccountStory = acctStory;
+    trackedAccountTextsLen = textsLen;
+    trackedLiveSteps = liveSteps;
+    const steps = liveSteps ?? acctStory?.steps;
+    if (!zoneOpen(trackedEntry.zone, steps) || isReadRaw(trackedEntry.place.id)) {
+        trackedVisible = null;
+        return null;
+    }
+    trackedVisible = trackedEntry;
+    return trackedEntry;
+}
+
+/** Tracks an unread text in an open zone, persisting per account. */
+export function setTrackedText(id: string): boolean {
+    syncAccountScope();
+    const entry = resolveTextById(id);
+    if (!entry) return false;
+    const steps = liveSteps ?? account?.story?.steps;
+    if (!zoneOpen(entry.zone, steps) || isReadRaw(entry.place.id)) return false;
+    if (trackedEntry === entry && trackedVisible === entry) return true;
+    trackedEntry = entry;
+    trackedVisible = entry;
+    trackedAccountStory = account?.story;
+    trackedAccountTextsLen = account?.story?.texts.length ?? -1;
+    trackedLiveSteps = liveSteps;
+    writeStoredTracked(sessionAccountId, entry.place.id);
+    revision++;
+    trackedValidatedRev = revision;
+    return true;
+}
+
+/** Clears any active lore text tracking for the current account. */
+export function clearTrackedText(): void {
+    syncAccountScope();
+    const had = trackedEntry !== null || trackedVisible !== null;
+    trackedEntry = null;
+    trackedVisible = null;
+    trackedValidatedRev = -1;
+    writeStoredTracked(sessionAccountId, null);
+    if (had) revision++;
 }
 
 /** Syncs the latest live StoryUpdate into shared client state (no-op when unchanged). */
@@ -73,6 +213,12 @@ export function resetStoryState(): void {
     liveKills = 0;
     liveCheckpoint = false;
     liveKey = "";
+    trackedEntry = null;
+    trackedVisible = null;
+    trackedValidatedRev = -1;
+    trackedAccountStory = undefined;
+    trackedAccountTextsLen = -1;
+    trackedLiveSteps = undefined;
     revision++;
 }
 
@@ -83,8 +229,7 @@ export function getStoryRevision(): number {
 
 export function hasReadText(id: string): boolean {
     syncAccountScope();
-    if (sessionRead.has(id)) return true;
-    return Boolean(account?.story?.texts.includes(id));
+    return isReadRaw(id);
 }
 
 export function collectReadTexts(extra?: readonly string[]): ReadonlySet<string> {
@@ -111,8 +256,6 @@ export function mergedStoryProgress(fromAccount = account?.story): StoryProgress
     for (const id of sessionRead) texts.add(id);
     return { steps, kills, texts: [...texts] };
 }
-
-const placesCache = new Map<ZoneId, readonly TextPlace[]>();
 
 export function cachedTextPlaces(zone: ZoneId): readonly TextPlace[] {
     let list = placesCache.get(zone);

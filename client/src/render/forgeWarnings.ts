@@ -1,8 +1,11 @@
-import { EXPEDITION, mobRadius, mobReach } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { WARN_CONTROL, WARN_INK, WARN_SKILL } from "./attackWarnings";
 
 const PI2 = Math.PI * 2;
-const WARN = "#f14e54";
-const WARN_LINE = "#8a1e22";
+const WARN = WARN_SKILL;
+const WARN_LINE = WARN_INK;
+const CONTROL = WARN_CONTROL;
+const CONTROL_HI = "#bceeff";
 const MOLTEN_OUT = "#d9602b";
 const MOLTEN_MID = "#ffa53a";
 const MOLTEN_CORE = "#ffe07a";
@@ -15,6 +18,13 @@ const INK = "#241a16";
 const QUENCH_DARK = "#184769";
 const QUENCH_MID = "#5bc6f2";
 const QUENCH_LIGHT = "#eefbff";
+const POUR_ARROW_FRACS = [-0.46, 0, 0.46] as const;
+const SLAG_RIBBONS = [
+    [0.34, MOLTEN_MID, 22],
+    [0.62, MOLTEN_MID, 26],
+    [0.62, MOLTEN_CORE, 10],
+    [0.86, MOLTEN_OUT, 18],
+] as const;
 
 const clamp01 = (v: number): number => (v <= 0 ? 0 : v >= 1 ? 1 : v);
 
@@ -79,48 +89,6 @@ export function drawForgeWarning(
         return true;
     }
 
-    // 6. Forge Hammer HammerSweep sector warning (sector:70; leaves Heart QuadSweep sector:30 untouched)
-    if (kind === "sector" && !state && w === EXPEDITION.mobMoves.forgehammer.half) {
-        drawHammerSector(ctx, length, w, age);
-        return true;
-    }
-
-    // 7. Untagged WhirlHammer outer spin ring & Heat Sink Super Reheat suction ring; leaves Heart r = 1500 untouched
-    if (kind === "ring" && !width) {
-        const whirlR = mobReach("forgehammer", mobRadius("forgehammer", 7), EXPEDITION.superSkills.forgehammer.radius);
-        const reheatR = mobReach("heatsink", mobRadius("heatsink", 7), EXPEDITION.superSkills.heatsink.reach);
-        if (Math.abs(length - whirlR) < 2 || Math.abs(length - EXPEDITION.superSkills.forgehammer.radius) < 2) {
-            drawWhirlRing(ctx, length, now, calm);
-            return true;
-        }
-        if (Math.abs(length - reheatR) < 2 || Math.abs(length - EXPEDITION.superSkills.heatsink.reach) < 2) {
-            drawReheatRing(ctx, length, now, calm);
-            return true;
-        }
-    }
-
-    // 8. Warning lanes of the mobs: Mold Press Stamp (150x260) / CloseMold (260x260), Slag Ladle / MoltenWave (110), Conduit Valve (44 / 150), WhirlHammer start (150)
-    // Leaves Heart PourCross (180) and old Ember (90) untouched.
-    if (kind === "lane" && !state && (w === 44 || w === 110 || w === 150 || w === 260)) {
-        const isStamp = (w === EXPEDITION.mobMoves.moldpress.width || w === EXPEDITION.superSkills.moldpress.side)
-            && Math.abs(length - EXPEDITION.mobMoves.moldpress.length) < 2;
-        if (isStamp) drawMoldStampBox(ctx, length, w, age);
-        else drawForgeLaneWarn(ctx, length, w, age);
-        return true;
-    }
-
-    // 9. Every red warning circle of the zone. The Overload blast of the Heart is drawn in `forgeHeart.ts`.
-    if (kind === "circle" && !width) {
-        drawForgeCircleWarn(ctx, length, age);
-        return true;
-    }
-
-    // 10. First Forge projectile / hop capsule warnings with crisp dark crimson outline on warm grounds & near molten pools
-    if (kind === "dash" && !state && w > 0) {
-        drawForgeDashWarn(ctx, length, w, age);
-        return true;
-    }
-
     return false;
 }
 
@@ -152,12 +120,8 @@ function drawReturnPour(
         // Flat concentric molten slag flow ribbons strictly inside the swept fan
         const drift = calm ? 0 : Math.sin(now * 0.004) * 8;
         ctx.lineCap = "butt";
-        for (const [frac, color, lw] of [
-            [0.34, MOLTEN_MID, 22],
-            [0.62, MOLTEN_MID, 26],
-            [0.62, MOLTEN_CORE, 10],
-            [0.86, MOLTEN_OUT, 18],
-        ] as const) {
+        for (let idx = 0; idx < SLAG_RIBBONS.length; idx++) {
+            const [frac, color, lw] = SLAG_RIBBONS[idx];
             const rr = Math.max(12, length * frac + drift * (frac > 0.5 ? 1 : -0.6));
             ctx.beginPath();
             ctx.arc(0, 0, rr, -half, half);
@@ -226,7 +190,8 @@ function drawReturnPour(
         const arrowR = length * 0.62;
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
-        for (const frac of [-0.46, 0, 0.46]) {
+        for (let idx = 0; idx < POUR_ARROW_FRACS.length; idx++) {
+            const frac = POUR_ARROW_FRACS[idx];
             const a = half * frac;
             const cx = arrowR * Math.cos(a), cy = arrowR * Math.sin(a);
             const tx = -Math.sin(a), ty = Math.cos(a);
@@ -564,61 +529,6 @@ function drawWhirlArm(ctx: CanvasRenderingContext2D, length: number, width: numb
     ctx.restore();
 }
 
-function drawHammerSector(ctx: CanvasRenderingContext2D, length: number, halfDeg: number, age: number): void {
-    if (length <= 1) return;
-    const half = (halfDeg * Math.PI) / 180;
-    const prog = clamp01(age);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, length, -half, half);
-    ctx.closePath();
-    ctx.fillStyle = "rgba(241, 78, 84, 0.16)";
-    ctx.fill();
-
-    ctx.save();
-    ctx.clip();
-    // Radial fill expanding toward exact hammer reach
-    if (prog > 0.01) {
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.arc(0, 0, length * prog, -half, half);
-        ctx.closePath();
-        ctx.fillStyle = "rgba(241, 78, 84, 0.28)";
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(0, 0, length * prog, -half, half);
-        ctx.strokeStyle = WARN;
-        ctx.lineWidth = 3;
-        ctx.stroke();
-    }
-    // Subtle concentric sweep-arc guides showing horizontal heavy hammer cleave
-    ctx.setLineDash([18, 14]);
-    ctx.strokeStyle = "rgba(138, 30, 34, 0.5)";
-    ctx.lineWidth = 3;
-    for (const frac of [0.58, 0.84]) {
-        ctx.beginPath();
-        ctx.arc(0, 0, length * frac, -half, half);
-        ctx.stroke();
-    }
-    ctx.setLineDash([]);
-
-    // Exact sector perimeter double-stroke clipped inside
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.arc(0, 0, length, -half, half);
-    ctx.closePath();
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 22;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 11;
-    ctx.stroke();
-    ctx.restore();
-    ctx.restore();
-}
-
 function drawWhirlRing(ctx: CanvasRenderingContext2D, radius: number, now: number, calm: boolean): void {
     const insetR = radius - 6;
     ctx.save();
@@ -660,14 +570,14 @@ function drawWhirlRing(ctx: CanvasRenderingContext2D, radius: number, now: numbe
 function drawReheatRing(ctx: CanvasRenderingContext2D, radius: number, now: number, calm: boolean): void {
     const insetR = radius - 6;
     ctx.save();
-    // Dashed crimson-iron outer pull boundary strictly inside exact r = 900 (no opaque fill over the inner 420 blast circle)
+    // Control-blue dashed outer pull boundary strictly inside exact r = 900 (no opaque fill over inner blast circle)
     ctx.setLineDash([36, 20]);
     ctx.beginPath();
     ctx.arc(0, 0, insetR, 0, PI2);
     ctx.strokeStyle = WARN_LINE;
     ctx.lineWidth = 12;
     ctx.stroke();
-    ctx.strokeStyle = WARN;
+    ctx.strokeStyle = CONTROL;
     ctx.lineWidth = 6;
     ctx.stroke();
     ctx.setLineDash([]);
@@ -677,7 +587,7 @@ function drawReheatRing(ctx: CanvasRenderingContext2D, radius: number, now: numb
     const innerR = insetR * (1 - 0.28 * phase);
     ctx.beginPath();
     ctx.arc(0, 0, innerR, 0, PI2);
-    ctx.strokeStyle = `rgba(241, 78, 84, ${(calm ? 0.38 : 0.44 * Math.min(1, 3 * phase, 2.5 * (1 - phase))).toFixed(3)})`;
+    ctx.strokeStyle = `rgba(76, 201, 240, ${(calm ? 0.38 : 0.44 * Math.min(1, 3 * phase, 2.5 * (1 - phase))).toFixed(3)})`;
     ctx.lineWidth = 5;
     ctx.setLineDash([26, 22]);
     ctx.stroke();
@@ -700,166 +610,8 @@ function drawReheatRing(ctx: CanvasRenderingContext2D, radius: number, now: numb
     ctx.strokeStyle = WARN_LINE;
     ctx.lineWidth = 12;
     ctx.stroke();
-    ctx.strokeStyle = "#ffb088";
+    ctx.strokeStyle = CONTROL_HI;
     ctx.lineWidth = 5;
-    ctx.stroke();
-    ctx.restore();
-}
-
-function drawMoldStampBox(ctx: CanvasRenderingContext2D, length: number, width: number, age: number): void {
-    const half = width * 0.5;
-    const prog = clamp01(age);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, -half, length, width);
-    ctx.fillStyle = "rgba(241, 78, 84, 0.18)";
-    ctx.fill();
-    ctx.clip();
-
-    // Heavy die closing from center outward to exact footprint
-    const scale = 0.22 + 0.78 * prog;
-    const pw = length * scale, ph = width * scale;
-    ctx.fillStyle = "rgba(241, 78, 84, 0.30)";
-    ctx.fillRect((length - pw) * 0.5, -ph * 0.5, pw, ph);
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 3.5;
-    ctx.strokeRect((length - pw) * 0.5, -ph * 0.5, pw, ph);
-
-    // Mold corner registration L-brackets inside the 4 corners
-    const pad = 16, arm = Math.min(34, width * 0.24);
-    ctx.lineCap = "square";
-    ctx.beginPath();
-    ctx.moveTo(pad, -half + pad + arm); ctx.lineTo(pad, -half + pad); ctx.lineTo(pad + arm, -half + pad);
-    ctx.moveTo(length - pad - arm, -half + pad); ctx.lineTo(length - pad, -half + pad); ctx.lineTo(length - pad, -half + pad + arm);
-    ctx.moveTo(pad, half - pad - arm); ctx.lineTo(pad, half - pad); ctx.lineTo(pad + arm, half - pad);
-    ctx.moveTo(length - pad - arm, half - pad); ctx.lineTo(length - pad, half - pad); ctx.lineTo(length - pad, half - pad - arm);
-    // Subtle center press mark
-    ctx.moveTo(length * 0.5 - 12, 0); ctx.lineTo(length * 0.5 + 12, 0);
-    ctx.moveTo(length * 0.5, -12); ctx.lineTo(length * 0.5, 12);
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 10;
-    ctx.stroke();
-    ctx.strokeStyle = "#ffc8ca";
-    ctx.lineWidth = 4.5;
-    ctx.stroke();
-
-    // Heavy exact-footprint frame clipped inside
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 22;
-    ctx.strokeRect(0, -half, length, width);
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 11;
-    ctx.strokeRect(0, -half, length, width);
-    ctx.restore();
-}
-
-function drawForgeLaneWarn(ctx: CanvasRenderingContext2D, length: number, width: number, age: number): void {
-    if (length <= 0.5 || width <= 0.5) return;
-    const half = width * 0.5;
-    const prog = clamp01(age);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, -half, length, width);
-    ctx.fillStyle = "rgba(241, 78, 84, 0.18)";
-    ctx.fill();
-    ctx.clip();
-
-    // Forward progress fill strictly inside exact lane
-    const fillLen = length * prog;
-    if (fillLen > 1) {
-        ctx.fillStyle = "rgba(241, 78, 84, 0.30)";
-        ctx.fillRect(0, -half, fillLen, width);
-        ctx.fillStyle = WARN;
-        ctx.fillRect(fillLen - 3, -half, 6, width);
-    }
-
-    // Subtle forward flow chevrons scaled cleanly to fit narrow (44) & wide (110/150) lanes
-    const step = Math.max(115, width * 1.35);
-    const chevH = Math.min(24, half * 0.52);
-    const chevW = Math.min(22, chevH * 1.15);
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    for (let x = step * 0.5; x < length - 24; x += step) {
-        ctx.moveTo(x - chevW, -chevH);
-        ctx.lineTo(x + chevW * 0.4, 0);
-        ctx.lineTo(x - chevW, chevH);
-    }
-    ctx.strokeStyle = "rgba(138, 30, 34, 0.78)";
-    ctx.lineWidth = Math.min(9, width * 0.18);
-    ctx.stroke();
-    ctx.strokeStyle = "rgba(255, 220, 222, 0.88)";
-    ctx.lineWidth = Math.min(4, width * 0.08);
-    ctx.stroke();
-
-    // Double-stroked exact border clipped inside
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = Math.min(20, width * 0.34);
-    ctx.strokeRect(0, -half, length, width);
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = Math.min(10, width * 0.17);
-    ctx.strokeRect(0, -half, length, width);
-    ctx.restore();
-}
-
-function drawForgeCircleWarn(ctx: CanvasRenderingContext2D, radius: number, age: number): void {
-    if (radius <= 1) return;
-    const prog = clamp01(age);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, PI2);
-    ctx.fillStyle = "rgba(241, 78, 84, 0.18)";
-    ctx.fill();
-    ctx.clip();
-
-    if (prog > 0.01) {
-        ctx.beginPath();
-        ctx.arc(0, 0, radius * prog, 0, PI2);
-        ctx.fillStyle = "rgba(241, 78, 84, 0.30)";
-        ctx.fill();
-        ctx.strokeStyle = WARN;
-        ctx.lineWidth = 4;
-        ctx.stroke();
-    }
-
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, 0, PI2);
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 22;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 11;
-    ctx.stroke();
-    ctx.restore();
-}
-
-function drawForgeDashWarn(ctx: CanvasRenderingContext2D, length: number, width: number, age: number): void {
-    const half = width * 0.5;
-    const prog = clamp01(age);
-    const total = length + width;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(-half, -half, total, width, half);
-    ctx.fillStyle = "rgba(241, 78, 84, 0.16)";
-    ctx.fill();
-    ctx.clip();
-
-    if (prog > 0.01) {
-        ctx.fillStyle = "rgba(241, 78, 84, 0.30)";
-        ctx.fillRect(-half, -half, total * prog, width);
-    }
-
-    ctx.beginPath();
-    ctx.roundRect(-half, -half, total, width, half);
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = Math.min(16, width * 0.34);
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = Math.min(8, width * 0.17);
     ctx.stroke();
     ctx.restore();
 }

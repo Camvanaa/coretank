@@ -1,8 +1,9 @@
 import { CHAPTERS } from "../../../shared/src/catalog/story";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { currentStep, textNear, textReward, type StoryUpdate, type TextPlace } from "../../../shared/src/story";
+import { originOf } from "../../../shared/src/world";
 import { account } from "../account";
-import { getCatalogLocale, localizeText, t } from "../i18n";
+import { getCatalogLocale, localizeText, t, type MessageKey } from "../i18n";
 import type { WorldState } from "../protocol/state";
 import { closeButton, el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import {
@@ -10,6 +11,7 @@ import {
     formatChapterTitle,
     formatRewardLine,
     formatStepTask,
+    getTrackedText,
     recordReadText,
     syncLiveStory,
 } from "./storyState";
@@ -59,6 +61,8 @@ export class StoryHud {
 
     private readonly taskTextEl = el("span", "zone-task-text");
     public readonly task: HTMLButtonElement;
+    private readonly trackTextEl = el("span", "zone-task-text");
+    public readonly track: HTMLButtonElement;
 
     private accountScope: string | undefined;
     private lastZone: ZoneId | null = null;
@@ -73,9 +77,13 @@ export class StoryHud {
 
     private stripKey = "";
     private taskKey = "";
+    private trackKey = "";
     private clearPx = -1;
 
-    public constructor(private readonly onOpenLore: () => void) {
+    public constructor(
+        private readonly onOpenLore: () => void,
+        private readonly onOpenTrackedMap?: (zone: ZoneId, x: number, y: number) => void
+    ) {
         this.closeBtn = closeButton("zone-story-close", () => this.skip());
         this.closeBtn.setAttribute("aria-label", t("story.skip"));
         this.closeBtn.title = t("story.skip");
@@ -99,6 +107,19 @@ export class StoryHud {
             e.stopPropagation();
             this.onOpenLore();
         });
+
+        this.track = el(
+            "button",
+            "zone-task zone-track ol-thin",
+            { type: "button", hidden: true, title: t("map.title"), "aria-label": t("map.trackedText") },
+            [el("i", "zone-task-mark is-track", { "aria-hidden": "true" }), this.trackTextEl]
+        );
+        noFocus(this.track);
+        this.track.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const tracked = getTrackedText();
+            if (tracked) this.onOpenTrackedMap?.(tracked.zone, tracked.place.x, tracked.place.y);
+        });
     }
 
     public applyLocale(): void {
@@ -108,8 +129,10 @@ export class StoryHud {
         const openLore = t("story.openLore");
         this.task.title = openLore;
         this.task.setAttribute("aria-label", openLore);
+        this.track.title = t("map.title");
         this.stripKey = "";
         this.taskKey = "";
+        this.trackKey = "";
     }
 
     /** Clears transient queue and active banners (when leaving Expedition or switching accounts). */
@@ -127,6 +150,7 @@ export class StoryHud {
         }
         this.hideStrip();
         this.hideTask();
+        this.hideTrack();
     }
 
     public skip(): void {
@@ -187,6 +211,7 @@ export class StoryHud {
             } else {
                 this.hideStrip();
                 this.hideTask();
+                this.hideTrack();
             }
             return;
         }
@@ -199,6 +224,7 @@ export class StoryHud {
             this.lastNow = now;
             this.hideStrip();
             this.hideTask();
+            this.hideTrack();
             return;
         }
 
@@ -236,6 +262,7 @@ export class StoryHud {
         }
 
         this.updateTask(state, story, zoneId, alive);
+        this.updateTrack(zoneId, alive);
     }
 
     private updateProximity(zoneId: ZoneId, pos: { x: number; y: number } | null): void {
@@ -416,5 +443,29 @@ export class StoryHud {
     private hideTask(): void {
         if (!this.task.hidden) setShown(this.task, false);
         this.taskKey = "";
+    }
+
+    private updateTrack(zoneId: ZoneId, alive: boolean): void {
+        const tracked = alive && originOf(zoneId) ? getTrackedText() : null;
+        if (!tracked) {
+            this.hideTrack();
+            return;
+        }
+        const place = localizeText(tracked.place.place);
+        const text = tracked.zone === zoneId
+            ? t("story.trackLocal", { place })
+            : t("story.trackRemote", { place, zone: t(`mode.${tracked.zone}` as MessageKey) });
+        const key = `${zoneId}|${tracked.place.id}|${text}`;
+        if (key !== this.trackKey) {
+            this.trackKey = key;
+            setText(this.trackTextEl, text);
+            this.track.setAttribute("aria-label", text);
+        }
+        setShown(this.track, true);
+    }
+
+    private hideTrack(): void {
+        if (!this.track.hidden) setShown(this.track, false);
+        this.trackKey = "";
     }
 }

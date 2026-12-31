@@ -5,7 +5,7 @@ import type { LoadoutWeapon, StatTuple } from "./schema";
 import { HEALTH_GROWTH, VISION_PER_LEVEL, talentEffects, type TalentRules } from "../catalog/talentTree";
 import { firePoints, loadoutFP } from "./cost";
 import { modelFactor, projectileSpeedFactor, tankModel, type TankModel } from "../catalog/models";
-import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition, pvp } from "../catalog/multipliers";
+import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition, highestBarrel, pvp, type Multipliers } from "../catalog/multipliers";
 import { EXPEDITION } from "../catalog/expedition";
 import { temperBaseDpBonus, temperHpScale } from "../catalog/temper";
 import { wearStatMultipliers } from "../catalog/weaponCases";
@@ -186,6 +186,39 @@ export function tankMaxHealth(level: number, stat: number, hpMul: number, health
     return (base + 2 * (level - 1)) * HEALTH_GROWTH ** stat * hpMul * healthScale * (1 - lockedHealth);
 }
 
+/** Ramming bonus added by a body module at `rammingStat` levels. */
+export function bodyModuleRamBonus(
+    baseBodyDamage: number,
+    rarity: Rarity,
+    rammingStat: number,
+    mode: Multipliers = expedition,
+): number {
+    if (!baseBodyDamage) return 0;
+    const base = baseBodyDamage * mode.damage[rarity];
+    return mode.ram ? base * mode.ram.spikes * (BODY_DAMAGE + rammingStat) / BODY_DAMAGE : base;
+}
+
+/** Hull and Spiked Armor ramming damage against non-projectile targets, shared with `TankBody.calculateStatData`. */
+export function tankRamDamage(
+    level: number,
+    rammingStat: number,
+    weapons: readonly Pick<LoadoutWeapon, "kind" | "rarity">[],
+    mode: Multipliers = expedition,
+): { readonly total: number; readonly bonus: number } {
+    let rarity: Rarity = highestBarrel(weapons);
+    let bonus = 0;
+    for (const w of weapons) {
+        const def = WEAPON_BY_ID[w.kind];
+        if (!def || def.mountType !== "body") continue;
+        const raw = def.rarities[w.rarity]?.bodyDamage ?? 0;
+        if (raw) bonus += bodyModuleRamBonus(raw, w.rarity, rammingStat, mode);
+        if (w.kind === "spikes" && w.rarity > rarity) rarity = w.rarity;
+    }
+    const hullScale = mode.ram ? Math.max(mode.body(level), mode.ram.hull * mode.damage[rarity]) : mode.body(level);
+    const hull = (BODY_DAMAGE + rammingStat) * hullScale;
+    return { total: hull + bonus, bonus };
+}
+
 /**
  * Simulate discrete DiepCustom projectile flight distance (world units) from spawnTick to lifeLength,
  * matching `Bullet.tick` + `ObjectEntity.applyPhysics` (friction 0.1 per tick).
@@ -249,14 +282,6 @@ export function computeTankStats(
         throw new Error(`Unknown core id: ${String(coreId)}`);
     }
 
-    let bodyDamageBonus = 0;
-    for (const w of weapons) {
-        const def = WEAPON_BY_ID[w.kind];
-        if (!def || def.mountType !== "body") continue;
-        const rarityDef = def.rarities[w.rarity];
-        if (rarityDef?.bodyDamage) bodyDamageBonus += rarityDef.bodyDamage * mode.damage[w.rarity];
-    }
-
     const [healthRegenStat, maxHealthStat, bodyDamageStat, , , , reloadStat, moveSpeedStat] = talentStats(talents);
     const { lines, rules: { eagle, armor, stable } } = talentEffects(talents);
     const model = tankModel(weapons);
@@ -273,7 +298,7 @@ export function computeTankStats(
     );
     const regenPerTick = (maxHealth * 4 * healthRegenStat + maxHealth) / 25000;
     const regenPerSec = regenPerTick * SERVER_TPS;
-    const bodyDamage = (bodyDamageStat + BODY_DAMAGE) * mode.body(level) + bodyDamageBonus;
+    const { total: bodyDamage, bonus: bodyDamageBonus } = tankRamDamage(level, bodyDamageStat, weapons, mode);
     const reloadTicks = computeTankReloadTicks(reloadStat);
     const movementSpeed =
         (core.speedMul * 2.55 * Math.pow(1.07, moveSpeedStat)) / Math.pow(1.015, level - 1) * modelFactor(model, "speed");
@@ -327,6 +352,7 @@ export function computeWeaponStats(
     }
 
     if (def.mountType === "body" || def.plate) {
+        const [, , rammingStat] = talentStats(talents);
         return {
             kind: def.id,
             rarity: rarityDef.rarity,
@@ -352,7 +378,7 @@ export function computeWeaponStats(
             autoTargetRange: null,
             droneCount: null,
             recoil: 0,
-            bodyDamageBonus: (rarityDef.bodyDamage ?? 0) * mode.damage[weapon.rarity],
+            bodyDamageBonus: bodyModuleRamBonus(rarityDef.bodyDamage ?? 0, weapon.rarity, rammingStat, mode),
             healPerSec: null,
             healShare: null,
             shotDamage: 0,

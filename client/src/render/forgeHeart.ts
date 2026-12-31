@@ -1,4 +1,5 @@
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
+import { parsePitMark, SCRATCH_MARK, WARN_INK, WARN_SKILL } from "./attackWarnings";
 import { addLine } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyColors, type BodyPart, type MobBody } from "./mobParts";
 
@@ -39,8 +40,8 @@ const EMBER_DIM = 0x8a3c1d;
 const ASH_LIGHT = 0xbeb7b1;
 const ASH_MID = 0x8c837c;
 
-const WARN = "#f14e54";
-const WARN_LINE = "#8a1e22";
+const WARN = WARN_SKILL;
+const WARN_LINE = WARN_INK;
 const LIVE_OUT = "#d9602b";
 const LIVE_MID = "#ffa53a";
 const LIVE_CORE = "#ffe07a";
@@ -417,8 +418,8 @@ export function drawForgeHeartWarning(
     calm: boolean,
     forge: boolean
 ): boolean {
-    const [, , kind, width, state] = name.split(":");
-    const w = Number(width);
+    if (!parsePitMark(name, SCRATCH_MARK)) return false;
+    const kind = SCRATCH_MARK.kind, width = SCRATCH_MARK.p3, state = SCRATCH_MARK.p4, w = SCRATCH_MARK.w;
     const heart = EXPEDITION.bossMoves.forgeheart;
     const t = Math.max(0, Math.min(1, age));
 
@@ -724,171 +725,6 @@ export function drawForgeHeartWarning(
                 drawChevron(ctx, x, 0, 1, 0, half * 0.52, 14, LIVE_LINE, 6, "#fff6d1", 2.8);
             }
         }
-        ctx.restore();
-        return true;
-    }
-
-    // 5. Arena-wide furnace suction ring (`ring`, r = 1500, used by Intake & Overload pull phases).
-    if (kind === "ring" && !width && length >= heart.overload.radius - 1) {
-        const rimW = 16;
-        const rimR = length - rimW * 0.5;
-        ctx.save();
-        ctx.setLineDash([54, 34]);
-        ctx.beginPath();
-        ctx.arc(0, 0, rimR, 0, PI2);
-        ctx.strokeStyle = LIVE_LINE;
-        ctx.lineWidth = rimW;
-        ctx.stroke();
-        ctx.strokeStyle = "#e0a85a";
-        ctx.lineWidth = 8;
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Twelve bold inward-pointing suction chevrons around the perimeter + eight inner draft chevrons
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        const drift = calm ? 0 : ((now * 0.0009) % 1) * 90;
-        for (let i = 0; i < 12; i++) {
-            const a = (i * PI2) / 12;
-            const c = Math.cos(a), s = Math.sin(a);
-            const r = length - 54 - drift * 0.45;
-            drawChevron(ctx, r * c, r * s, -c, -s, 32, 32, LIVE_LINE, 16, LIVE_MID, 7.5);
-        }
-        for (let i = 0; i < 8; i++) {
-            const a = ((i + 0.5) * PI2) / 8;
-            const c = Math.cos(a), s = Math.sin(a);
-            const r = length * 0.68 - drift;
-            drawChevron(ctx, r * c, r * s, -c, -s, 26, 26, "rgba(110, 36, 16, 0.78)", 13, "rgba(224, 168, 90, 0.9)", 6);
-        }
-        ctx.restore();
-        return true;
-    }
-
-    // 6. PourCross warning (`lane:180`, exact `[0, length] × [-90, +90]`).
-    if (kind === "lane" && !state && w === heart.pour.width) {
-        const half = w * 0.5;
-        const bw = 12;
-        ctx.save();
-        ctx.fillStyle = "rgba(241, 78, 84, 0.16)";
-        ctx.fillRect(0, -half, length, w);
-        ctx.fillStyle = "rgba(241, 78, 84, 0.30)";
-        ctx.fillRect(0, -half, length * t, w);
-
-        if (t > 0.02 && t < 0.99) {
-            ctx.fillStyle = WARN;
-            ctx.fillRect(Math.max(0, length * t - 5), -half, 10, w);
-        }
-
-        if (length > 160) {
-            ctx.lineCap = "round";
-            ctx.lineJoin = "round";
-            const step = 250;
-            const offset = calm ? 125 : 60 + ((now * 0.2) % step);
-            for (let x = offset; x < length - 45; x += step) {
-                drawChevron(ctx, x, 0, 1, 0, 34, 24, "rgba(138, 30, 34, 0.85)", 13, "rgba(255, 220, 220, 0.92)", 5.5);
-            }
-        }
-
-        // Bold dark-outlined red warning border inset by bw/2 so outer painted edge matches exact [0, length] × [-90, +90]
-        ctx.strokeStyle = WARN_LINE;
-        ctx.lineWidth = bw;
-        ctx.strokeRect(bw * 0.5, -half + bw * 0.5, Math.max(1, length - bw), Math.max(1, w - bw));
-        ctx.strokeStyle = WARN;
-        ctx.lineWidth = 6;
-        ctx.strokeRect(bw * 0.5, -half + bw * 0.5, Math.max(1, length - bw), Math.max(1, w - bw));
-        ctx.restore();
-        return true;
-    }
-
-    // 7. QuadSweep 60° sweep sector warning (`sector:30`, exact `[-30°, +30°]` × `length`).
-    if (kind === "sector" && !state && w === heart.sweep.turn / 2) {
-        const half = (w * PI) / 180;
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.arc(0, 0, length, -half, half);
-        ctx.closePath();
-        ctx.fillStyle = "rgba(241, 78, 84, 0.16)";
-        ctx.fill();
-        // Clip strictly inside the exact sector so heavy borders never exceed [-30°, +30°] or radius `length`
-        ctx.clip();
-
-        if (t > 0.01) {
-            ctx.beginPath();
-            ctx.moveTo(0, 0);
-            ctx.arc(0, 0, length * t, -half, half);
-            ctx.closePath();
-            ctx.fillStyle = "rgba(241, 78, 84, 0.28)";
-            ctx.fill();
-        }
-
-        // Bold clockwise sweep-direction chevrons inside the sector (-30° -> +30° CW)
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        for (const rFrac of [0.46, 0.76]) {
-            const rr = length * rFrac;
-            if (rr < 180) continue;
-            const ca = calm ? 0 : -half * 0.42 + ((now * 0.0012) % 1) * (half * 0.84);
-            const c = Math.cos(ca), s = Math.sin(ca);
-            drawChevron(ctx, rr * c, rr * s, -s, c, 32, 26, "rgba(138, 30, 34, 0.88)", 14, "rgba(255, 224, 224, 0.92)", 6);
-        }
-
-        // Double-width strokes clipped to interior = exact inward 12px dark outline + 6px red border
-        ctx.lineJoin = "round";
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.arc(0, 0, length, -half, half);
-        ctx.closePath();
-        ctx.strokeStyle = WARN_LINE;
-        ctx.lineWidth = 24;
-        ctx.stroke();
-        ctx.strokeStyle = WARN;
-        ctx.lineWidth = 12;
-        ctx.stroke();
-
-        // Highlight the starting beam ray at -30° where the live molten beam ignites first
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(length * Math.cos(-half), length * Math.sin(-half));
-        ctx.strokeStyle = WARN_LINE;
-        ctx.lineWidth = 28;
-        ctx.stroke();
-        ctx.strokeStyle = "#ff9497";
-        ctx.lineWidth = 12;
-        ctx.stroke();
-        ctx.restore();
-        return true;
-    }
-
-    // 8. Overload blast over the whole arena. Every other red circle and shot path of the zone is in `forgeWarnings.ts`.
-    if (kind === "circle" && !width && length >= heart.overload.radius - 1) {
-        const rimW = 22;
-        ctx.save();
-        // Subtle fill keeps the whole arena readable under it
-        ctx.beginPath();
-        ctx.arc(0, 0, length, 0, PI2);
-        ctx.fillStyle = "rgba(241, 78, 84, 0.11)";
-        ctx.fill();
-        if (t > 0.01) {
-            ctx.beginPath();
-            ctx.arc(0, 0, length * t, 0, PI2);
-            ctx.fillStyle = "rgba(241, 78, 84, 0.12)";
-            ctx.fill();
-            ctx.strokeStyle = WARN_LINE;
-            ctx.lineWidth = 18;
-            ctx.stroke();
-            ctx.strokeStyle = WARN;
-            ctx.lineWidth = 9;
-            ctx.stroke();
-        }
-        ctx.beginPath();
-        ctx.arc(0, 0, length - rimW * 0.5, 0, PI2);
-        ctx.strokeStyle = WARN_LINE;
-        ctx.lineWidth = rimW;
-        ctx.stroke();
-        ctx.strokeStyle = WARN;
-        ctx.lineWidth = 11;
-        ctx.stroke();
         ctx.restore();
         return true;
     }
