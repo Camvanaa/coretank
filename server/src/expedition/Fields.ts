@@ -1,6 +1,7 @@
 import type Client from "../Client";
 import type { Squad } from "../../../shared/src/account";
-import type { SquadUpdate, SuperEvent, ZoneBar, ZoneStake } from "../../../shared/src/expedition";
+import type { SquadUpdate, SuperMobEvent, ZoneBar, ZoneStake } from "../../../shared/src/expedition";
+import type { WorldEventBus } from "../coretank/worldBus";
 import { VisitLog } from "./VisitLog";
 import { Story } from "./Story";
 import { Loot } from "./Loot";
@@ -380,6 +381,7 @@ export class Fields extends ArenaEntity {
         const data: SquadUpdate = { active, size: members.length, away, markers, beacon, events: [] };
         const update = JSON.stringify(data);
         if (!events.length && this.squadSent.get(client) === update) return;
+        if (!events.length && (client.isBackpressured?.(16384) || client.camera?.congested)) return;
         this.squadSent.set(client, update);
         const packet = events.length ? JSON.stringify({ ...data, events }) : update;
         client.send(new Writer().u8(ClientBound.Squad).stringNT(packet).write());
@@ -450,6 +452,7 @@ export class Fields extends ArenaEntity {
     private due = 0;
     private vacant?: number;
     private lastBars = "[]";
+    private hasDeferredBars = false;
     private readonly barsSent = new WeakMap<Client, string>();
 
     private canViewerSeeMob(mob: Mob, client: Client): boolean {
@@ -460,7 +463,13 @@ export class Fields extends ArenaEntity {
     }
 
     private accounts?: AccountStore;
+    private worldEvents?: WorldEventBus;
     private lastEvent = 0;
+
+    public attachWorldEvents(accounts: AccountStore, bus: WorldEventBus) {
+        this.accounts = accounts;
+        this.worldEvents = bus;
+    }
 
     public listenForSupers(accounts: AccountStore) {
         this.accounts = accounts;
@@ -469,41 +478,82 @@ export class Fields extends ArenaEntity {
 
     public readSuperEvents() {
         try {
-            for (const {id,event} of this.accounts?.superEventsSince(this.lastEvent) ?? []) {
-                this.lastEvent = id;
-                if (event.zone !== this.area.id) this.sendSuper(event);
+            const batch = this.accounts?.readWorldEventsSince(this.lastEvent);
+            if (!batch) return;
+            this.lastEvent = batch.lastId;
+            for (const { event } of batch.events) {
+                if (event.type === "super" && event.zone !== this.area.id) {
+                    const wire: SuperMobEvent = {
+                        event: event.event,
+                        kind: event.kind,
+                        rarity: event.rarity,
+                        zone: event.zone,
+                        ...(event.names !== undefined && { names: event.names }),
+                    };
+                    this.sendSuper(wire);
+                }
             }
         } catch (err) { console.warn('Reading Super events failed',err); }
     }
 
-    private sendSuper(event: SuperEvent, to?: Client) {
-        const packet = new Writer().u8(ClientBound.SuperEvent).stringNT(JSON.stringify(event)).write();
-        if (to) to.send(packet);
-        else for (const visitor of this.visits.keys()) visitor.send(packet);
+    private sendSuper(event: SuperMobEvent, to?: Client) {
+        const packet = new Writer().u8(ClientBound.SuperEvent).stringNT(JSON.stringify(event)).write(true);
+        if (to) {
+            if (to.camera && to.ws && !to.terminated) to.send(packet);
+        } else {
+            for (const visitor of this.visits.keys()) {
+                if (visitor.camera && visitor.ws && !visitor.terminated) visitor.send(packet);
+            }
+        }
     }
 
-    private position({kind,rarity,positionData:{x,y}}: Mob): SuperEvent {
+    private position({kind,rarity,positionData:{x,y}}: Mob): SuperMobEvent {
         return {event:'appeared',kind,rarity,zone:this.area.id,x:Math.round(x),y:Math.round(y)};
     }
 
-    public announce(mob: Mob, event: SuperEvent['event'], names?: string[]) {
-        if (this.light && !mob.isBoss) {
-            const news: SuperEvent = { event, kind: mob.kind, rarity: mob.rarity, zone: this.area.id, names };
-            if (event === "destroyed") {
-                this.sendSuper(news);
-            } else {
-                for (const visitor of this.visits.keys()) {
-                    if (this.canViewerSeeMob(mob, visitor)) this.sendSuper(news, visitor);
-                }
+    public announce(mob: Mob, event: SuperMobEvent['event'], names?: string[]) {
+        if (event === "destroyed") {
+            const news: SuperMobEvent = {
+                event,
+                kind: mob.kind,
+                rarity: mob.rarity,
+                zone: this.area.id,
+                ...(names !== undefined && { names }),
+            };
+            if (this.worldEvents) {
+                this.worldEvents.publishSuperDestroyed(news);
+                return;
             }
+            this.sendSuper(news);
             try { this.accounts?.recordSuperEvent(news); }
             catch (err) { console.warn('Recording Super event failed',err); }
             return;
         }
-        const news = {...this.position(mob),event,names};
+        if (this.light && !mob.isBoss) {
+            const news: SuperMobEvent = {
+                event,
+                kind: mob.kind,
+                rarity: mob.rarity,
+                zone: this.area.id,
+                ...(names !== undefined && { names }),
+            };
+            for (const visitor of this.visits.keys()) {
+                if (this.canViewerSeeMob(mob, visitor)) this.sendSuper(news, visitor);
+            }
+            if (this.worldEvents) this.worldEvents.recordSuperZoneEvent(news);
+            else {
+                try { this.accounts?.recordSuperEvent(news); }
+                catch (err) { console.warn('Recording Super event failed',err); }
+            }
+            return;
+        }
+        const news: SuperMobEvent = { ...this.position(mob), event, ...(names !== undefined && { names }) };
         this.sendSuper(news);
-        try { this.accounts?.recordSuperEvent(news); }
-        catch (err) { console.warn('Recording Super event failed',err); }
+        if (this.worldEvents) this.worldEvents.recordSuperZoneEvent(news);
+        else {
+            try { this.accounts?.recordSuperEvent(news); }
+            catch (err) { console.warn('Recording Super event failed',err); }
+        }
     }
 
     private sendMarkers(to?: Client) {
@@ -542,15 +592,29 @@ export class Fields extends ArenaEntity {
                 if (client.terminated || !client.ws) continue;
                 const payload = this.barPayload(client);
                 if (payload === this.barsSent.get(client)) continue;
+                if (client.isBackpressured?.(16384) || client.camera?.congested) continue;
                 this.barsSent.set(client, payload);
                 client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(payload).write());
             }
             return;
         }
         const payload = this.barPayload();
-        if (payload === this.lastBars) return;
+        if (payload === this.lastBars && !this.hasDeferredBars) return;
         this.lastBars = payload;
-        this.game.broadcast().u8(ClientBound.ZoneBoss).stringNT(payload).send();
+        let packet: Uint8Array | null = null;
+        let anyDeferred = false;
+        for (const client of this.game.clients) {
+            if (client.terminated) continue;
+            if (this.barsSent.get(client) === payload) continue;
+            if (client.isBackpressured?.(16384) || client.camera?.congested) {
+                anyDeferred = true;
+                continue;
+            }
+            this.barsSent.set(client, payload);
+            packet ??= new Writer().u8(ClientBound.ZoneBoss).stringNT(payload).write(true);
+            client.send(packet);
+        }
+        this.hasDeferredBars = anyDeferred;
     }
 
     /** A spawn may fall between a change in health and the next zone broadcast. */
@@ -584,13 +648,18 @@ export class Fields extends ArenaEntity {
         const hasTargets = Boolean(this.encounter || this.population?.current);
         if (!hasTargets) {
             if (!this.hadActiveStakeTargets) return;
-            this.hadActiveStakeTargets = false;
+            let anyDeferred = false;
             for (const client of this.visits.keys()) {
                 if (this.departing(client)) continue;
                 if ((this.stakesSent.get(client) ?? "[]") === "[]") continue;
+                if (client.isBackpressured?.(16384) || client.camera?.congested) {
+                    anyDeferred = true;
+                    continue;
+                }
                 this.stakesSent.set(client, "[]");
                 client.send(new Writer().u8(ClientBound.ZoneStake).stringNT("[]").write());
             }
+            this.hadActiveStakeTargets = anyDeferred;
             return;
         }
         this.hadActiveStakeTargets = true;
@@ -629,6 +698,7 @@ export class Fields extends ArenaEntity {
             }
             const payload = stakes.length === 0 ? "[]" : JSON.stringify(stakes);
             if (payload === (this.stakesSent.get(client) ?? "[]")) continue;
+            if (client.isBackpressured?.(16384) || client.camera?.congested) continue;
             this.stakesSent.set(client, payload);
             client.send(new Writer().u8(ClientBound.ZoneStake).stringNT(payload).write());
         }
@@ -1043,7 +1113,7 @@ export class Fields extends ArenaEntity {
         this.updateSquad(client);
         this.onBeaconChanged(tank);
         const initialBars = this.barPayload(client);
-        if (this.light) this.barsSent.set(client, initialBars);
+        this.barsSent.set(client, initialBars);
         client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(initialBars).write());
         this.sendMarkers(client);
         const here = this.checkpointAt(tank);
@@ -1231,7 +1301,8 @@ export class Fields extends ArenaEntity {
                 }
                 if (
                     tick - session.lastSentTick >= TRAINING_METER_UPDATE_INTERVAL_TICKS &&
-                    (session.meter.dirty || (session.hasHit && !session.frozen))
+                    (session.meter.dirty || (session.hasHit && !session.frozen)) &&
+                    !client.isBackpressured?.(16384) && !client.camera?.congested
                 ) {
                     this.sendTrainingMeter(client, session, tick);
                 }

@@ -1,4 +1,4 @@
-import { CHAT_MAX_CODE_POINTS, ChatChannel, ChatKind } from "../../../shared/src";
+import { CHAT_MAX_CODE_POINTS, ChatChannel, ChatKind, type ChatChannelValue } from "../../../shared/src";
 import { t } from "../i18n";
 import { chatText, phraseText } from "../i18n/chat";
 import type { DiepNetClient } from "../net/client";
@@ -14,12 +14,14 @@ const BLOCK_ACTION_MS = 6000;
 
 function channelClass(channel: number): string {
     if (channel === ChatChannel.Squad) return "is-squad";
+    if (channel === ChatChannel.World) return "is-world";
     return "is-room";
 }
 
 export class RoomChat {
     private channelLabel(channel: number): string {
         if (channel === ChatChannel.Squad) return t("squad.title");
+        if (channel === ChatChannel.World) return t("chat.world");
         return t(this.net.state.zone ? "squad.zone" : "chat.all");
     }
 
@@ -71,8 +73,9 @@ export class RoomChat {
     /** The log and the buttons separately, so a panel over one of them does not hide the other. */
     public readonly parts: readonly HTMLElement[] = [this.log, this.controls];
 
-    private channel: Line["channel"] = ChatChannel.Room;
-    private privateChannel: Line["channel"] = ChatChannel.Room;
+    private channel: ChatChannelValue = ChatChannel.Room;
+    private inSquad = false;
+    private isZone = false;
     private lastMessage?: Line;
     private readonly lines = new Map<Line, HTMLElement>();
     private nextFade = Infinity;
@@ -130,7 +133,7 @@ export class RoomChat {
         this.input.addEventListener("keydown", (e) => {
             e.stopPropagation();
             if (e.isComposing || e.keyCode === 229) return;
-            if (e.key === "Tab" && this.privateChannel) {
+            if (e.key === "Tab") {
                 e.preventDefault();
                 if (!e.repeat) this.switchChannel();
                 return;
@@ -165,8 +168,16 @@ export class RoomChat {
         this.phrases.blur();
     }
 
+    private availableChannels(): readonly ChatChannelValue[] {
+        return this.inSquad
+            ? [ChatChannel.Squad, ChatChannel.Room, ChatChannel.World]
+            : [ChatChannel.Room, ChatChannel.World];
+    }
+
     private switchChannel(): void {
-        this.channel = this.channel === ChatChannel.Room ? this.privateChannel : ChatChannel.Room;
+        const channels = this.availableChannels();
+        const index = channels.indexOf(this.channel);
+        this.channel = channels[(index + 1) % channels.length];
         this.updateChannel();
     }
 
@@ -180,13 +191,13 @@ export class RoomChat {
         setText(this.switcher, this.channelLabel(this.channel));
         this.switcher.className = `ah-chat-chip ah-chat-switcher ol-thin ${channelClass(this.channel)}`;
         this.switcher.title = t("controls.channel");
-        this.input.setAttribute("aria-label", this.privateChannel ? this.channelLabel(this.channel) : t("chat.room"));
+        this.input.setAttribute("aria-label", this.channelLabel(this.channel));
     }
 
     public open(): void {
         if (this.root.hidden) return;
         this.button.hidden = true;
-        this.switcher.hidden = !this.privateChannel;
+        this.switcher.hidden = false;
         this.quick.hidden = this.touch;
         this.send.hidden = !this.touch;
         this.input.hidden = false;
@@ -262,11 +273,16 @@ export class RoomChat {
             this.send.hidden = !touch || this.input.hidden;
             this.setPhrasesKey(this.phrasesKey);
         }
-        const destination = this.net.state.squad?.active ? ChatChannel.Squad : ChatChannel.Room;
-        if (destination !== this.privateChannel) {
-            if (this.channel === ChatChannel.Squad && !destination) this.input.blur();
-            this.privateChannel = this.channel = destination;
-            this.switcher.hidden = !destination || this.input.hidden;
+        const inSquad = Boolean(this.net.state.squad?.active);
+        const isZone = Boolean(this.net.state.zone);
+        if (inSquad !== this.inSquad || isZone !== this.isZone) {
+            const squadChanged = inSquad !== this.inSquad;
+            this.inSquad = inSquad;
+            this.isZone = isZone;
+            if (squadChanged && this.channel !== ChatChannel.World) {
+                if (this.channel === ChatChannel.Squad && !inSquad) this.input.blur();
+                this.channel = inSquad ? ChatChannel.Squad : ChatChannel.Room;
+            }
             this.updateChannel();
         }
         if (!visible) {
@@ -287,30 +303,35 @@ export class RoomChat {
         if (!changed && now < this.nextFade) return;
         this.lastMessage = latest;
         this.nextFade = Infinity;
+        const isBlocked = (message: Line): boolean => !message.system && blockedNames.has(message.name);
         // Reuse lines so the live region announces only new messages.
-        const first = messages.find((message) => !blockedNames.has(message.name));
+        const first = messages.find((message) => !isBlocked(message));
         for (const [message, node] of this.lines) {
             if (message === first) break;
             node.remove();
             this.lines.delete(message);
         }
         for (const message of messages) {
-            if (blockedNames.has(message.name)) continue;
+            if (isBlocked(message)) continue;
             let node = this.lines.get(message);
             if (!node) {
-                // Not a <button>, which would never break inside a line
-                const name = el("span", "ah-chat-name", { role: "button", tabindex: "0", dir: "auto" }, [
-                    message.name || t("hud.unnamed"),
-                ]);
-                noFocus(name);
-                name.addEventListener("click", () => this.confirmBlock(message.name, false));
-                name.addEventListener("keydown", (e) => {
-                    if (e.key !== "Enter" && e.key !== " ") return;
-                    e.preventDefault();
-                    this.confirmBlock(message.name, true);
-                });
+                const nameText = message.name || t("hud.unnamed");
+                let name: HTMLElement;
+                if (message.system) {
+                    name = el("span", "ah-chat-name is-system", { dir: "auto" }, [nameText]);
+                } else {
+                    // Not a <button>, which would never break inside a line
+                    name = el("span", "ah-chat-name", { role: "button", tabindex: "0", dir: "auto" }, [nameText]);
+                    noFocus(name);
+                    name.addEventListener("click", () => this.confirmBlock(message.name, false));
+                    name.addEventListener("keydown", (e) => {
+                        if (e.key !== "Enter" && e.key !== " ") return;
+                        e.preventDefault();
+                        this.confirmBlock(message.name, true);
+                    });
+                }
                 node = el("div", "ah-chat-line ol-thin", {}, [name, t("chat.separator"), chatText(message)]);
-                if (this.net.state.zone) {
+                if (message.channel === ChatChannel.World || message.channel === ChatChannel.Squad || this.net.state.zone) {
                     const tag = `[${this.channelLabel(message.channel)}]`;
                     node.prepend(el("span", `ah-chat-tag ${channelClass(message.channel)}`, {}, [tag]), " ");
                 }

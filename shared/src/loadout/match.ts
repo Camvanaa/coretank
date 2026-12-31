@@ -1,4 +1,4 @@
-import type { BarrelStack } from "../account";
+import type { BarrelStack, WeaponInstance } from "../account";
 import { WEAPON_BY_ID, type Rarity, type WeaponId } from "../catalog/weapons";
 import type { LoadoutWeapon } from "./schema";
 
@@ -15,11 +15,15 @@ export interface MatchOwnedWeaponsResult {
     readonly unknownCount: number;
 }
 
-function cloneWeaponWithRarity(w: LoadoutWeapon, rarity: Rarity): LoadoutWeapon {
+function cloneWeaponWithRarity(w: LoadoutWeapon, rarity: Rarity, inst?: Pick<WeaponInstance, "id" | "wear">): LoadoutWeapon {
     const out: LoadoutWeapon = { kind: w.kind, rarity };
     if (w.mount !== undefined) out.mount = w.mount;
     if (w.aim !== undefined) out.aim = w.aim;
     if (w.delay) out.delay = w.delay;
+    if (inst) {
+        out.instanceId = inst.id;
+        out.wear = inst.wear;
+    }
     return out;
 }
 
@@ -81,8 +85,18 @@ export function refillWeapons(weapons: LoadoutWeapon[], before: Stock, after: St
  * 3. Unmatched weapons are omitted and tallied in `missing` (grouped by kind in first-seen order).
  * Preserves original weapon order (draw layers) for all placed items.
  */
-export function matchOwnedWeapons(requested: readonly LoadoutWeapon[], barrels: Stock): MatchOwnedWeaponsResult {
+export function matchOwnedWeapons(
+    requested: readonly LoadoutWeapon[],
+    barrels: Stock,
+    instances: readonly WeaponInstance[] = [],
+): MatchOwnedWeaponsResult {
     const stock = barrelCounts(barrels);
+    const availableByKind = new Map<WeaponId, WeaponInstance[]>();
+    for (const inst of [...instances].sort((a, b) => a.wear - b.wear)) {
+        const list = availableByKind.get(inst.kind);
+        if (list) list.push(inst);
+        else availableByKind.set(inst.kind, [inst]);
+    }
 
     const slots: (LoadoutWeapon | undefined)[] = new Array(requested.length);
     const validIndices: number[] = [];
@@ -90,7 +104,7 @@ export function matchOwnedWeapons(requested: readonly LoadoutWeapon[], barrels: 
     let downgradedCount = 0;
     let unknownCount = 0;
 
-    // Pass 1: exact (kind, rarity) matches first so downgrades never steal exact inventory.
+    // Pass 1: exact (kind, rarity) or case-instance matches first so downgrades never steal exact inventory.
     for (let i = 0; i < requested.length; i++) {
         const w = requested[i];
         if (
@@ -103,6 +117,17 @@ export function matchOwnedWeapons(requested: readonly LoadoutWeapon[], barrels: 
             continue;
         }
         validIndices.push(i);
+        if (WEAPON_BY_ID[w.kind]?.exclusive === "case") {
+            const list = availableByKind.get(w.kind);
+            if (list && list.length > 0) {
+                const exactIdx = w.instanceId ? list.findIndex((x) => x.id === w.instanceId) : 0;
+                const pickIdx = exactIdx >= 0 ? exactIdx : 0;
+                const [picked] = list.splice(pickIdx, 1);
+                slots[i] = cloneWeaponWithRarity(w, picked.rarity, picked);
+                exactCount++;
+            }
+            continue;
+        }
         const counts = stock.get(w.kind);
         if (counts && counts[w.rarity] > 0) {
             counts[w.rarity]--;

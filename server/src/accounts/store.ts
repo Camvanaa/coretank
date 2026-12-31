@@ -1,5 +1,5 @@
 import type { AbilityRest } from "../coretank/abilities/AbilityController";
-import { PASSAGE, type SuperEvent } from "../../../shared/src/expedition";
+import { PASSAGE, type SuperMobEvent } from "../../../shared/src/expedition";
 import { firePoints, loadoutFP, powerRating } from "../../../shared/src/loadout/cost";
 import { CORE_BY_ID, isBasicCoreId, type CoreId } from "../../../shared/src/catalog/cores";
 import { clampCoreTemper } from "../../../shared/src/catalog/temper";
@@ -19,6 +19,21 @@ import {
     type WarpPullOutcomeKind,
     type WarpPullResultItem,
 } from "../../../shared/src/catalog/warp";
+import {
+    CASE_DISMANTLE_ALLOY,
+    CASE_OPEN_VOUCHER_COST,
+    CASE_SUPER_RARITY,
+    CASE_TRADEUP_INPUT_COUNT,
+    WEAPON_CASE_BY_ID,
+    clampWear,
+    settleCaseBatch,
+    settleCaseTradeUp,
+    type CaseDropTier,
+    type CaseHistoryEntry,
+    type CaseOpenCount,
+    type CaseOpenResultItem,
+    type WeaponCaseId,
+} from "../../../shared/src/catalog/weaponCases";
 import { WEAPON_BY_ID, type Rarity, type WeaponId } from "../../../shared/src/catalog/weapons";
 import {
     ALLOY_SUB_SCALE,
@@ -35,10 +50,11 @@ import { combatLevel, DEFAULT_TANK_LEVEL, isFunctionPiece } from "../../../share
 import { buyTalent, checkTalentSet, removeTalent } from "../../../shared/src/catalog/talentTree";
 import { AccountError, derive, PasswordChecks } from "./passwords";
 import { Squads } from "./squads";
+import { parseWorldEvent, sanitizeAnnounceName, type WorldBusEvent } from "./worldEvents";
 import { craftRoll, warpRoll } from "../secureRandom";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { Account, BestiaryEntry, CoreUnit, CraftSummary, OwnedDraft, Session, SquadMember } from "../../../shared/src/account";
+import type { Account, BestiaryEntry, CoreUnit, CraftSummary, OwnedDraft, Session, SquadMember, WeaponInstance } from "../../../shared/src/account";
 import type { CompactLoadout } from "../../../shared/src/loadout/schema";
 import { EXPEDITION, parentZone, pool, type BossKind, type Species } from "../../../shared/src/catalog/expedition";
 import { CHAPTERS, TEXT_COLLECTION_POINTS } from "../../../shared/src/catalog/story";
@@ -254,6 +270,41 @@ const migrations = [
         time INTEGER NOT NULL
      ) STRICT;
      CREATE INDEX warp_history_owner_id ON warp_history(owner, id DESC);`,
+    // v26: CS-style Weapon Cases, unique float-bearing weapon instances (StatTrak™ & lock), case pity & history.
+    `CREATE TABLE weapon_instances (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL REFERENCES accounts(id),
+        kind TEXT NOT NULL,
+        case_id TEXT NOT NULL,
+        rarity INTEGER NOT NULL DEFAULT 7,
+        wear REAL NOT NULL,
+        stat_trak INTEGER NOT NULL DEFAULT 0 CHECK(stat_trak IN (0, 1)),
+        kills INTEGER NOT NULL DEFAULT 0 CHECK(kills >= 0),
+        locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0, 1)),
+        created INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX weapon_instances_owner ON weapon_instances(owner, wear ASC, created DESC);
+     ALTER TABLE warp_state ADD COLUMN case_pity INTEGER NOT NULL DEFAULT 0 CHECK(case_pity >= 0);
+     ALTER TABLE warp_state ADD COLUMN case_guaranteed INTEGER NOT NULL DEFAULT 0 CHECK(case_guaranteed IN (0, 1));
+     ALTER TABLE warp_state ADD COLUMN case_total INTEGER NOT NULL DEFAULT 0 CHECK(case_total >= 0);
+     CREATE TABLE case_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner TEXT NOT NULL REFERENCES accounts(id),
+        case_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        tier TEXT NOT NULL,
+        is_limited INTEGER NOT NULL DEFAULT 0 CHECK(is_limited IN (0, 1)),
+        weapon TEXT NOT NULL,
+        rarity INTEGER NOT NULL,
+        qty INTEGER NOT NULL DEFAULT 1,
+        instance_id TEXT NOT NULL DEFAULT '',
+        wear REAL NOT NULL DEFAULT -1,
+        stat_trak INTEGER NOT NULL DEFAULT 0 CHECK(stat_trak IN (0, 1)),
+        pity_after INTEGER NOT NULL DEFAULT 0,
+        guaranteed_after INTEGER NOT NULL DEFAULT 0 CHECK(guaranteed_after IN (0, 1)),
+        time INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX case_history_owner_id ON case_history(owner, id DESC);`,
 ];
 
 const unitProgress = `SELECT u.id, u.core, u.temper, u.temper_unlocked, u.owner, u.nodes,
@@ -297,12 +348,40 @@ export interface Passage {
     ability: AbilityRest;
 }
 
-/** Keep the first mounts of each kind and rarity up to the number of barrels still owned. */
+/** Hydrate authoritative server wear onto weapons matching owned instances; keep regular mounts up to owned barrel count. */
 export function ownedWeapons(account: Account, weapons: CompactLoadout["weapons"]) {
     const remaining = account.barrels.map(b => b.count);
-    return weapons.filter(w => {
+    const instances = new Map<string, WeaponInstance>();
+    for (const inst of account.weaponInstances ?? []) instances.set(inst.id, inst);
+    const usedInst = new Set<string>();
+    const out: CompactLoadout["weapons"] = [];
+    for (const w of weapons) {
+        if (WEAPON_BY_ID[w.kind]?.exclusive === "case") {
+            const inst = w.instanceId ? instances.get(w.instanceId) : undefined;
+            if (inst && inst.kind === w.kind && !usedInst.has(inst.id)) {
+                usedInst.add(inst.id);
+                out.push({ ...w, rarity: inst.rarity, instanceId: inst.id, wear: inst.wear });
+            }
+            continue;
+        }
         const index = account.barrels.findIndex(b => b.kind === w.kind && b.rarity === w.rarity);
-        return index >= 0 && remaining[index]-- > 0;
+        if (index >= 0 && remaining[index]-- > 0) out.push(w);
+    }
+    return out;
+}
+
+function hydrateLoadoutWeapons(
+    weapons: CompactLoadout["weapons"],
+    instances: readonly WeaponInstance[] | undefined,
+): CompactLoadout["weapons"] {
+    if (!instances?.length) return weapons;
+    const byId = new Map<string, WeaponInstance>();
+    for (const inst of instances) byId.set(inst.id, inst);
+    return weapons.map((w) => {
+        if (!w.instanceId) return w;
+        const inst = byId.get(w.instanceId);
+        if (!inst || inst.kind !== w.kind) return w;
+        return { ...w, rarity: inst.rarity, wear: inst.wear };
     });
 }
 
@@ -420,17 +499,37 @@ export class AccountStore {
         return String(row.owner);
     }
 
-    private inventory(id: string): Pick<Account, "cores" | "barrels"> {
+    private readWeaponInstances(owner: string): WeaponInstance[] {
+        const rows = this.db.prepare(
+            `SELECT id, kind, case_id, rarity, wear, stat_trak, kills, locked, created
+             FROM weapon_instances WHERE owner=? ORDER BY wear ASC, created DESC`,
+        ).all(owner);
+        return rows.map((r) => ({
+            id: String(r.id),
+            kind: String(r.kind) as WeaponId,
+            caseId: String(r.case_id) as WeaponCaseId,
+            rarity: Number(r.rarity) as Rarity,
+            wear: clampWear(Number(r.wear)),
+            statTrak: Boolean(r.stat_trak),
+            kills: Number(r.kills),
+            locked: Boolean(r.locked),
+            createdAt: Number(r.created),
+        }));
+    }
+
+    private inventory(id: string): Pick<Account, "cores" | "barrels" | "weaponInstances"> {
         const cores = this.db.prepare(`${unitProgress} WHERE u.owner=? ORDER BY u.rowid`)
             .all(id).map(readUnit);
         const barrels = this.db.prepare(`SELECT kind, rarity, count, pity FROM barrels
             WHERE owner=? AND count>0 ORDER BY kind, rarity`).all(id);
-        return { cores, barrels: barrels as unknown as Account["barrels"] };
+        const weaponInstances = this.readWeaponInstances(id);
+        return { cores, barrels: barrels as unknown as Account["barrels"], weaponInstances };
     }
 
     private readWarpState(owner: string): WarpAccountState {
         const row = this.db.prepare(`SELECT std_pity5, std_pity4, std_total, std_selector_used,
-            lim_pity5, lim_guaranteed5, lim_pity4, lim_guaranteed4, lim_total
+            lim_pity5, lim_guaranteed5, lim_pity4, lim_guaranteed4, lim_total,
+            case_pity, case_guaranteed, case_total
             FROM warp_state WHERE owner=?`).get(owner);
         if (!row) return createInitialWarpState();
         return {
@@ -443,14 +542,18 @@ export class AccountStore {
             limPity4: Number(row.lim_pity4),
             limGuaranteed4: Boolean(row.lim_guaranteed4),
             limTotal: Number(row.lim_total),
+            casePity: Number(row.case_pity ?? 0),
+            caseGuaranteed: Boolean(row.case_guaranteed ?? 0),
+            caseTotal: Number(row.case_total ?? 0),
         };
     }
 
     private writeWarpState(owner: string, state: WarpAccountState): void {
         this.db.prepare(`INSERT INTO warp_state (
             owner, std_pity5, std_pity4, std_total, std_selector_used,
-            lim_pity5, lim_guaranteed5, lim_pity4, lim_guaranteed4, lim_total
-        ) VALUES (?,?,?,?,?,?,?,?,?,?)
+            lim_pity5, lim_guaranteed5, lim_pity4, lim_guaranteed4, lim_total,
+            case_pity, case_guaranteed, case_total
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(owner) DO UPDATE SET
             std_pity5=excluded.std_pity5,
             std_pity4=excluded.std_pity4,
@@ -460,7 +563,10 @@ export class AccountStore {
             lim_guaranteed5=excluded.lim_guaranteed5,
             lim_pity4=excluded.lim_pity4,
             lim_guaranteed4=excluded.lim_guaranteed4,
-            lim_total=excluded.lim_total`).run(
+            lim_total=excluded.lim_total,
+            case_pity=excluded.case_pity,
+            case_guaranteed=excluded.case_guaranteed,
+            case_total=excluded.case_total`).run(
             owner,
             state.stdPity5,
             state.stdPity4,
@@ -471,6 +577,9 @@ export class AccountStore {
             state.limPity4,
             state.limGuaranteed4 ? 1 : 0,
             state.limTotal,
+            state.casePity ?? 0,
+            state.caseGuaranteed ? 1 : 0,
+            state.caseTotal ?? 0,
         );
     }
 
@@ -490,7 +599,8 @@ export class AccountStore {
         const inventory = this.inventory(id);
         const warp = this.readWarpState(id);
         const loadouts = this.db.prepare("SELECT id,draft FROM loadouts WHERE owner=? ORDER BY rowid").all(id).map(row => {
-            const draft: OwnedDraft = JSON.parse(String(row.draft));
+            const rawDraft: OwnedDraft = JSON.parse(String(row.draft));
+            const draft: OwnedDraft = { ...rawDraft, weapons: hydrateLoadoutWeapons(rawDraft.weapons, inventory.weaponInstances) };
             const unit = inventory.cores.find(u => u.id === draft.unit);
             const errors = validateOwned(draft, inventory).errors;
             return { ...draft, id: String(row.id), errors, power: unit ? powerRating(unit.level,draft.weapons) : 0 };
@@ -587,18 +697,39 @@ export class AccountStore {
         return Number(this.db.prepare("SELECT coalesce(max(id),0) AS id FROM super_events").get()!.id);
     }
 
-    recordSuperEvent(event: SuperEvent) {
-        this.db.prepare("INSERT INTO super_events(time,payload) VALUES (?,?)").run(this.now(),JSON.stringify(event));
+    recordWorldEvent(event: WorldBusEvent): number {
+        return Number(
+            this.db.prepare("INSERT INTO super_events(time,payload) VALUES (?,?)")
+                .run(this.now(), JSON.stringify(event)).lastInsertRowid
+        );
     }
 
-    superEventsSince(id: number) {
+    recordSuperEvent(event: SuperMobEvent): number {
+        return this.recordWorldEvent({ type: "super", ...event });
+    }
+
+    readWorldEventsSince(id: number): { lastId: number; events: { id: number; event: WorldBusEvent }[] } {
         const cutoff = this.now() - 600000;
         // Avoid taking the writer lock at every poll in every process.
         if (this.db.prepare("SELECT 1 FROM super_events WHERE time < ? LIMIT 1").get(cutoff)) {
             this.db.prepare("DELETE FROM super_events WHERE time < ?").run(cutoff);
         }
-        return this.db.prepare("SELECT id,payload FROM super_events WHERE id>? ORDER BY id").all(id)
-            .map(row => ({id:Number(row.id), event:JSON.parse(String(row.payload)) as SuperEvent}));
+        const rows = this.db.prepare("SELECT id,payload FROM super_events WHERE id>? ORDER BY id").all(id);
+        let lastId = id;
+        const events: { id: number; event: WorldBusEvent }[] = [];
+        for (const row of rows) {
+            const rowId = Number(row.id);
+            if (rowId > lastId) lastId = rowId;
+            const parsed = parseWorldEvent(String(row.payload));
+            if (parsed) events.push({ id: rowId, event: parsed });
+        }
+        return { lastId, events };
+    }
+
+    superEventsSince(id: number) {
+        return this.readWorldEventsSince(id).events.flatMap(({ id: rowId, event }) =>
+            event.type === "super" ? [{ id: rowId, event }] : []
+        );
     }
 
     read(key: string): Account {
@@ -763,10 +894,16 @@ export class AccountStore {
         const unit = this.db.prepare(`${unitProgress} WHERE u.owner=? AND u.id=?`)
             .get(owner, draft.unit);
         const kinds = [...new Set(draft.weapons.map(w => w.kind))];
-        const barrels = this.db.prepare(`SELECT kind, rarity, count FROM barrels WHERE owner=? AND kind IN (${kinds.map(() => "?")})`)
-            .all(owner, ...kinds) as unknown as Account["barrels"];
-        if (!unit || validateOwned(draft, { cores: [readUnit(unit)], barrels }).errors.length) return;
-        const weapons = draft.weapons.map(({ kind, rarity, mount, aim }) => ({ kind, rarity, mount, aim }));
+        const barrels = kinds.length
+            ? (this.db.prepare(`SELECT kind, rarity, count FROM barrels WHERE owner=? AND kind IN (${kinds.map(() => "?")})`)
+                .all(owner, ...kinds) as unknown as Account["barrels"])
+            : [];
+        const weaponInstances = draft.weapons.some(w => !!w.instanceId) ? this.readWeaponInstances(owner) : [];
+        if (!unit || validateOwned(draft, { cores: [readUnit(unit)], barrels, weaponInstances }).errors.length) return;
+        const hydrated = hydrateLoadoutWeapons(draft.weapons, weaponInstances);
+        const weapons = hydrated.map(({ kind, rarity, mount, aim, wear }) => ({
+            kind, rarity, mount, aim, ...(wear !== undefined ? { wear } : {}),
+        }));
         return { core: draft.core, level: Number(unit.level), weapons };
     }
 
@@ -958,7 +1095,8 @@ export class AccountStore {
             const firstErr = errors[0] as (typeof errors)[number] | undefined;
             return { error: firstErr ?? { code: "INVALID_LOADOUT_SHAPE" as const, params: {} } };
         }
-        const { name, core, weapons, power } = saved;
+        const { name, core, power } = saved;
+        const weapons = hydrateLoadoutWeapons(saved.weapons, account.weaponInstances);
         return { build: { name, core, weapons, power, ownedId: id, unitId: unit.id,
             level: combatLevel(unit.level), temper: unit.temper ?? 0, talents: unit.talents } };
     }
@@ -1351,7 +1489,7 @@ export class AccountStore {
     }
 
     /** Crafts once, or as often as five are left: with `all` from the whole stack, with `count` from that many of it. */
-    craft(key: string, kind: string, rarity: unknown, all: unknown = false, count?: unknown) {
+    craft(key: string, kind: string, rarity: unknown, all: unknown = false, count?: unknown, name?: unknown) {
         return this.transaction(() => {
             const owner = this.owner(key);
             const { cost, rates } = ECONOMY.craft;
@@ -1365,12 +1503,23 @@ export class AccountStore {
             this.db.prepare("UPDATE barrels SET count=?, pity=? WHERE owner=? AND kind=? AND rarity=?")
                 .run(have - used + left, pity, owner, kind, rarity);
             this.addCraftTotals().run(owner, kind, rarity, successes, lost);
-            if (successes) this.addBarrels(owner, kind, rarity + 1, successes);
+            if (successes) {
+                this.addBarrels(owner, kind, rarity + 1, successes);
+                if (rarity === 6) {
+                    this.recordWorldEvent({
+                        type: "craft",
+                        name: sanitizeAnnounceName(name),
+                        kind: kind as WeaponId,
+                        rarity: 7,
+                        count: successes,
+                    });
+                }
+            }
             return { account: { ...this.snapshot(owner), craftTotals: this.readCraftTotals(owner) }, summary: { successes, lost } };
         });
     }
 
-    craftAll(key: string) {
+    craftAll(key: string, name?: unknown) {
         return this.transaction(() => {
             const owner = this.owner(key);
             // Empty stacks can still have pity when a lower tier refills them.
@@ -1385,6 +1534,7 @@ export class AccountStore {
             const totals = this.addCraftTotals();
             let successes = 0, lost = 0;
             const gained = [];
+            const superCrafted = new Map<WeaponId, number>();
             for (const change of changes) {
                 const { kind, rarity, count, pity, delta } = change;
                 save.run(owner, kind, rarity, count, pity);
@@ -1392,8 +1542,23 @@ export class AccountStore {
                     totals.run(owner, kind, rarity, change.successes, change.lost);
                     successes += change.successes;
                     lost += change.lost;
+                    if (rarity === 6 && change.successes > 0) {
+                        superCrafted.set(kind, (superCrafted.get(kind) ?? 0) + change.successes);
+                    }
                 }
                 if (delta > 0) gained.push({ kind, rarity, count: delta });
+            }
+            if (superCrafted.size > 0) {
+                const playerName = sanitizeAnnounceName(name);
+                for (const [kind, count] of superCrafted) {
+                    this.recordWorldEvent({
+                        type: "craft",
+                        name: playerName,
+                        kind,
+                        rarity: 7,
+                        count,
+                    });
+                }
             }
             gained.sort((a, b) => b.rarity - a.rarity);
             const summary: CraftSummary = { successes, lost, gained };
@@ -1755,5 +1920,238 @@ export class AccountStore {
                 };
             });
         }, false);
+    }
+
+    private insertWeaponInstance(
+        owner: string,
+        kind: WeaponId,
+        caseId: WeaponCaseId,
+        wear: number,
+        statTrak: boolean,
+        now: number,
+    ): string {
+        const id = this.random(16).toString("hex");
+        this.db.prepare(
+            `INSERT INTO weapon_instances (id, owner, kind, case_id, rarity, wear, stat_trak, kills, locked, created)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?)`,
+        ).run(id, owner, kind, caseId, CASE_SUPER_RARITY, clampWear(wear), statTrak ? 1 : 0, now);
+        return id;
+    }
+
+    private insertCaseHistory(
+        owner: string,
+        source: "open" | "tradeup",
+        item: CaseOpenResultItem,
+        now: number,
+    ): void {
+        this.db.prepare(
+            `INSERT INTO case_history (
+                owner, case_id, source, tier, is_limited, weapon, rarity, qty,
+                instance_id, wear, stat_trak, pity_after, guaranteed_after, time
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+            owner,
+            item.caseId,
+            source,
+            item.tier,
+            item.isLimited ? 1 : 0,
+            item.weapon,
+            item.rarity,
+            item.qty,
+            item.instanceId ?? "",
+            item.wear ?? -1,
+            item.statTrak ? 1 : 0,
+            item.pityAfter,
+            item.guaranteedAfter ? 1 : 0,
+            now,
+        );
+    }
+
+    /** Opens `1` or `10` CS-style Weapon Cases (`5` Vouchers each; auto-exchanges Essence 1:10 if short). */
+    caseOpen(key: string, caseIdRaw: string, countRaw: unknown): { account: Account; results: CaseOpenResultItem[] } {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const acct = this.db.prepare("SELECT started, warp_vouchers FROM accounts WHERE id=?").get(owner);
+            if (!acct?.started) throw new AccountError("choose");
+            if (!Object.prototype.hasOwnProperty.call(WEAPON_CASE_BY_ID, caseIdRaw)) {
+                throw new AccountError("badRequest");
+            }
+            const caseId = caseIdRaw as WeaponCaseId;
+            const count: CaseOpenCount | null = countRaw === 10 ? 10 : countRaw === 1 ? 1 : null;
+            if (!count) throw new AccountError("badRequest");
+
+            const now = this.now();
+            const voucherCost = count * CASE_OPEN_VOUCHER_COST;
+            const haveVouchers = Number(acct.warp_vouchers);
+            if (haveVouchers < voucherCost) {
+                const needEssence = Math.ceil((voucherCost - haveVouchers) / WARP_VOUCHERS_PER_ESSENCE);
+                this.changeEssence(owner, -needEssence, "caseAutoExchange", `${caseId}:${needEssence}`, now);
+                this.changeWarpVouchers(owner, needEssence * WARP_VOUCHERS_PER_ESSENCE);
+            }
+            this.changeWarpVouchers(owner, -voucherCost);
+
+            const warpState = this.readWarpState(owner);
+            const caseState = {
+                casePity: warpState.casePity ?? 0,
+                caseGuaranteed: warpState.caseGuaranteed ?? false,
+                caseTotal: warpState.caseTotal ?? 0,
+            };
+            const settled = settleCaseBatch(caseId, count, caseState, this.warpRng);
+            warpState.casePity = caseState.casePity;
+            warpState.caseGuaranteed = caseState.caseGuaranteed;
+            warpState.caseTotal = caseState.caseTotal;
+
+            const results: CaseOpenResultItem[] = [];
+            for (const item of settled) {
+                if (item.isLimited) {
+                    const instanceId = this.insertWeaponInstance(
+                        owner,
+                        item.weapon,
+                        caseId,
+                        item.wear!,
+                        Boolean(item.statTrak),
+                        now,
+                    );
+                    const fullItem: CaseOpenResultItem = { ...item, instanceId };
+                    this.insertCaseHistory(owner, "open", fullItem, now);
+                    results.push(fullItem);
+                } else {
+                    this.addBarrels(owner, item.weapon, item.rarity, item.qty);
+                    this.insertCaseHistory(owner, "open", item, now);
+                    results.push(item);
+                }
+            }
+            this.writeWarpState(owner, warpState);
+            return { account: this.snapshot(owner), results };
+        });
+    }
+
+    /** CS Trade-Up Contract: consumes 3 unlocked same-case limited instances and forges 1 new instance. */
+    caseTradeUp(
+        key: string,
+        caseIdRaw: string,
+        instanceIdsRaw: unknown,
+    ): { account: Account; result: CaseOpenResultItem } {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const acct = this.db.prepare("SELECT started FROM accounts WHERE id=?").get(owner);
+            if (!acct?.started) throw new AccountError("choose");
+            if (!Object.prototype.hasOwnProperty.call(WEAPON_CASE_BY_ID, caseIdRaw)) {
+                throw new AccountError("badRequest");
+            }
+            const caseId = caseIdRaw as WeaponCaseId;
+            if (!Array.isArray(instanceIdsRaw) || instanceIdsRaw.length !== CASE_TRADEUP_INPUT_COUNT) {
+                throw new AccountError("badRequest");
+            }
+            const ids = instanceIdsRaw.map((v) => (typeof v === "string" ? v : ""));
+            if (ids.some((id) => !id) || new Set(ids).size !== CASE_TRADEUP_INPUT_COUNT) {
+                throw new AccountError("badRequest");
+            }
+            const rows = this.db.prepare(
+                `SELECT id, case_id, wear, stat_trak, locked FROM weapon_instances
+                 WHERE owner=? AND id IN (?,?,?)`,
+            ).all(owner, ids[0], ids[1], ids[2]);
+            if (rows.length !== CASE_TRADEUP_INPUT_COUNT) throw new AccountError("item");
+            for (const r of rows) {
+                if (String(r.case_id) !== caseId) throw new AccountError("badRequest");
+                if (Number(r.locked)) throw new AccountError("badRequest");
+            }
+
+            const now = this.now();
+            const out = settleCaseTradeUp(
+                caseId,
+                rows.map((r) => ({ wear: Number(r.wear), statTrak: Boolean(r.stat_trak) })),
+                this.warpRng,
+            );
+            this.db.prepare("DELETE FROM weapon_instances WHERE owner=? AND id IN (?,?,?)")
+                .run(owner, ids[0], ids[1], ids[2]);
+            const instanceId = this.insertWeaponInstance(owner, out.weapon, caseId, out.wear, out.statTrak, now);
+            const warpState = this.readWarpState(owner);
+            const result: CaseOpenResultItem = {
+                caseId,
+                tier: "gold",
+                isLimited: true,
+                weapon: out.weapon,
+                rarity: CASE_SUPER_RARITY,
+                qty: 1,
+                instanceId,
+                wear: out.wear,
+                statTrak: out.statTrak,
+                pityAfter: warpState.casePity ?? 0,
+                guaranteedAfter: warpState.caseGuaranteed ?? false,
+            };
+            this.insertCaseHistory(owner, "tradeup", result, now);
+            return { account: this.snapshot(owner), result };
+        });
+    }
+
+    /** Toggles lock protection on an owned Weapon Case instance. */
+    caseLock(key: string, idRaw: string, lockedRaw: unknown): Account {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            if (typeof lockedRaw !== "boolean") throw new AccountError("badRequest");
+            const res = this.db.prepare("UPDATE weapon_instances SET locked=? WHERE owner=? AND id=?")
+                .run(lockedRaw ? 1 : 0, owner, idRaw);
+            if (!res.changes) throw new AccountError("item");
+            return this.snapshot(owner);
+        });
+    }
+
+    /** Dismantles an unlocked Weapon Case instance for fixed Alloy (`30,000` Alloy, never Essence/Vouchers). */
+    caseDismantle(key: string, idRaw: string): { account: Account; alloy: number } {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const row = this.db.prepare("SELECT kind, locked FROM weapon_instances WHERE owner=? AND id=?")
+                .get(owner, idRaw);
+            if (!row) throw new AccountError("item");
+            if (Number(row.locked)) throw new AccountError("badRequest");
+            this.db.prepare("DELETE FROM weapon_instances WHERE owner=? AND id=?").run(owner, idRaw);
+            this.changeAlloy(owner, CASE_DISMANTLE_ALLOY, "caseDismantle", `${String(row.kind)}:${idRaw}`, this.now());
+            return { account: this.snapshot(owner), alloy: CASE_DISMANTLE_ALLOY };
+        });
+    }
+
+    /** Returns recent Weapon Case open & trade-up history entries. */
+    caseHistory(key: string, caseIdFilter?: unknown, limitRaw?: unknown): CaseHistoryEntry[] {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const limit = typeof limitRaw === "number" && Number.isFinite(limitRaw)
+                ? Math.max(1, Math.min(200, Math.trunc(limitRaw)))
+                : 60;
+            const rows = typeof caseIdFilter === "string" && Object.prototype.hasOwnProperty.call(WEAPON_CASE_BY_ID, caseIdFilter)
+                ? this.db.prepare("SELECT * FROM case_history WHERE owner=? AND case_id=? ORDER BY id DESC LIMIT ?")
+                    .all(owner, caseIdFilter, limit)
+                : this.db.prepare("SELECT * FROM case_history WHERE owner=? ORDER BY id DESC LIMIT ?")
+                    .all(owner, limit);
+            return rows.map((r): CaseHistoryEntry => {
+                const wearVal = Number(r.wear);
+                const instId = String(r.instance_id ?? "");
+                return {
+                    caseId: String(r.case_id) as WeaponCaseId,
+                    source: String(r.source) === "tradeup" ? "tradeup" : "open",
+                    tier: String(r.tier) as CaseDropTier,
+                    isLimited: Boolean(r.is_limited),
+                    weapon: String(r.weapon) as WeaponId,
+                    rarity: Number(r.rarity) as Rarity,
+                    qty: Number(r.qty),
+                    ...(instId ? { instanceId: instId } : {}),
+                    ...(wearVal >= 0 ? { wear: clampWear(wearVal) } : {}),
+                    ...(r.stat_trak ? { statTrak: true } : {}),
+                    pityAfter: Number(r.pity_after),
+                    guaranteedAfter: Boolean(r.guaranteed_after),
+                    time: Number(r.time),
+                };
+            });
+        }, false);
+    }
+
+    /** Increments persistent StatTrak™ kill counter on an owned weapon instance (non-Sandbox combat kills). */
+    incrementWeaponKills(owner: string, instanceId: string, delta = 1): void {
+        if (!owner || !instanceId || delta <= 0) return;
+        this.transaction(() => {
+            this.db.prepare(
+                "UPDATE weapon_instances SET kills=kills+? WHERE owner=? AND id=? AND stat_trak=1",
+            ).run(delta, owner, instanceId);
+        });
     }
 }

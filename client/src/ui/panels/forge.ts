@@ -562,6 +562,15 @@ export class ForgePanel extends Panel {
         this.draw(prev ? [`${prev.kind}:${prev.rarity}`] : "none");
     }
 
+    private playerName(): string {
+        if (this.host.playerName) return this.host.playerName();
+        try {
+            return window.localStorage.getItem("name") ?? "";
+        } catch {
+            return "";
+        }
+    }
+
     private pressCraft(): void {
         if (this.ring.isRolling) return this.ring.skip();
         const { load } = this;
@@ -576,7 +585,7 @@ export class ForgePanel extends Panel {
             this.update(currentAccount!);
         });
         this.draw("none");
-        void this.submit("craft", { kind, rarity, count }).then((answer) => {
+        void this.submit("craft", { kind, rarity, count, name: this.playerName() }).then((answer) => {
             if (answer) this.account = answer.account;
             this.ring.finish(answer?.summary ?? null);
             if (!answer) this.draw("none");
@@ -604,7 +613,7 @@ export class ForgePanel extends Panel {
         if (this.craftAll.disabled || !this.root.isConnected) return;
         this.takeBack();
         this.craftAll.disabled = true;
-        const answer = await this.submit("craft-all", {});
+        const answer = await this.submit("craft-all", { name: this.playerName() });
         if (!this.root.isConnected) return;
         if (!answer) return this.draw("none");
         this.update(answer.account);

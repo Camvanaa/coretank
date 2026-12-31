@@ -57,6 +57,7 @@ import { Slab, SlagShot } from "./Projectile/ForgeGround";
 import { BriarSeed, FulminBolt, RimeWheel, SunflareCore, TideLance, clearFulminCharge, fulminCharge, tickFulminCharge } from "./Projectile/SpiralShots";
 import { AcidShell, BroodEgg, LeafBlade, PheromoneDart, activeBroodAntCount, activePheromoneCount } from "./Projectile/AnthillShots";
 import { BandageShot, HourglassShot, ScarabShot, SundialShot } from "./Projectile/PyramidShots";
+import { BriarNeedleShot, FrostShardShot, GaleReaverShot, HydroJetShot, PyroCoreShot, QuakeRoundShot, VoltPulseShot } from "./Projectile/CaseShots";
 import { wallsBetween } from "../../Physics/SolidWalls";
 import type LivingEntity from "../Live";
 import type { ActiveTether } from "../../coretank/abilities/types";
@@ -467,6 +468,27 @@ export default class Barrel extends ObjectEntity {
             }
             case "croc": 
                 projectile = new CrocSkimmer(this, this.tank, tankDefinition, angle);
+                break;
+            case "frostshard":
+                projectile = new FrostShardShot(this, this.tank, tankDefinition, angle);
+                break;
+            case "voltpulse":
+                projectile = new VoltPulseShot(this, this.tank, tankDefinition, angle);
+                break;
+            case "pyrocore":
+                projectile = new PyroCoreShot(this, this.tank, tankDefinition, angle);
+                break;
+            case "hydrojet":
+                projectile = new HydroJetShot(this, this.tank, tankDefinition, angle);
+                break;
+            case "quakeround":
+                projectile = new QuakeRoundShot(this, this.tank, tankDefinition, angle);
+                break;
+            case "briarneedle":
+                projectile = new BriarNeedleShot(this, this.tank, tankDefinition, angle);
+                break;
+            case "galereaver":
+                projectile = new GaleReaverShot(this, this.tank, tankDefinition, angle);
                 break;
             default:
                 util.log("Ignoring attempt to spawn projectile of type " + this.definition.bullet.type);

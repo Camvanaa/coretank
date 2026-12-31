@@ -438,6 +438,8 @@ export default class Bullet extends LivingEntity {
         if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return null;
         let rawDamage = this.strikeDamage(target, share, strength);
         if (rawDamage <= 0) return null;
+        const bDef = this.barrelEntity.definition.bullet;
+        if (bDef.quakeround && target.isShield()) rawDamage *= 1 + bDef.quakeround.shieldBonus;
         const roundScale = this.cutsRounds ? target.roundThickness : 1;
         rawDamage *= roundScale;
 
@@ -465,7 +467,7 @@ export default class Bullet extends LivingEntity {
                 target.getFieldExtraVuln(),
             targetDefensePoints:
                 target.getEffectiveDefensePoints() *
-                Math.max(0, 1 - (ownerLiving ? ownerLiving.getKitArmorIgnoreAgainst(target, true) : 0)),
+                Math.max(0, 1 - (ownerLiving ? ownerLiving.getKitArmorIgnoreAgainst(target, true) : 0) - (bDef.quakeround?.dpIgnore ?? 0)),
             targetForcefieldReduction: target.getForcefieldReduction(),
             targetPhased: state?.isPhased,
         });
@@ -503,7 +505,7 @@ export default class Bullet extends LivingEntity {
             isWeapon: true,
             isSkill: false,
             fromAbove,
-            separateContact: !!(b.wire || b.tide || b.briar || b.fulmin || b.rime || b.flare || b.acid || b.leaf || b.pheromone || b.brood || b.sundial || b.bandage || b.scarab || b.hourglass),
+            separateContact: !!(b.wire || b.tide || b.briar || b.fulmin || b.rime || b.flare || b.acid || b.leaf || b.pheromone || b.brood || b.sundial || b.bandage || b.scarab || b.hourglass || b.frostshard || b.voltpulse || b.pyrocore || b.hydrojet || b.quakeround || b.briarneedle || b.galereaver),
             preMitigationDamage,
             dpMul: settled.dpMul,
             damageElement,

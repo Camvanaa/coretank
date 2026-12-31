@@ -1,4 +1,5 @@
 import type { WeaponId } from "./catalog/weapons";
+import { wearVisualCode } from "./catalog/weaponCases";
 
 /** Weapons whose barrel and shots have pictures of their own, in the order by which the style flags of an entity number them. */
 export const WEAPON_LOOKS = [
@@ -11,6 +12,7 @@ export const WEAPON_LOOKS = [
     "tidelance", "briarburst", "fulminator", "rimewheel", "sunflare",
     "acidsprayer", "leafblade", "pheromone", "broodcannon",
     "sundial", "bandage", "scarabgun", "hourglass",
+    "frostshard", "voltpulse", "pyrocore", "hydrojet", "quakeround", "briarneedle", "galereaver",
 ] as const satisfies readonly WeaponId[];
 
 export type LookId = (typeof WEAPON_LOOKS)[number];
@@ -20,9 +22,39 @@ export const OVERHEAT_LOCK = 128;
 /** Above the recoil bit, a Recaster sends stored scrap and an active-intake flag. */
 export const RECAST_INHALING = 128;
 
-/** Bits 12 to 17 of the style flags hold the number, from 1; 0 is an entity without such a picture. */
-const SHIFT = 12, MASK = 63;
+/**
+ * StyleFlags bit allocation for weapon visuals (zero overlap with StyleFlags bits 0..11 and 18..20):
+ * - Bits 12..17 (6 low bits) + Bits 21..22 (2 high bits): 8-bit weapon look id (`1..255`, `0` = none).
+ * - Bits 23..25 (3 bits): CS wear visual finish code (`0` = none/standard, `1`=FN, `2`=MW, `3`=FT, `4`=WW, `5`=BS).
+ */
+const LOW_SHIFT = 12;
+const LOW_MASK = 63;
+const HIGH_SHIFT = 21;
+const HIGH_MASK = 3;
+const WEAR_SHIFT = 23;
+const WEAR_MASK = 7;
 
 export const hasLook = (kind: WeaponId): kind is LookId => (WEAPON_LOOKS as readonly WeaponId[]).includes(kind);
-export const lookFlags = (kind: WeaponId): number => (WEAPON_LOOKS as readonly WeaponId[]).indexOf(kind) + 1 << SHIFT;
-export const lookOf = (styleFlags: number): LookId | undefined => WEAPON_LOOKS[(styleFlags >>> SHIFT & MASK) - 1];
+
+export function lookFlags(kind: WeaponId): number {
+    const idx = (WEAPON_LOOKS as readonly WeaponId[]).indexOf(kind) + 1;
+    if (idx <= 0) return 0;
+    return ((idx & LOW_MASK) << LOW_SHIFT) | (((idx >>> 6) & HIGH_MASK) << HIGH_SHIFT);
+}
+
+export function lookOf(styleFlags: number): LookId | undefined {
+    const low = (styleFlags >>> LOW_SHIFT) & LOW_MASK;
+    const high = (styleFlags >>> HIGH_SHIFT) & HIGH_MASK;
+    const idx = low | (high << 6);
+    return idx > 0 ? WEAPON_LOOKS[idx - 1] : undefined;
+}
+
+export function wearFlags(wear?: number): number {
+    const code = wearVisualCode(wear);
+    return code ? (code & WEAR_MASK) << WEAR_SHIFT : 0;
+}
+
+export function wearCodeOfFlags(styleFlags: number): 0 | 1 | 2 | 3 | 4 | 5 {
+    const code = (styleFlags >>> WEAR_SHIFT) & WEAR_MASK;
+    return code >= 1 && code <= 5 ? (code as 1 | 2 | 3 | 4 | 5) : 0;
+}

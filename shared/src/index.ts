@@ -1,15 +1,17 @@
 import { CORES, type CoreId } from "./catalog/cores";
 import { EFFECTS, type EffectId } from "./catalog/effects";
+import { wearVisualCode } from "./catalog/weaponCases";
 import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
 
-export const PROTOCOL_VERSION = "coretank/18";
-export const ChatChannel = { Room: 0, Squad: 2 } as const;
+export const PROTOCOL_VERSION = "coretank/19";
+export const ChatChannel = { Room: 0, Squad: 2, World: 3 } as const;
+export type ChatChannelValue = (typeof ChatChannel)[keyof typeof ChatChannel];
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
 export type Chat = {
-    readonly channel: (typeof ChatChannel)[keyof typeof ChatChannel];
+    readonly channel: ChatChannelValue;
 } & (
     | { readonly kind: typeof ChatKind.Text; readonly text: string }
     | { readonly kind: typeof ChatKind.Phrase; readonly phraseId: number }
@@ -369,6 +371,7 @@ export interface BuildInfoWeapon {
     readonly rarity: Rarity;
     readonly mount?: number;
     readonly aim?: number;
+    readonly wear?: number;
 }
 
 export interface BuildInfoRecord {
@@ -381,12 +384,13 @@ export interface BuildInfoRecord {
 export function canonicalizeBuildWeapons(weapons: readonly LoadoutWeapon[]): BuildInfoWeapon[] {
     return weapons
         .map((w): BuildInfoWeapon => {
-            const out: { kind: WeaponId; rarity: Rarity; mount?: number; aim?: number } = {
+            const out: { kind: WeaponId; rarity: Rarity; mount?: number; aim?: number; wear?: number } = {
                 kind: w.kind,
                 rarity: w.rarity,
             };
             if (w.mount !== undefined) out.mount = normalizeUnsignedAngleDeg(w.mount);
             if (w.aim !== undefined) out.aim = normalizeUnsignedAngleDeg(w.aim);
+            if (w.wear !== undefined) out.wear = w.wear;
             return out;
         })
         .sort((a, b) => {
@@ -403,7 +407,7 @@ export function canonicalizeBuildWeapons(weapons: readonly LoadoutWeapon[]): Bui
 export function buildAppearanceKey(core: CoreId, weapons: readonly LoadoutWeapon[]): string {
     const canonical = canonicalizeBuildWeapons(weapons);
     return `${core}|${canonical
-        .map((w) => `${w.kind}:${w.rarity}:${w.mount ?? ""}:${w.aim ?? ""}`)
+        .map((w) => `${w.kind}:${w.rarity}:${w.mount ?? ""}:${w.aim ?? ""}:${wearVisualCode(w.wear)}`)
         .join(",")}`;
 }
 
@@ -415,6 +419,7 @@ export * from "./catalog/released";
 export * from "./catalog/cores";
 export * from "./catalog/temper";
 export * from "./catalog/warp";
+export * from "./catalog/weaponCases";
 export * from "./catalog/hash";
 export * from "./loadout/schema";
 export * from "./loadout/cost";

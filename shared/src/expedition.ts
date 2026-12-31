@@ -32,7 +32,8 @@ export const PYRAMID_SHUFFLE = {
 } as const;
 /** Players online per zone, in the Expedition entry of /api/servers. A zone without an answer is left out. */
 export type ZoneCounts = Partial<Record<(typeof EXPEDITION.enabled)[number], number>>;
-export interface SuperEvent {
+export interface SuperMobEvent {
+    readonly type?: 'super';
     event: 'appeared' | 'destroyed' | 'left';
     kind: import('./catalog/expedition').Species;
     rarity: number;
@@ -41,6 +42,14 @@ export interface SuperEvent {
     y?: number;
     names?: string[];
 }
+export interface SuperCraftEvent {
+    readonly type: 'craft';
+    readonly name: string;
+    readonly kind: import('./catalog/weapons').WeaponId;
+    readonly rarity: 7;
+    readonly count: number;
+}
+export type SuperEvent = SuperMobEvent | SuperCraftEvent;
 /** A health bar at the top of the screen. The Boss comes first and alone has phases, then the Super of the zone. */
 export interface ZoneBar {
     kind: import('./catalog/expedition').Species;

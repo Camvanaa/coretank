@@ -152,6 +152,12 @@ function parseCompactObject(raw: unknown, legacy = false): CompactLoadout {
         if (item.delay !== undefined && (typeof item.delay !== "number" || !Number.isFinite(item.delay))) {
             throw new CodecError("INVALID_LOADOUT_SHAPE");
         }
+        if (item.instanceId !== undefined && typeof item.instanceId !== "string") {
+            throw new CodecError("INVALID_LOADOUT_SHAPE");
+        }
+        if (item.wear !== undefined && (typeof item.wear !== "number" || !Number.isFinite(item.wear))) {
+            throw new CodecError("INVALID_LOADOUT_SHAPE");
+        }
         const weapon: LoadoutWeapon = {
             kind: item.kind as WeaponId,
             rarity: legacy ? legacyRarities[item.kind as WeaponId]?.[(item.tier as number) - 1] ?? -1 as Rarity
@@ -160,6 +166,8 @@ function parseCompactObject(raw: unknown, legacy = false): CompactLoadout {
         if (item.mount !== undefined) weapon.mount = item.mount;
         if (item.aim !== undefined) weapon.aim = item.aim;
         if (item.delay !== undefined && item.delay !== 0) weapon.delay = item.delay;
+        if (item.instanceId) weapon.instanceId = item.instanceId;
+        if (item.wear !== undefined) weapon.wear = item.wear;
         weapons.push(weapon);
     }
 
@@ -179,6 +187,8 @@ function toCompactPayload(loadout: CompactLoadout | Loadout): CompactLoadout {
             if (w.mount !== undefined) item.mount = w.mount;
             if (w.aim !== undefined) item.aim = w.aim;
             if (w.delay !== undefined && w.delay !== 0) item.delay = w.delay;
+            if (w.instanceId) item.instanceId = w.instanceId;
+            if (w.wear !== undefined) item.wear = w.wear;
             return item;
         }),
         talents: [...loadout.talents],

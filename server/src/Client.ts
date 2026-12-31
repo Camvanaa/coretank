@@ -237,7 +237,12 @@ export default class Client {
     /** Handles to incoming messages. */
     public onMessage(buffer: ArrayBuffer, isBinary: boolean) {
         if (!isBinary) return this.terminate();
-        const data = new Uint8Array(buffer).slice();
+        const raw = new Uint8Array(buffer);
+        if (raw[0] === ServerBound.Ack) {
+            this.handleAck(raw);
+            return;
+        }
+        const data = raw.slice();
         if (data[0] === 0x00 && data.byteLength === 1) return this.terminate(); // We do not host ping servers.
         const header = data[0];
         if (header === ServerBound.PassageCommit) {
@@ -305,6 +310,26 @@ export default class Client {
             }
             this.incomingCache[header][0] = data;
         }
+    }
+
+    /** Validates and processes ServerBound.Ack without entering incomingCache or rate limits. */
+    private handleAck(data: Uint8Array): void {
+        const len = data.byteLength;
+        if (len < 2 || len > 6 || !this.camera || this.terminated) return;
+        const last = data[len - 1];
+        if ((last & 0x80) !== 0) return;
+        if (len > 2 && last === 0) return;
+        if (len === 6 && last > 0x0f) return;
+        let tick = 0;
+        let shift = 0;
+        for (let i = 1; i < len - 1; ++i) {
+            const b = data[i];
+            if ((b & 0x80) === 0) return;
+            tick |= (b & 0x7f) << shift;
+            shift += 7;
+        }
+        tick = (tick | (last << shift)) >>> 0;
+        this.camera.onAck(tick, performance.now());
     }
 
     /** Parses incoming packets. */
@@ -680,6 +705,15 @@ export default class Client {
         } catch (error) {
             console.warn("Failed to credit PvP reward",error);
             return 0;
+        }
+    }
+
+    public creditStatTrakKill(instanceId: string): void {
+        if (!this.accounts || !this.accountId || !instanceId || this.game.arena instanceof SandboxArena) return;
+        try {
+            this.accounts.incrementWeaponKills(this.accountId, instanceId, 1);
+        } catch (error) {
+            console.warn("Failed to credit StatTrak kill", error);
         }
     }
 

@@ -1,6 +1,7 @@
 import type { CoreId } from "./catalog/cores";
 import type { Species, pool } from "./catalog/expedition";
 import type { WarpAccountState } from "./catalog/warp";
+import type { WeaponCaseId } from "./catalog/weaponCases";
 import type { Rarity, WeaponId } from "./catalog/weapons";
 import type { LoadoutWeapon } from "./loadout/schema";
 import type { ValidationError } from "./loadout/validate";
@@ -42,6 +43,19 @@ export interface BarrelStack {
     rarity: Rarity;
     count: number;
     pity: number;
+}
+
+/** Unique unboxed CS-style limited weapon instance with exact float wear and optional StatTrak™ kill counter. */
+export interface WeaponInstance {
+    id: string;
+    kind: WeaponId;
+    caseId: WeaponCaseId;
+    rarity: Rarity;
+    wear: number;
+    statTrak: boolean;
+    kills: number;
+    locked: boolean;
+    createdAt: number;
 }
 
 export interface CraftTotal {
@@ -105,6 +119,8 @@ export interface Account {
     started: boolean;
     cores: CoreUnit[];
     barrels: BarrelStack[];
+    /** Unique unboxed Weapon Case instances (limited barrels carrying float wear & StatTrak™ counters). */
+    weaponInstances?: WeaponInstance[];
     loadouts: OwnedLoadout[];
     /** Id of the loadout last reported with `active-loadout`. */
     activeLoadout: string | null;

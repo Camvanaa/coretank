@@ -31,6 +31,8 @@ export function cloneWeapons(weapons: readonly LoadoutWeapon[]): LoadoutWeapon[]
         if (w.mount !== undefined) copy.mount = w.mount;
         if (w.aim !== undefined) copy.aim = w.aim;
         if (w.delay) copy.delay = w.delay;
+        if (w.instanceId) copy.instanceId = w.instanceId;
+        if (w.wear !== undefined) copy.wear = w.wear;
         return copy;
     });
 }
@@ -43,7 +45,8 @@ export function weaponsEqual(a: readonly LoadoutWeapon[], b: readonly LoadoutWea
             a[i].rarity !== b[i].rarity ||
             a[i].mount !== b[i].mount ||
             a[i].aim !== b[i].aim ||
-            (a[i].delay ?? 0) !== (b[i].delay ?? 0)
+            (a[i].delay ?? 0) !== (b[i].delay ?? 0) ||
+            (a[i].instanceId ?? "") !== (b[i].instanceId ?? "")
         ) {
             return false;
         }
@@ -597,7 +600,9 @@ export class WeaponEditorModel {
     public addWeapon(
         kind: WeaponId,
         rarity: Rarity,
-        preferredMount = 0
+        preferredMount = 0,
+        inst?: { readonly instanceId: string; readonly wear: number },
+        partnerInst?: { readonly instanceId: string; readonly wear: number },
     ): { added: boolean; count: number; limitReached?: boolean } {
         const def = WEAPON_BY_ID[kind];
         if (!def) return { added: false, count: 0 };
@@ -628,17 +633,25 @@ export class WeaponEditorModel {
             return { added: false, count: 0, limitReached: true };
         }
 
-        const slot = findNearestFreeMount(this.weapons, kind, rarity, preferredMount, this.symmetry);
+        const allowPair = this.symmetry && (!inst || !!partnerInst);
+        const slot = findNearestFreeMount(this.weapons, kind, rarity, preferredMount, allowPair);
         let addedCount = 0;
         this.applyDiscrete(() => {
-            const makeItem = (mount: number): LoadoutWeapon =>
-                def.mountType === "barrel" ? { kind, rarity, mount, aim: mount } : { kind, rarity, mount };
+            const makeItem = (mount: number, meta?: { readonly instanceId: string; readonly wear: number }): LoadoutWeapon => {
+                const base: LoadoutWeapon =
+                    def.mountType === "barrel" ? { kind, rarity, mount, aim: mount } : { kind, rarity, mount };
+                if (meta) {
+                    base.instanceId = meta.instanceId;
+                    base.wear = meta.wear;
+                }
+                return base;
+            };
 
             const primaryIdx = this.weapons.length;
-            this.weapons.push(makeItem(slot.mount));
+            this.weapons.push(makeItem(slot.mount, inst));
             addedCount = 1;
-            if (slot.pair) {
-                this.weapons.push(makeItem(mirrorAngle(slot.mount)));
+            if (slot.pair && (!inst || partnerInst)) {
+                this.weapons.push(makeItem(mirrorAngle(slot.mount), partnerInst));
                 addedCount = 2;
             }
             this.selectedIndex = primaryIdx;
@@ -653,7 +666,9 @@ export class WeaponEditorModel {
         kind: WeaponId,
         rarity: Rarity,
         mountDeg: number,
-        withPartner = false
+        withPartner = false,
+        inst?: { readonly instanceId: string; readonly wear: number },
+        partnerInst?: { readonly instanceId: string; readonly wear: number },
     ): { added: boolean; count: number; limitReached?: boolean } {
         const def = WEAPON_BY_ID[kind];
         if (!def) return { added: false, count: 0 };
@@ -667,19 +682,27 @@ export class WeaponEditorModel {
         const mount = normalizeUnsignedAngleDeg(Math.round(mountDeg));
         const pair =
             withPartner &&
+            (!inst || !!partnerInst) &&
             !isSelfSymmetricAngle(mount) &&
             (isFunctionPiece(kind) || mountedCount + 2 <= MAX_MOUNTED_WEAPONS);
 
         let addedCount = 0;
         this.applyDiscrete(() => {
-            const makeItem = (m: number): LoadoutWeapon =>
-                def.mountType === "barrel" ? { kind, rarity, mount: m, aim: m } : { kind, rarity, mount: m };
+            const makeItem = (m: number, meta?: { readonly instanceId: string; readonly wear: number }): LoadoutWeapon => {
+                const base: LoadoutWeapon =
+                    def.mountType === "barrel" ? { kind, rarity, mount: m, aim: m } : { kind, rarity, mount: m };
+                if (meta) {
+                    base.instanceId = meta.instanceId;
+                    base.wear = meta.wear;
+                }
+                return base;
+            };
 
             const primaryIdx = this.weapons.length;
-            this.weapons.push(makeItem(mount));
+            this.weapons.push(makeItem(mount, inst));
             addedCount = 1;
-            if (pair) {
-                this.weapons.push(makeItem(mirrorAngle(mount)));
+            if (pair && (!inst || partnerInst)) {
+                this.weapons.push(makeItem(mirrorAngle(mount), partnerInst));
                 addedCount = 2;
             }
             this.selectedIndex = primaryIdx;
@@ -690,7 +713,14 @@ export class WeaponEditorModel {
     }
 
     /** Replace an existing weapon in place (e.g., dragged from library onto a barrel on the tank). */
-    public replaceWeapon(index: number, kind: WeaponId, rarity: Rarity, mirrorPartner = false): boolean {
+    public replaceWeapon(
+        index: number,
+        kind: WeaponId,
+        rarity: Rarity,
+        mirrorPartner = false,
+        inst?: { readonly instanceId: string; readonly wear: number },
+        partnerInst?: { readonly instanceId: string; readonly wear: number },
+    ): boolean {
         const old = this.weapons[index];
         const def = WEAPON_BY_ID[kind];
         if (!old || !def) return false;
@@ -701,19 +731,23 @@ export class WeaponEditorModel {
         if (old.mount === undefined) return false;
 
         return this.applyDiscrete(() => {
-            const partnerIdx = mirrorPartner && this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
-            const buildReplacement = (prev: LoadoutWeapon): LoadoutWeapon => {
+            const partnerIdx = mirrorPartner && this.symmetry && (!inst || !!partnerInst) ? findSymmetricPartner(this.weapons, index) : null;
+            const buildReplacement = (prev: LoadoutWeapon, meta?: { readonly instanceId: string; readonly wear: number }): LoadoutWeapon => {
                 const m = normalizeUnsignedAngleDeg(prev.mount ?? 0);
                 if (def.mountType !== "barrel") return { kind, rarity, mount: m };
                 const aim =
                     prev.aim !== undefined ? clampAimToMount(m, prev.aim) : m;
                 const next: LoadoutWeapon = { kind, rarity, mount: m, aim };
                 if (def.kind !== "drone" && prev.delay) next.delay = prev.delay;
+                if (meta) {
+                    next.instanceId = meta.instanceId;
+                    next.wear = meta.wear;
+                }
                 return next;
             };
-            this.weapons[index] = buildReplacement(old);
+            this.weapons[index] = buildReplacement(old, inst);
             if (partnerIdx !== null && this.weapons[partnerIdx]) {
-                this.weapons[partnerIdx] = buildReplacement(this.weapons[partnerIdx]);
+                this.weapons[partnerIdx] = buildReplacement(this.weapons[partnerIdx], partnerInst);
             }
             this.selectedIndex = index;
             return true;
@@ -737,14 +771,17 @@ export class WeaponEditorModel {
         });
     }
 
-    public duplicateSelected(): { added: boolean; count: number; limitReached?: boolean } {
+    public duplicateSelected(
+        inst?: { readonly instanceId: string; readonly wear: number },
+        partnerInst?: { readonly instanceId: string; readonly wear: number },
+    ): { added: boolean; count: number; limitReached?: boolean } {
         if (this.selectedIndex === null) return { added: false, count: 0 };
         const src = this.weapons[this.selectedIndex];
         if (!src) return { added: false, count: 0 };
         const def = WEAPON_BY_ID[src.kind];
         if (!def || def.mountType === "body") return { added: false, count: 0 };
         const delay = src.delay;
-        const res = this.addWeapon(src.kind, src.rarity, src.mount ?? 0);
+        const res = this.addWeapon(src.kind, src.rarity, src.mount ?? 0, inst, partnerInst);
         if (res.added && delay && this.selectedIndex !== null && this.weapons[this.selectedIndex]) {
             this.weapons[this.selectedIndex].delay = delay;
         }

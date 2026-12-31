@@ -4,6 +4,7 @@ import { both, box, discs, part, shape, type MobBody } from "./mobParts";
 import { SPIRAL_SHOT_BUILDERS } from "./spiralGear";
 import { ANTHILL_SHOT_BUILDERS } from "./anthillGear";
 import { PYRAMID_SHOT_BUILDERS } from "./pyramidGear";
+import { CASE_SHOT_BUILDERS } from "./caseGear";
 
 /** The other weapons strike without anything that flies. */
 export type ShotLook = Exclude<LookId, "laser" | "flamethrower" | "arccoil" | "repairbeam" | "shieldplate" | "sonichorn" | "windtunnel">;
@@ -43,6 +44,7 @@ const BUILDERS: Record<ShotLook, (team: number) => MobBody> = {
     ...SPIRAL_SHOT_BUILDERS,
     ...ANTHILL_SHOT_BUILDERS,
     ...PYRAMID_SHOT_BUILDERS,
+    ...CASE_SHOT_BUILDERS,
     // Concentric team-rimmed molten orb: scales cleanly from small 0.3s shot to giant 2.6x full-charge sphere.
     cruciblecannon: (team) => ({
         reach: 1.08,

@@ -123,7 +123,7 @@ export function flushMobCritPopups(game: GameServer): void {
     if (!byCam || byCam.size === 0) return;
     for (const [camera, byEntity] of byCam) {
         const client = camera.hash !== 0 ? camera.getClient() : null;
-        if (!client || client.terminated || !client.ws) continue;
+        if (!client || client.terminated || !client.ws || client.isBackpressured?.(16384) || client.camera?.congested) continue;
         const hits: DamageNumberEvent[] = [];
         for (const entry of byEntity.values()) {
             hits.push({
@@ -365,7 +365,7 @@ export class TargetDummy extends LivingEntity {
     /** After camera updates, send at most one 0x12 per viewer for all visible targets. */
     public static sendDamage(client: Client, dummies: readonly TargetDummy[], tick: number) {
         const camera = client.camera;
-        if (!camera || client.terminated || !client.ws) return;
+        if (!camera || client.terminated || !client.ws || client.isBackpressured?.(16384) || camera.congested) return;
         let hits: DamageNumberEvent[] | undefined, entries: DummyDpsEntry[] | undefined;
         for (const dummy of dummies) {
             if (!camera.sees(dummy)) {

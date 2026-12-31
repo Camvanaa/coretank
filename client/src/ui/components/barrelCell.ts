@@ -2,6 +2,8 @@ import {
     RARITIES,
     WEAPONS,
     WEAPON_BY_ID,
+    wearTierOf,
+    wearVisualCode,
     type LoadoutWeapon,
     type Rarity,
     type WeaponId,
@@ -64,7 +66,7 @@ export function rarityTextColor(rarity: Rarity): string {
     return RARITIES[rarity]?.color ?? "#ffffff";
 }
 
-function weaponIconParts(kind: WeaponId, rarity: Rarity): PreviewPart[] {
+function weaponIconParts(kind: WeaponId, rarity: Rarity, wear?: number): PreviewPart[] {
     const def = WEAPON_BY_ID[kind];
     if (!def) return [];
     const sampleWeapon: LoadoutWeapon =
@@ -72,10 +74,11 @@ function weaponIconParts(kind: WeaponId, rarity: Rarity): PreviewPart[] {
             ? { kind, rarity }
             : def.mountType === "turret"
               ? { kind, rarity, mount: 0 }
-              : { kind, rarity, mount: 0, aim: 0 };
+              : { kind, rarity, mount: 0, aim: 0, ...(wear !== undefined ? { wear } : {}) };
     const idx = WEAPONS.findIndex((w) => w.id === kind);
+    const wearCode = wearVisualCode(wear);
     const all = previewParts(
-        { buildId: -8000 - idx * 10 - rarity, core: "tick", weapons: [sampleWeapon] },
+        { buildId: -8000 - idx * 10 - rarity - wearCode * 1000, core: "tick", weapons: [sampleWeapon] },
         ColorId.Tank
     );
 
@@ -212,11 +215,13 @@ function renderWeaponSprite(
     palette: ColorPalette,
     sizePx: number,
     dpr: number,
-    named = false
+    named = false,
+    wear?: number
 ): CachedSurface {
     syncCaches(palette);
     const bw = Math.max(1, Math.round(sizePx * dpr));
-    const cacheKey = `${kind}:${rarity}:${bw}:${named ? 1 : 0}`;
+    const wearCode = wearVisualCode(wear);
+    const cacheKey = `${kind}:${rarity}:${bw}:${named ? 1 : 0}:${wearCode}`;
     const cached = weaponSpriteCache.get(cacheKey);
     if (cached) return cached;
     if (weaponSpriteCache.size >= 640) {
@@ -231,7 +236,7 @@ function renderWeaponSprite(
         weaponSpriteCache.set(cacheKey, surface);
         return surface;
     }
-    const parts = weaponIconParts(kind, rarity);
+    const parts = weaponIconParts(kind, rarity, wear);
     if (!parts.length) return bakeSurface(bw, bw, true, () => {});
 
     const isBody = WEAPON_BY_ID[kind]?.mountType === "body", isPlate = WEAPON_BY_ID[kind]?.plate !== undefined;
@@ -301,16 +306,17 @@ export function drawWeaponIcon(
     rarity: Rarity,
     sizePx = 76,
     dpr = window.devicePixelRatio || 1,
-    named = false
+    named = false,
+    wear?: number
 ): void {
     const { palette } = getUiRenderContext();
-    const sprite = renderWeaponSprite(kind, rarity, palette, sizePx, dpr, named);
+    const sprite = renderWeaponSprite(kind, rarity, palette, sizePx, dpr, named, wear);
     if (canvas.width !== sprite.width) canvas.width = sprite.width;
     if (canvas.height !== sprite.height) canvas.height = sprite.height;
     const ctx = canvas.getContext("2d")!;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(sprite, 0, 0);
-    watchDomCanvas(canvas, (c) => drawWeaponIcon(c, kind, rarity, sizePx, dpr, named));
+    watchDomCanvas(canvas, (c) => drawWeaponIcon(c, kind, rarity, sizePx, dpr, named, wear));
 }
 
 /**
@@ -369,6 +375,10 @@ export interface BarrelCellOptions {
     /** Can be clicked; what a click does is up to the panel. */
     pressable?: boolean;
     extraClass?: string;
+    /** Optional CS float wear for Weapon Case instances. */
+    wear?: number;
+    /** Optional StatTrak™ kill counter badge. */
+    statTrak?: boolean;
 }
 
 /** ×4, tilted over the top right corner of a cell. */
@@ -430,15 +440,30 @@ function cellName(kind: WeaponId): string {
 }
 
 /** A barrel as everywhere in the game: its picture on its rarity. The panels lay it out, and draw it once it is in sight. */
-export function createBarrelCell({ kind, rarity, count = 1, named = false, pressable = false, extraClass = "" }: BarrelCellOptions): HTMLElement {
+export function createBarrelCell({ kind, rarity, count = 1, named = false, pressable = false, extraClass = "", wear, statTrak }: BarrelCellOptions): HTMLElement {
     const canvas = el("canvas", "ct-cell-canvas", { "aria-hidden": "true" });
-    drawWhenSeen(canvas, (size) => drawWeaponIcon(canvas, kind, rarity, size, undefined, named));
+    drawWhenSeen(canvas, (size) => drawWeaponIcon(canvas, kind, rarity, size, undefined, named, wear));
     const elemBadge = createCellElementBadge(kind);
+    const wearTag = wear !== undefined
+        ? (() => {
+            const tier = wearTierOf(wear);
+            return el("span", "ct-cell-wear ol-thin", {
+                style: `background:${tier.color};border-color:${shade(tier.color)}`,
+            }, [localizeText(tier.shortName)]);
+        })()
+        : null;
+    const stTag = statTrak ? el("span", "ct-cell-st ol-thin", {}, ["ST"]) : null;
     const node = el(
         pressable ? "button" : "div",
-        `ct-cell ${extraClass}`.trim(),
+        `ct-cell ${wear !== undefined ? "is-case-inst" : ""} ${extraClass}`.trim(),
         { ...(pressable ? { type: "button" } : { role: "img" }), "data-stack": kind, "data-rarity": rarity },
-        [canvas, ...(elemBadge ? [elemBadge] : []), ...(named ? [el("span", "ct-cell-lbl ol-thin", {}, [cellName(kind)])] : [])]
+        [
+            canvas,
+            ...(elemBadge ? [elemBadge] : []),
+            ...(wearTag ? [wearTag] : []),
+            ...(stTag ? [stTag] : []),
+            ...(named ? [el("span", "ct-cell-lbl ol-thin", {}, [cellName(kind)])] : []),
+        ]
     );
     setCellCount(node, count);
     paintRarity(node, rarity);

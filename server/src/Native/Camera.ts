@@ -62,6 +62,13 @@ import { compileCreation, compileUpdate } from "./UpcreateCompiler";
 import { maxPlayerLevel } from "../config";
 import { combatLevel } from "../../../shared/src/catalog/multipliers";
 
+const ACK_RING_SIZE = 128;
+const ACK_RING_MASK = ACK_RING_SIZE - 1;
+const ACK_BASELINE_WINDOW_MS = 15_000;
+const ACK_BASELINE_CAP_MS = 500;
+const ACK_CONGEST_ENTER_MS = 200;
+const ACK_CONGEST_EXIT_MS = 80;
+
 /**
  * Represents any entity with a camera field group.
  */
@@ -213,6 +220,18 @@ export default class ClientCamera extends CameraEntity {
     // positions, visibility overrides, or entities entering sight during a stall.
     private deferred: Map<Entity, number> | null = null;
     private blockedSince = 0;
+    private bufCongested = false;
+    private ackCongested = false;
+    private hasAck = false;
+    private readonly sentTicks = new Uint32Array(ACK_RING_SIZE);
+    private readonly sentTimes = new Float64Array(ACK_RING_SIZE);
+    private sentHead = 0;
+    private sentCount = 0;
+    private lastSentTick = 0;
+    private lastAckedTick = -1;
+    private ackMinPrev = Infinity;
+    private ackMinCurr = Infinity;
+    private ackWindowStart = -1;
     /** O(1) entity.id -> index in `this.view` (-1 when absent). */
     private viewIndex: Int32Array;
     /** O(1) stamp table for current tick's `entitiesInRange` membership. */
@@ -298,6 +317,16 @@ export default class ClientCamera extends CameraEntity {
         this.elementSync.clear();
         this.sentCracks.clear();
         this.deferred = null;
+        this.bufCongested = false;
+        this.ackCongested = false;
+        this.hasAck = false;
+        this.sentHead = 0;
+        this.sentCount = 0;
+        this.lastSentTick = 0;
+        this.lastAckedTick = -1;
+        this.ackMinPrev = Infinity;
+        this.ackMinCurr = Infinity;
+        this.ackWindowStart = -1;
         this.view.length = 0;
         this.sentEffectIds.length = 0;
         this.creationsScratch.length = 0;
@@ -386,10 +415,119 @@ export default class ClientCamera extends CameraEntity {
         return ((player.hash << 16) | player.id) >>> 0;
     }
 
+    private recordSentFrame(tick: number, now: number): void {
+        const u = tick >>> 0;
+        const idx = (this.sentHead + this.sentCount) & ACK_RING_MASK;
+        this.sentTicks[idx] = u;
+        this.sentTimes[idx] = now;
+        if (this.sentCount === ACK_RING_SIZE) {
+            this.sentHead = (this.sentHead + 1) & ACK_RING_MASK;
+        } else {
+            this.sentCount++;
+        }
+        this.lastSentTick = u;
+    }
+
+    private recordRttSample(rttMs: number, now: number): void {
+        const sample = rttMs < ACK_BASELINE_CAP_MS ? rttMs : ACK_BASELINE_CAP_MS;
+        if (this.ackWindowStart < 0) {
+            this.ackWindowStart = now;
+            this.ackMinCurr = sample;
+            return;
+        }
+        const elapsed = now - this.ackWindowStart;
+        if (elapsed >= ACK_BASELINE_WINDOW_MS * 2) {
+            this.ackMinPrev = Infinity;
+            this.ackMinCurr = sample;
+            this.ackWindowStart = now;
+        } else if (elapsed >= ACK_BASELINE_WINDOW_MS) {
+            this.ackMinPrev = this.ackMinCurr;
+            this.ackMinCurr = sample;
+            this.ackWindowStart += ACK_BASELINE_WINDOW_MS;
+        } else if (sample < this.ackMinCurr) {
+            this.ackMinCurr = sample;
+        }
+    }
+
+    private getAckBaselineMs(now: number): number {
+        if (this.ackWindowStart < 0) return ACK_BASELINE_CAP_MS;
+        const elapsed = now - this.ackWindowStart;
+        if (elapsed >= ACK_BASELINE_WINDOW_MS * 2) {
+            this.ackMinPrev = Infinity;
+            this.ackMinCurr = Infinity;
+            this.ackWindowStart = -1;
+            return ACK_BASELINE_CAP_MS;
+        }
+        if (elapsed >= ACK_BASELINE_WINDOW_MS) {
+            this.ackMinPrev = this.ackMinCurr;
+            this.ackMinCurr = Infinity;
+            this.ackWindowStart += ACK_BASELINE_WINDOW_MS;
+            if (this.ackMinPrev === Infinity) {
+                this.ackWindowStart = -1;
+                return ACK_BASELINE_CAP_MS;
+            }
+        }
+        const min = this.ackMinPrev < this.ackMinCurr ? this.ackMinPrev : this.ackMinCurr;
+        return min < ACK_BASELINE_CAP_MS ? min : ACK_BASELINE_CAP_MS;
+    }
+
+    public onAck(tick: number, now: number): void {
+        const u = tick >>> 0;
+        if (this.sentCount === 0 || u <= this.lastAckedTick || u > this.lastSentTick) return;
+        let lo = 0;
+        let hi = this.sentCount - 1;
+        let found = -1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >>> 1;
+            const t = this.sentTicks[(this.sentHead + mid) & ACK_RING_MASK];
+            if (t === u) {
+                found = mid;
+                break;
+            }
+            if (t < u) lo = mid + 1;
+            else hi = mid - 1;
+        }
+        if (found < 0) return;
+        const sentAt = this.sentTimes[(this.sentHead + found) & ACK_RING_MASK];
+        const drop = found + 1;
+        this.sentHead = (this.sentHead + drop) & ACK_RING_MASK;
+        this.sentCount -= drop;
+        this.lastAckedTick = u;
+        this.hasAck = true;
+        this.recordRttSample(Math.max(0, now - sentAt), now);
+    }
+
+    private updateAckCongestion(now: number): boolean {
+        if (!this.hasAck) return false;
+        if (this.sentCount === 0) {
+            this.ackCongested = false;
+            return false;
+        }
+        const waitMs = now - this.sentTimes[this.sentHead];
+        const baseline = this.getAckBaselineMs(now);
+        if (this.ackCongested) {
+            if (waitMs <= baseline + ACK_CONGEST_EXIT_MS) this.ackCongested = false;
+        } else if (waitMs > baseline + ACK_CONGEST_ENTER_MS) {
+            this.ackCongested = true;
+        }
+        return this.ackCongested;
+    }
+
+    public get congested(): boolean {
+        if (this.deferred !== null || this.bufCongested || this.ackCongested) return true;
+        if (!this.hasAck || this.sentCount === 0) return false;
+        const now = performance.now();
+        return now - this.sentTimes[this.sentHead] > this.getAckBaselineMs(now) + ACK_CONGEST_ENTER_MS;
+    }
+
     /** Updates the camera's current view. */
     private updateView(tick: number) {
+        const now = performance.now();
         const buffered = this.client.ws?.getBufferedAmount?.() ?? 0;
-        if (buffered >= 8192 || (this.deferred && buffered > 0)) {
+        const bufCongested = buffered >= 8192 || (this.bufCongested && buffered > 0);
+        this.bufCongested = bufCongested;
+        const ackCongested = this.updateAckCongestion(now);
+        if (bufCongested || ackCongested) {
             if (!this.deferred) this.blockedSince = tick;
             if (tick - this.blockedSince >= 250) {
                 this.client.ws?.close();
@@ -784,6 +922,10 @@ export default class ClientCamera extends CameraEntity {
         }
 
         this.client.cork(() => {
+            if (this.client.ws && !this.client.terminated) {
+                // Record before send so synchronous mock transports can ack inline.
+                this.recordSentFrame(tick, performance.now());
+            }
             w.send();
             this.lastSentPlayer = player;
             this.lastSentCameraFlags = camVals.flags;

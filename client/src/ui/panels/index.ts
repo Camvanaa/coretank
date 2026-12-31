@@ -36,7 +36,13 @@ export function closePanel(): void {
 export function openPanel(rawId: PanelId, context: PanelContext): void {
     const id: PanelId = rawId === "book" && context.tab === "lore" ? "lore" : rawId;
     closePanel();
-    const host: PanelHost = { live: context.live, submit: context.submit, openHangar: context.openHangar, close: closePanel };
+    const host: PanelHost = {
+        live: context.live,
+        playerName: context.playerName,
+        submit: context.submit,
+        openHangar: context.openHangar,
+        close: closePanel,
+    };
     const forgeTab = context.tab === "craft" || context.tab === "absorb" || context.tab === "convert" ? context.tab : undefined;
     const bookTab = context.tab === "mobs" || context.tab === "elements" ? context.tab : undefined;
     const panel: Panel = id === "bag" ? new BagPanel(host)

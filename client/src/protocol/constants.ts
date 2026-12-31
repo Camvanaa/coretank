@@ -39,6 +39,7 @@ export const enum ServerBound {
     BeaconRespawn = 0x10,
     PassageCommit = 0x11,
     Spiral = 0x12,
+    Ack = 0x13,
 }
 
 export const enum ClientBound {

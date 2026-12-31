@@ -1511,6 +1511,15 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.applyKillBonuses(combatTarget);
         this.passiveController.onKill({ victim, attribution, tick: this.game.tick });
         this.spiral?.onKill?.(victim, attribution, this.game.tick);
+        if (combatTarget && this.loadout?.weapons.length) {
+            const client = this.cameraEntity?.getClient();
+            if (client) {
+                const weaponIdx = attribution.weapon?.getMeterWeaponIndex?.() ?? -1;
+                const directInst = weaponIdx >= 0 ? this.loadout.weapons[weaponIdx]?.instanceId : undefined;
+                const targetInst = directInst ?? this.loadout.weapons.find((w) => !!w.instanceId)?.instanceId;
+                if (targetInst) client.creditStatTrakKill(targetInst);
+            }
+        }
     }
 
     public override onPassiveDeath(killer: LivingEntity | null, attribution: KillAttribution): void {

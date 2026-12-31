@@ -51,6 +51,7 @@ import {
     ClientEntity,
     DAMAGE_FLASH_MS,
     HealthRemainder,
+    isSpiralRoom,
     type AbilityClientState,
     type DamageMeterClientState,
     type SelfEffectState,
@@ -505,16 +506,15 @@ export function decodePacket(
             const previousPlayer = state.camera?.playerKey;
             const tick = r.vu();
             const prevTick = state.tick;
-            if (state.lastUpdateTime > 0 && tick > prevTick) {
+            // Only sample jitter and tick cadence on consecutive ticks; skipped frames skew both estimators.
+            if (state.lastUpdateTime > 0 && tick - prevTick === 1) {
                 const dt = now - state.lastUpdateTime;
-                const expectedMs = (tick - prevTick) * 40;
-                const jitter = Math.abs(dt - expectedMs);
+                const jitter = Math.abs(dt - 40);
                 if (jitter < 150) {
                     state.arrivalJitterMs = state.arrivalJitterMs * 0.9 + jitter * 0.1;
                 }
-                const perTick = dt / (tick - prevTick);
-                if (perTick >= 15 && perTick <= 120) {
-                    state.tickIntervalMs = state.tickIntervalMs * 0.85 + perTick * 0.15;
+                if (dt >= 15 && dt <= 120) {
+                    state.tickIntervalMs = state.tickIntervalMs * 0.85 + dt * 0.15;
                 }
             }
             state.prevUpdateTime = state.lastUpdateTime || now - 40;
@@ -939,12 +939,32 @@ export function decodePacket(
             state.pvpRewards.push(JSON.parse(r.stringNT()));
             break;
         case ClientBound.SuperEvent: {
-            const news: import("../../../shared/src/expedition").SuperEvent = JSON.parse(r.stringNT());
-            if (state.serverGamemode === `expedition/${news.zone}`) {
+            let news: import("../../../shared/src/expedition").SuperEvent;
+            try {
+                news = JSON.parse(r.stringNT());
+            } catch {
+                break;
+            }
+            if (!news || typeof news !== "object") break;
+            if (news.type === "craft") {
+                if (
+                    typeof news.name === "string" &&
+                    typeof news.kind === "string" &&
+                    Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, news.kind) &&
+                    news.rarity === 7 &&
+                    typeof news.count === "number" &&
+                    Number.isSafeInteger(news.count) &&
+                    news.count >= 1
+                ) {
+                    state.superEvents.push(news);
+                }
+                break;
+            }
+            if (!isSpiralRoom(state) && state.serverGamemode === `expedition/${news.zone}`) {
                 const markers = state.superMarkers;
                 if (news.event === 'appeared' && news.x !== undefined && news.y !== undefined) {
                     const known = markers.has(news.kind);
-                    markers.set(news.kind,{x:news.x,y:news.y});
+                    markers.set(news.kind, { x: news.x, y: news.y });
                     if (known) break;
                 } else markers.delete(news.kind);
             }
@@ -1061,7 +1081,7 @@ export function decodePacket(
         }
         case ClientBound.ChatMessage: {
             const channel = r.u8();
-            if (channel !== ChatChannel.Room && channel !== ChatChannel.Squad) break;
+            if (channel !== ChatChannel.Room && channel !== ChatChannel.Squad && channel !== ChatChannel.World) break;
             const name = r.stringNT();
             r.u8(); // Reserved
             const anchor = r.u32();

@@ -1,4 +1,14 @@
-import { RARITIES, WEAPON_BY_ID, computeWeaponStats, type Rarity, type WeaponId } from "../../../../shared/src";
+import {
+    RARITIES,
+    WEAPON_BY_ID,
+    computeWeaponStats,
+    formatWearFloat,
+    wearStatMultipliers,
+    wearTierOf,
+    type Rarity,
+    type WeaponId,
+    type WeaponInstance,
+} from "../../../../shared/src";
 import type { Account } from "../../../../shared/src/account";
 import { SPIRAL_GUNS } from "../../../../shared/src/catalog/spiral";
 import { createWeaponElementTipRows } from "../../elements/ui";
@@ -34,16 +44,48 @@ export function tipStats(nodes: HTMLElement[]): HTMLElement {
 }
 
 /** Name, rarity, what the barrel does and its firepower, without any talents. */
-export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
+export function barrelTip(kind: WeaponId, rarity: Rarity, inst?: Pick<WeaponInstance, "wear" | "statTrak" | "kills">): HTMLElement[] {
     const def = WEAPON_BY_ID[kind];
-    const nodes = [
+    const nodes: HTMLElement[] = [
         tipName(localizeText(def.name)),
         tipRarity(rarity),
         ...createWeaponElementTipRows(kind),
-        el("div", "pn-tip-text", {}, [weaponText(def, rarity)]),
     ];
-    const lines = weaponLines(def, computeWeaponStats({ kind, rarity }, [], combatMode)).filter(({ key }) => key !== "detail");
+    if (inst) {
+        const tier = wearTierOf(inst.wear);
+        const mult = wearStatMultipliers(inst.wear);
+        const pct = Math.max(0, Math.min(100, inst.wear * 100));
+        const wearBar = el("div", "pn-wear-box", {}, [
+            el("div", "pn-wear-head ol-thin", {}, [
+                el("span", "", { style: `color:${tier.color}` }, [localizeText(tier.name)]),
+                el("span", "pn-wear-float", {}, [formatWearFloat(inst.wear)]),
+            ]),
+            el("div", "pn-wear-track", {}, [
+                el("span", "pn-wear-seg is-fn"),
+                el("span", "pn-wear-seg is-mw"),
+                el("span", "pn-wear-seg is-ft"),
+                el("span", "pn-wear-seg is-ww"),
+                el("span", "pn-wear-seg is-bs"),
+                el("span", "pn-wear-pin", { style: `left:${pct.toFixed(2)}%` }),
+            ]),
+            el("div", "pn-wear-bonus ol-thin", {}, [
+                t("case.wearBonusLine", {
+                    dmg: Math.round((mult.damageMul - 1) * 100),
+                    rld: Math.round((mult.reloadRateMul - 1) * 100),
+                }),
+            ]),
+        ]);
+        nodes.push(wearBar);
+    }
+    nodes.push(el("div", "pn-tip-text", {}, [weaponText(def, rarity)]));
+    const lines = weaponLines(
+        def,
+        computeWeaponStats({ kind, rarity, ...(inst ? { wear: inst.wear } : {}) }, [], combatMode),
+    ).filter(({ key }) => key !== "detail");
     const stats = lines.map(({ label, value, color }) => tipStat(label, value, color));
+    if (inst?.statTrak) {
+        stats.push(tipStat(t("case.statTrakLabel"), t("case.statTrakKills", { count: inst.kills }), "#ff9f38"));
+    }
     if (def.exclusive === "spiral") {
         const spiralStage = SPIRAL_GUNS.find((gun) => gun.kind === kind);
         stats.push(tipStat(
@@ -55,6 +97,8 @@ export function barrelTip(kind: WeaponId, rarity: Rarity): HTMLElement[] {
         stats.push(tipStat(t("book.source"), t("book.anthillDrop"), "#ffc67d"));
     } else if (def.exclusive === "pyramid") {
         stats.push(tipStat(t("book.source"), t("book.pyramidDrop"), "#ffc67d"));
+    } else if (def.exclusive === "case") {
+        stats.push(tipStat(t("book.source"), t("book.caseDrop"), "#ffd84d"));
     }
     if (stats.length) nodes.push(el("div", "pn-tip-stats", {}, stats));
     return nodes;

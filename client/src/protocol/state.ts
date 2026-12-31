@@ -2,6 +2,7 @@ import type {
     AbilityActivePhaseValue,
     AbilityPassiveStatusValue,
     BuildInfoRecord,
+    ChatChannelValue,
     ChatMessage,
     CoreId,
     DamageMeterSnapshot,
@@ -716,7 +717,7 @@ export class WorldState {
     public lastLoadoutError = "";
 
     public notifications: NotificationItem[] = [];
-    public readonly chatMessages: (ChatMessage & { receivedAtMs: number; anchor: number })[] = [];
+    public readonly chatMessages: (ChatMessage & { receivedAtMs: number; anchor: number; system?: true })[] = [];
     public builds = new Map<number, BuildInfoRecord>();
     public entityEffects = new Map<number, number>();
     public entityCracks = new Map<number, { stacks: number; until: number }>();
@@ -832,6 +833,7 @@ export class WorldState {
         this.tick = 0;
         this.lastUpdateTime = 0;
         this.prevUpdateTime = 0;
+        this.tickIntervalMs = 40;
         this.arrivalJitterMs = 4;
         this.accepted = false;
         this.outdatedHash = "";
@@ -941,8 +943,8 @@ export class WorldState {
     }
 
     /** A line of the game itself in the chat log. */
-    public pushSystemLine(name: string, text: string, channel: 0 | 2, now: number): void {
-        this.chatMessages.push({ name, text, channel, kind: 0, anchor: 0, receivedAtMs: now });
+    public pushSystemLine(name: string, text: string, channel: ChatChannelValue, now: number): void {
+        this.chatMessages.push({ name, text, channel, kind: 0, anchor: 0, receivedAtMs: now, system: true });
         if (this.chatMessages.length > 50) this.chatMessages.shift();
     }
 

@@ -327,6 +327,8 @@ export class LoadoutStore {
                 if (w.mount !== undefined) item.mount = w.mount;
                 if (w.aim !== undefined) item.aim = w.aim;
                 if (w.delay) item.delay = w.delay;
+                if (w.instanceId) item.instanceId = w.instanceId;
+                if (w.wear !== undefined) item.wear = w.wear;
                 return item;
             }),
             talents: [...source.talents],
@@ -362,6 +364,8 @@ export class LoadoutStore {
                 if (w.mount !== undefined) item.mount = w.mount;
                 if (w.aim !== undefined) item.aim = w.aim;
                 if (w.delay) item.delay = w.delay;
+                if (w.instanceId) item.instanceId = w.instanceId;
+                if (w.wear !== undefined) item.wear = w.wear;
                 return item;
             }),
             talents: [...source.talents],
@@ -403,6 +407,8 @@ export class LoadoutStore {
                   if (w.mount !== undefined) item.mount = w.mount;
                   if (w.aim !== undefined) item.aim = w.aim;
                   if (w.delay) item.delay = w.delay;
+                  if (w.instanceId) item.instanceId = w.instanceId;
+                  if (w.wear !== undefined) item.wear = w.wear;
                   return item;
               })
             : record.loadout.weapons;

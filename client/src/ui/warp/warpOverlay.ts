@@ -3,6 +3,7 @@ import {
     CORE_BY_ID,
     CORE_TEMPER_BY_ID,
     STANDARD_5_CORES,
+    STANDARD_WEAPONS,
     WARP_4_HARD_PITY,
     WARP_5_HARD_PITY,
     WARP_BANNER_BY_ID,
@@ -10,23 +11,36 @@ import {
     WARP_STANDARD_SELECTOR_THRESHOLD,
     WARP_VOUCHERS_PER_ESSENCE,
     WEAPON_BY_ID,
+    WEAPON_CASES,
+    WEAPON_CASE_BY_ID,
+    WEAR_TIERS,
+    CASE_OPEN_VOUCHER_COST,
+    CASE_GOLD_HARD_PITY,
+    CASE_TRADEUP_INPUT_COUNT,
+    CASE_DISMANTLE_ALLOY,
     WEIGHT_CLASS_LABELS,
     clampCoreTemper,
     createInitialWarpState,
     formatSkillDescription,
+    formatWearFloat,
+    previewTradeUpStatTrakChance,
+    previewTradeUpWear,
+    wearStatMultipliers,
+    wearTierOf,
     type CoreId,
     type WarpBannerId,
 } from "../../../../shared/src";
-import { account, errorText, refreshAccount, requestWarpHistory, submit } from "../../account";
+import { account, errorText, refreshAccount, requestCaseHistory, requestWarpHistory, submit } from "../../account";
 import { ensureSandboxLoaded, getSandboxUiFactory, requestSandboxPack } from "../../hud/sandboxPack";
 import { formatBarrelName, getCatalogLocale, localizeText, t } from "../../i18n";
 import { ColorId } from "../../protocol/constants";
 import { releaseCanvasBacking } from "../../render/canvasGuard";
-import { el, setShown, setText, toggleClass, withIcon } from "../arena/dom";
+import { el, setShown, setText, shade, toggleClass, withIcon } from "../arena/dom";
 import { ICONS, SILHOUETTES } from "../arena/icons";
 import { TankCanvas } from "../arena/tankCanvas";
 import { createBarrelCell } from "../components/barrelCell";
 import { createCoreEmblemCanvas } from "../components/coreCard";
+import { weaponText } from "../components/weaponSummary";
 import { getUiRenderContext } from "../components/renderContext";
 import { formatGroupedInt } from "../components/xpBar";
 import { button, icon } from "../home/parts";
@@ -44,6 +58,7 @@ const warpDeps: WarpHostDeps = {
     CORE_BY_ID,
     CORE_TEMPER_BY_ID,
     STANDARD_5_CORES,
+    STANDARD_WEAPONS,
     WARP_4_HARD_PITY,
     WARP_5_HARD_PITY,
     WARP_BANNER_BY_ID,
@@ -51,15 +66,28 @@ const warpDeps: WarpHostDeps = {
     WARP_STANDARD_SELECTOR_THRESHOLD,
     WARP_VOUCHERS_PER_ESSENCE,
     WEAPON_BY_ID,
+    WEAPON_CASES,
+    WEAPON_CASE_BY_ID,
+    WEAR_TIERS,
+    CASE_OPEN_VOUCHER_COST,
+    CASE_GOLD_HARD_PITY,
+    CASE_TRADEUP_INPUT_COUNT,
+    CASE_DISMANTLE_ALLOY,
     WEIGHT_CLASS_LABELS,
     clampCoreTemper,
     createInitialWarpState,
     formatSkillDescription,
+    formatWearFloat,
+    wearTierOf,
+    wearStatMultipliers,
+    previewTradeUpWear,
+    previewTradeUpStatTrakChance,
     tankColorId: ColorId.Tank,
     getAccount: () => account,
     errorText,
     refreshAccount,
     requestWarpHistory,
+    requestCaseHistory,
     submit,
     formatBarrelName,
     getCatalogLocale,
@@ -70,11 +98,13 @@ const warpDeps: WarpHostDeps = {
     setText,
     toggleClass,
     withIcon,
+    shade,
     ICONS,
     SILHOUETTES,
     TankCanvas,
     createBarrelCell,
     createCoreEmblemCanvas,
+    weaponText,
     getUiRenderContext,
     formatGroupedInt,
     button,

@@ -4,6 +4,7 @@ import { both, box, discs, part, shape, type BodyPart, type MobBody } from "./mo
 import { SPIRAL_BARREL_BUILDERS, SPIRAL_LOOK_REACH } from "./spiralGear";
 import { ANTHILL_BARREL_BUILDERS, ANTHILL_LOOK_REACH } from "./anthillGear";
 import { PYRAMID_BARREL_BUILDERS, PYRAMID_LOOK_REACH } from "./pyramidGear";
+import { CASE_BARREL_BUILDERS, CASE_LOOK_REACH, appendWearFinishParts } from "./caseGear";
 
 interface BarrelDims {
     readonly size: number;
@@ -26,6 +27,7 @@ export const LOOK_REACH: Readonly<Record<LookId, readonly [front: number, side: 
     ...SPIRAL_LOOK_REACH,
     ...ANTHILL_LOOK_REACH,
     ...PYRAMID_LOOK_REACH,
+    ...CASE_LOOK_REACH,
 };
 
 const PI = Math.PI;
@@ -81,6 +83,7 @@ const BUILDERS: Record<LookId, (s: number, w: number, loaded: boolean) => readon
     ...SPIRAL_BARREL_BUILDERS,
     ...ANTHILL_BARREL_BUILDERS,
     ...PYRAMID_BARREL_BUILDERS,
+    ...CASE_BARREL_BUILDERS,
     // Heavy dark-iron breech with broad angled copper crucible tongs cradling a glowing molten orb.
     cruciblecannon: (s, w) => {
         const hs = s * 0.5, hw = w * 0.5;
@@ -965,12 +968,14 @@ export function heatedBarrel(look: MobBody, meter: number): MobBody {
 }
 
 /** A barrel of the catalogue in units of the world, around its middle and with the muzzle to the right. */
-export function barrelLook(kind: LookId, { size, width }: BarrelDims, isLoaded = true): MobBody {
-    const key = `${kind}:${size.toFixed(1)}:${width.toFixed(1)}:${isLoaded}`;
+export function barrelLook(kind: LookId, { size, width }: BarrelDims, isLoaded = true, wearCode: 0 | 1 | 2 | 3 | 4 | 5 = 0): MobBody {
+    const key = `${kind}:${size.toFixed(1)}:${width.toFixed(1)}:${isLoaded}:${wearCode}`;
     let look = barrels.get(key);
     if (!look) {
-        if (barrels.size >= 512) barrels.clear();
-        barrels.set(key, look = { reach: size / 2 + width, parts: BUILDERS[kind](size, width, isLoaded) });
+        if (barrels.size >= 768) barrels.clear();
+        const baseParts = BUILDERS[kind](size, width, isLoaded);
+        const parts = wearCode ? appendWearFinishParts(baseParts, size, width, wearCode) : baseParts;
+        barrels.set(key, look = { reach: size / 2 + width, parts });
     }
     return look;
 }

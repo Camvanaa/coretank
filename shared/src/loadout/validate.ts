@@ -313,7 +313,11 @@ export function validateLoadout(
     };
 }
 
-export function validateOwned(draft: OwnedDraft, inventory: Pick<Account, "cores" | "barrels">, isPvp = false): ValidationResult {
+export function validateOwned(
+    draft: OwnedDraft,
+    inventory: Pick<Account, "cores" | "barrels" | "weaponInstances">,
+    isPvp = false,
+): ValidationResult {
     const unit = inventory.cores.find(u => u.id === draft.unit && u.core === draft.core);
     const result = validateLoadout(
         { ...draft, talents: unit?.talents ?? [] },
@@ -324,7 +328,19 @@ export function validateOwned(draft: OwnedDraft, inventory: Pick<Account, "cores
     );
     const errors = [...result.errors];
     if (!unit) errors.push({ code: "MISSING_UNIT", params: { core: draft.core } });
-    draft.weapons.forEach(({ kind, rarity }, weaponIndex) => {
+    const instances = inventory.weaponInstances ?? [];
+    const seenInstances = new Set<string>();
+    draft.weapons.forEach(({ kind, rarity, instanceId }, weaponIndex) => {
+        const def = WEAPON_BY_ID[kind];
+        if (def?.exclusive === "case") {
+            const inst = instanceId ? instances.find((x) => x.id === instanceId && x.kind === kind) : undefined;
+            if (!inst || seenInstances.has(inst.id)) {
+                errors.push({ code: "MISSING_BARREL", weaponIndex, params: { kind, rarity, have: inst ? 1 : 0, used: inst ? 2 : 1 } });
+            } else {
+                seenInstances.add(inst.id);
+            }
+            return;
+        }
         const have = inventory.barrels.find(b => b.kind === kind && b.rarity === rarity)?.count ?? 0;
         const used = draft.weapons.slice(0, weaponIndex + 1).filter(w => w.kind === kind && w.rarity === rarity).length;
         if (used > have) errors.push({ code: "MISSING_BARREL", weaponIndex, params: { kind, rarity, have, used } });

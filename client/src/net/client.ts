@@ -84,6 +84,7 @@ function randomPageId(): string {
 export class DiepNetClient {
     public readonly state = new WorldState();
     public readonly writer = new PacketWriter(512);
+    private readonly ackBuf = new Uint8Array(6);
 
     public servers: ServerEntry[] = [];
     public tanks: (TankDef | null)[] = [];
@@ -401,7 +402,7 @@ export class DiepNetClient {
                 } else if (pending.committed && packet[0] === ClientBound.ServerInfo) {
                     // The destination can win the race with the old socket's close event.
                     this.joinPassage();
-                    this.receivePacket(packet);
+                    this.receivePacket(packet, ws);
                 } else ws.close();
             };
             if (ws.readyState === WebSocket.OPEN) init();
@@ -528,7 +529,7 @@ export class DiepNetClient {
 
         ws.onmessage = (ev) => {
             if (this.socket !== ws) return;
-            if (ev.data instanceof ArrayBuffer) this.receivePacket(new Uint8Array(ev.data));
+            if (ev.data instanceof ArrayBuffer) this.receivePacket(new Uint8Array(ev.data), ws);
         };
 
         ws.onerror = () => {
@@ -612,7 +613,24 @@ export class DiepNetClient {
         this.sampleClock = now;
     }
 
-    private receivePacket(buf: Uint8Array): void {
+    private sendAck(ws: WebSocket, tick: number): void {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const buf = this.ackBuf;
+        buf[0] = ServerBound.Ack;
+        let v = tick >>> 0;
+        let i = 1;
+        do {
+            let part = v & 0x7f;
+            v >>>= 7;
+            if (v !== 0) part |= 0x80;
+            buf[i++] = part;
+        } while (v !== 0);
+        try {
+            ws.send(buf.subarray(0, i));
+        } catch {}
+    }
+
+    private receivePacket(buf: Uint8Array, sourceSocket: WebSocket): void {
         const arrival = performance.now();
         let decodingUpdate = buf[0] === ClientBound.Update;
         // Refresh sampleClock on packet arrival so decode duration and InterpFloat baselines never use a stale frame clock.
@@ -632,6 +650,8 @@ export class DiepNetClient {
                 },
                 onUpdate: (tick) => {
                     decodingUpdate = false;
+                    // Reply on the socket that delivered this Update so passage sockets never cross.
+                    this.sendAck(sourceSocket, tick);
                     if (this.passage) {
                         if (!this.state.isAlive() || !this.state.zone || !this.state.arena) return;
                         if (this.passage.joining) {
@@ -702,9 +722,9 @@ export class DiepNetClient {
         } catch (err) {
             // An incomplete Update invalidates both the slot order and movement
             // baselines. Stop consuming this stream; onclose reconnects normally.
-            if (decodingUpdate && this.socket) {
-                this.socket.onmessage = null;
-                this.socket.close();
+            if (decodingUpdate && this.socket === sourceSocket) {
+                sourceSocket.onmessage = null;
+                sourceSocket.close();
             }
             console.error("[coretank] packet decode error:", err);
             this.events.onConsoleLog?.(`Decode error: ${String(err)}`, "#ff6666");

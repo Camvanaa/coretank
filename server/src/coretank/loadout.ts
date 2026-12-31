@@ -19,6 +19,8 @@ import {
     effectiveGuardScale,
     effectivePlateRadius,
     lookFlags,
+    wearFlags,
+    wearStatMultipliers,
     type BarrelPlacement,
     type CompactLoadout,
     type CoreDef,
@@ -184,6 +186,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
         }
 
         const fireDelay = def.kind !== "drone" && weapon.delay ? Math.max(0, Math.min(100, weapon.delay)) / 100 : 0;
+        const wearMult = wearStatMultipliers(weapon.wear);
         for (const { placement, layer } of placedLayers) {
             const barrelDef: BarrelDefinition = {
                 angle: placement.angleRad,
@@ -192,7 +195,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                 size: layer.size,
                 width: layer.width,
                 delay: layer.delay + fireDelay,
-                reload: layer.reload,
+                reload: layer.reload / wearMult.reloadRateMul,
                 recoil: layer.recoil,
                 isTrapezoid: Boolean(def.trapezoid),
                 trapezoidDirection: def.trapezoidDirection ?? 0,
@@ -200,13 +203,13 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                 weaponIndex,
                 ...(def.color !== undefined ? { color: def.color as Color } : {}),
                 parts: def.parts,
-                look: lookFlags(def.id),
+                look: lookFlags(def.id) | wearFlags(weapon.wear),
                 volley: def.volley && { ...def.volley, spreadDeg: def.volley.spreadDeg * spread },
                 bullet: {
                     type: def.bulletType ?? "bullet",
                     sizeRatio: layer.sizeRatio,
-                    health: layer.hp,
-                    damage: layer.dmg,
+                    health: layer.hp * wearMult.damageMul,
+                    damage: layer.dmg * wearMult.damageMul,
                     rarity: damageRarity(def.id, weapon.rarity),
                     push: (layer.push ?? layer.dmg) * (def.id === "destroyer" ? modelFactor(model, "destroyerPush") : 1),
                     speed: layer.speed * projectileSpeedFactor(model, def.id),
@@ -260,6 +263,13 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                     bandage: def.bandage,
                     scarab: def.scarab,
                     hourglass: def.hourglass,
+                    frostshard: def.frostshard,
+                    voltpulse: def.voltpulse,
+                    pyrocore: def.pyrocore,
+                    hydrojet: def.hydrojet,
+                    quakeround: def.quakeround,
+                    briarneedle: def.briarneedle,
+                    galereaver: def.galereaver,
                     autoTargetRange: def.autoTargetRange,
                     ...(rarityDef.special?.freezePerHit !== undefined ? { freezePerHit: rarityDef.special.freezePerHit } : {}),
                     ...(rarityDef.special?.poisonDamageRatio !== undefined

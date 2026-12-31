@@ -83,6 +83,9 @@ export interface WarpAccountState {
     limPity4: number;
     limGuaranteed4: boolean;
     limTotal: number;
+    casePity?: number;
+    caseGuaranteed?: boolean;
+    caseTotal?: number;
 }
 
 export function createInitialWarpState(): WarpAccountState {
@@ -96,6 +99,9 @@ export function createInitialWarpState(): WarpAccountState {
         limPity4: 0,
         limGuaranteed4: false,
         limTotal: 0,
+        casePity: 0,
+        caseGuaranteed: false,
+        caseTotal: 0,
     };
 }
 

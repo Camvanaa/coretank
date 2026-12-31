@@ -13,7 +13,7 @@ export function decodeChatPacket(data: Uint8Array): Chat | null {
     const r = new Reader(data);
     if (r.u8() !== ServerBound.Chat || data.length < 4) return null;
     const channel = r.u8();
-    if (channel !== ChatChannel.Room && channel !== ChatChannel.Squad) return null;
+    if (channel !== ChatChannel.Room && channel !== ChatChannel.Squad && channel !== ChatChannel.World) return null;
     const kind = r.u8();
     if (kind === ChatKind.Phrase && data.length === 4) return { channel, kind, phraseId: r.u8() };
     if (kind !== ChatKind.Text || data[data.length - 1] !== 0) return null;
@@ -33,8 +33,24 @@ export function encodeChatMessagePacket(message: ChatMessage): Uint8Array {
 
 const TOKEN_MS = 1500;
 const CAPACITY_MS = 3 * TOKEN_MS;
-// Process-wide: switching rooms or connecting with a new session must not clear a mute.
+const WORLD_COOLDOWN_MS = 5000;
+// Process-wide: switching rooms or connecting with a new session must not clear a mute or world cooldown.
 const mutedUntil = new Map<string, number>();
+
+interface WorldCooldown {
+    lastSentAt: number;
+    warnedClient?: Client;
+}
+
+const worldCooldownByAccount = new Map<string, WorldCooldown>();
+const worldCooldownByClient = new WeakMap<Client, WorldCooldown>();
+
+export type WorldChatPublisher = (sender: Client, content: Chat, name: string) => void;
+let worldChatPublisher: WorldChatPublisher | null = null;
+
+export function setWorldChatPublisher(fn: WorldChatPublisher | null): void {
+    worldChatPublisher = fn;
+}
 
 interface Bucket {
     creditMs: number;
@@ -110,6 +126,24 @@ export class RoomChat {
         return true;
     }
 
+    private getWorldCooldown(sender: Client): WorldCooldown | undefined {
+        return sender.accountId ? worldCooldownByAccount.get(sender.accountId) : worldCooldownByClient.get(sender);
+    }
+
+    private setWorldCooldown(sender: Client, now: number): void {
+        const entry: WorldCooldown = { lastSentAt: now };
+        if (sender.accountId) {
+            if (worldCooldownByAccount.size > 512) {
+                for (const [id, item] of worldCooldownByAccount) {
+                    if (now - item.lastSentAt >= WORLD_COOLDOWN_MS) worldCooldownByAccount.delete(id);
+                }
+            }
+            worldCooldownByAccount.set(sender.accountId, entry);
+        } else {
+            worldCooldownByClient.set(sender, entry);
+        }
+    }
+
     public receive(sender: Client, data: Uint8Array): void {
         const bucket = this.buckets.get(sender);
         if (!sender.camera || !sender.ws || !bucket) return;
@@ -136,6 +170,23 @@ export class RoomChat {
                 return;
             }
             mutedUntil.delete(ip);
+        }
+        if (channel === ChatChannel.World) {
+            const now = this.clock();
+            const cooldown = this.getWorldCooldown(sender);
+            // Check world cooldown before the shared bucket so world throttling never spends normal chat quota.
+            if (cooldown && now >= cooldown.lastSentAt && now - cooldown.lastSentAt < WORLD_COOLDOWN_MS) {
+                if (cooldown.warnedClient !== sender) {
+                    sender.notify("{}", 0xff4444, 3000, SERVER_NOTIFICATION_IDS.CHAT_RATE_LIMIT);
+                    cooldown.warnedClient = sender;
+                }
+                return;
+            }
+            if (!this.consume(sender, bucket)) return;
+            this.setWorldCooldown(sender, now);
+            const name = sender.camera.cameraData.player?.nameData?.name ?? sender.lastSpawnName;
+            worldChatPublisher?.(sender, content, name);
+            return;
         }
         if (!this.consume(sender, bucket)) return;
         let members: Set<string> | undefined;

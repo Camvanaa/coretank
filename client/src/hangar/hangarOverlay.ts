@@ -43,11 +43,16 @@ import {
     matchOwnedWeapons,
     formatSkillDescription,
     formatStatValue,
+    formatWearFloat,
+    wearStatMultipliers,
+    wearTierOf,
+    wearVisualCode,
     loadoutFP,
     weaponRarityFP,
     type BuildInfoRecord,
     type CompactLoadout,
     type CoreId,
+    type WeaponInstance,
     type CoreUnit,
     type Loadout,
     type LoadoutWeapon,
@@ -135,6 +140,8 @@ interface CellDragState {
     readonly pointerType: string;
     readonly kind: WeaponId;
     readonly rarity: Rarity;
+    readonly instanceId?: string;
+    readonly wear?: number;
     readonly have: number;
     readonly remaining: number;
     readonly startX: number;
@@ -2020,7 +2027,7 @@ export class HangarOverlay {
                 this.recPanel?.close();
                 if (this.activeTab === "stats") this.activeTab = "weapons";
                 if (source === "blueprint") {
-                    const matched = matchOwnedWeapons(build.weapons, account.barrels);
+                    const matched = matchOwnedWeapons(build.weapons, account.barrels, account.weaponInstances);
                     this.editor.replaceAll(matched.weapons);
                     const fb = this.formatShareImportFeedback(
                         matched.downgradedCount,
@@ -2071,7 +2078,7 @@ export class HangarOverlay {
     private async applyImportedWeapons(weapons: readonly LoadoutWeapon[], unknownFromDecode: number): Promise<void> {
         if (this.store.owned) {
             if (this.target.kind !== "saved" || !account || !account.cores.length) return;
-            const matched = matchOwnedWeapons(weapons, account.barrels);
+            const matched = matchOwnedWeapons(weapons, account.barrels, account.weaponInstances);
             this.editor.replaceAll(matched.weapons);
             this.closeCodePanels();
             if (this.activeTab === "stats") this.activeTab = "weapons";
@@ -2252,11 +2259,47 @@ export class HangarOverlay {
         }
     }
 
-    private handleAddWeapon(kind: WeaponId, rarity: Rarity = this.addRarity): void {
+    private resolveCasePair(kind: WeaponId, preferredId?: string): {
+        readonly primary?: { readonly instanceId: string; readonly wear: number };
+        readonly partner?: { readonly instanceId: string; readonly wear: number };
+    } {
+        if (!this.store.owned || !account) return {};
+        const usedIds = new Set(this.editor.getWeapons().map((w) => w.instanceId).filter(Boolean) as string[]);
+        const pool = (account.weaponInstances ?? [])
+            .filter((inst) => inst.kind === kind && !usedIds.has(inst.id))
+            .sort((a, b) => a.wear - b.wear);
+        const primary = (preferredId ? pool.find((inst) => inst.id === preferredId) : undefined) ?? pool[0];
+        if (!primary) return {};
+        const partner = pool.find((inst) => inst.id !== primary.id);
+        return {
+            primary: { instanceId: primary.id, wear: primary.wear },
+            ...(partner ? { partner: { instanceId: partner.id, wear: partner.wear } } : {}),
+        };
+    }
+
+    private handleAddWeapon(kind: WeaponId, rarity: Rarity = this.addRarity, instanceId?: string): void {
         if (this.target.kind !== "saved") return;
         const sel = this.editor.getSelectedWeapon();
         const preferred = sel?.mount ?? 0;
         this.wanted = null;
+        if (WEAPON_BY_ID[kind]?.exclusive === "case" && this.store.owned && account) {
+            const { primary, partner } = this.resolveCasePair(kind, instanceId);
+            if (!primary) {
+                this.setFeedback(t("hangar.noRemainingBarrel"), "bad");
+                return;
+            }
+            const res = this.editor.addWeapon(kind, rarity, preferred, primary, partner);
+            if (res.limitReached) {
+                this.setFeedback(t("hangar.mountedLimitFeedback", { max: MAX_MOUNTED_WEAPONS }), "bad");
+                return;
+            }
+            if (res.added) {
+                this.editor.select(null);
+                this.setFeedback("", "");
+                this.refresh();
+            }
+            return;
+        }
         // When owned and only 1 remaining, temporarily disable symmetry pairing if needed so we don't add 2 when only 1 left
         const prevSym = this.editor.isSymmetryEnabled();
         let tempDisabledSym = false;
@@ -2289,6 +2332,28 @@ export class HangarOverlay {
         if (this.store.owned && account) {
             const sel = this.editor.getSelectedWeapon();
             if (!sel) return;
+            if (WEAPON_BY_ID[sel.kind]?.exclusive === "case") {
+                const usedIds = new Set(this.editor.getWeapons().map((w) => w.instanceId).filter(Boolean) as string[]);
+                const free = (account.weaponInstances ?? [])
+                    .filter((inst) => inst.kind === sel.kind && !usedIds.has(inst.id))
+                    .sort((a, b) => a.wear - b.wear);
+                if (!free.length) {
+                    this.setFeedback(t("hangar.noRemainingBarrel"), "bad");
+                    return;
+                }
+                const p1 = { instanceId: free[0].id, wear: free[0].wear };
+                const p2 = free[1] ? { instanceId: free[1].id, wear: free[1].wear } : undefined;
+                const res = this.editor.duplicateSelected(p1, p2);
+                if (res.limitReached) {
+                    this.setFeedback(t("hangar.mountedLimitFeedback", { max: MAX_MOUNTED_WEAPONS }), "bad");
+                    return;
+                }
+                if (res.added) {
+                    this.setFeedback("", "");
+                    this.refresh();
+                }
+                return;
+            }
             const have = account.barrels.find((b) => b.kind === sel.kind && b.rarity === sel.rarity)?.count ?? 0;
             const used = this.editor.getWeapons().filter((w) => w.kind === sel.kind && w.rarity === sel.rarity).length;
             const remaining = have - used;
@@ -3112,9 +3177,10 @@ export class HangarOverlay {
             if (!cell) return;
             const kind = cell.dataset.weaponKind as WeaponId | undefined;
             const rarity = Number(cell.dataset.weaponRarityLib) as Rarity;
+            const instanceId = cell.dataset.instanceId || undefined;
             if (!kind) return;
             this.hideTooltip();
-            this.handleAddWeapon(kind, rarity);
+            this.handleAddWeapon(kind, rarity, instanceId);
         });
 
         wrap.append(filterBar, elements.root, rarityRow, grid);
@@ -3131,8 +3197,14 @@ export class HangarOverlay {
         return this.libViewCache;
     }
 
-    private getPooledLibCell(locale: string, kind: WeaponId, rarity: Rarity): { cell: HTMLButtonElement; fpBadge: HTMLElement } {
-        const key = `${locale}:${kind}:${rarity}`;
+    private getPooledLibCell(
+        locale: string,
+        kind: WeaponId,
+        rarity: Rarity,
+        inst?: WeaponInstance,
+    ): { cell: HTMLButtonElement; fpBadge: HTMLElement } {
+        const wearCode = inst ? wearVisualCode(inst.wear) : 0;
+        const key = inst ? `${locale}:case:${kind}:${rarity}:w${wearCode}` : `${locale}:${kind}:${rarity}`;
         let entry = this.libCellPool.get(key);
         if (!entry) {
             const cell = createBarrelCell({
@@ -3142,6 +3214,7 @@ export class HangarOverlay {
                 named: true,
                 pressable: true,
                 extraClass: "hg-lib-cell",
+                ...(inst ? { wear: inst.wear } : {}),
             }) as HTMLButtonElement;
             cell.dataset.weaponKind = kind;
             cell.dataset.weaponRarityLib = String(rarity);
@@ -3150,6 +3223,8 @@ export class HangarOverlay {
             entry = { cell, fpBadge };
             this.libCellPool.set(key, entry);
         }
+        if (inst) entry.cell.dataset.instanceId = inst.id;
+        else delete entry.cell.dataset.instanceId;
         return entry;
     }
 
@@ -3180,17 +3255,49 @@ export class HangarOverlay {
             readonly have: number;
             readonly remaining: number;
             readonly fp: number;
+            readonly inst?: WeaponInstance;
         }
         const entries: LibEntry[] = [];
         const matches = (def: WeaponDef) =>
             matchesWeaponFilter(def, this.weaponFilter) && matchesElementFilter(def.id, this.elementFilter);
         const equippedCounts = new Map<string, number>();
+        const equippedInstIds = new Set<string>();
         for (const w of loadout.weapons) {
+            if (w.instanceId) equippedInstIds.add(w.instanceId);
             const k = `${w.kind}:${w.rarity}`;
             equippedCounts.set(k, (equippedCounts.get(k) ?? 0) + 1);
         }
 
         if (this.store.owned && account) {
+            // Stack Weapon Case limited barrels cleanly by kind, always prioritizing lowest wear first!
+            const caseGroups = new Map<WeaponId, { total: number; free: WeaponInstance[] }>();
+            for (const inst of account.weaponInstances ?? []) {
+                const def = WEAPON_BY_ID[inst.kind];
+                if (!def || !matches(def)) continue;
+                let grp = caseGroups.get(inst.kind);
+                if (!grp) {
+                    grp = { total: 0, free: [] };
+                    caseGroups.set(inst.kind, grp);
+                }
+                grp.total++;
+                if (!equippedInstIds.has(inst.id)) grp.free.push(inst);
+            }
+            const instEntries: LibEntry[] = [];
+            for (const [kind, grp] of caseGroups) {
+                if (!grp.free.length) continue;
+                grp.free.sort((a, b) => a.wear - b.wear);
+                const best = grp.free[0];
+                instEntries.push({
+                    kind,
+                    rarity: best.rarity,
+                    have: grp.total,
+                    remaining: grp.free.length,
+                    fp: weaponRarityFP(kind, best.rarity),
+                    inst: best,
+                });
+            }
+            instEntries.sort((a, b) => (a.inst!.wear - b.inst!.wear) || (WEAPON_ORDER.get(a.kind) ?? 0) - (WEAPON_ORDER.get(b.kind) ?? 0));
+
             const bestByKind = new Map<WeaponId, LibEntry>();
             for (const b of account.barrels) {
                 if (b.count <= 0) continue;
@@ -3210,13 +3317,13 @@ export class HangarOverlay {
                     });
                 }
             }
-            entries.push(...bestByKind.values());
-            entries.sort(
+            const regularEntries = [...bestByKind.values()].sort(
                 (a, b) =>
                     (this.libKindOrder.get(a.kind) ?? 9999) - (this.libKindOrder.get(b.kind) ?? 9999) ||
                     b.rarity - a.rarity ||
                     (WEAPON_ORDER.get(a.kind) ?? 0) - (WEAPON_ORDER.get(b.kind) ?? 0)
             );
+            entries.push(...instEntries, ...regularEntries);
         } else {
             for (const def of WEAPONS) {
                 if (!matches(def)) continue;
@@ -3248,9 +3355,11 @@ export class HangarOverlay {
         const nextCells: HTMLButtonElement[] = [];
         const activeKeys = new Set<string>();
         for (const item of entries) {
-            const poolKey = `${locale}:${item.kind}:${item.rarity}`;
+            const poolKey = item.inst
+                ? `${locale}:case:${item.kind}:${item.rarity}:w${wearVisualCode(item.inst.wear)}`
+                : `${locale}:${item.kind}:${item.rarity}`;
             activeKeys.add(poolKey);
-            const { cell, fpBadge } = this.getPooledLibCell(locale, item.kind, item.rarity);
+            const { cell, fpBadge } = this.getPooledLibCell(locale, item.kind, item.rarity, item.inst);
             const count = Number.isFinite(item.remaining) ? item.remaining : 1;
             setCellCount(cell, count);
             const overFp = item.fp > 0 && validation.totalFp + item.fp > validation.fpLimit;
@@ -3308,7 +3417,9 @@ export class HangarOverlay {
         const kind = cell.dataset.weaponKind as WeaponId | undefined;
         if (!kind) return null;
         const rarity = Number(cell.dataset.weaponRarityLib) as Rarity;
-        const nodes = barrelTip(kind, rarity);
+        const instanceId = cell.dataset.instanceId;
+        const inst = instanceId ? account?.weaponInstances?.find((x) => x.id === instanceId) : undefined;
+        const nodes = barrelTip(kind, rarity, inst);
         const haveStr = cell.dataset.have;
         const remStr = cell.dataset.remaining;
         if (haveStr !== undefined && remStr !== undefined) {
@@ -3405,6 +3516,8 @@ export class HangarOverlay {
         const kind = cell.dataset.weaponKind as WeaponId | undefined;
         if (!kind) return;
         const rarity = Number(cell.dataset.weaponRarityLib) as Rarity;
+        const instanceId = cell.dataset.instanceId || undefined;
+        const inst = instanceId ? account?.weaponInstances?.find((x) => x.id === instanceId) : undefined;
         const have = cell.dataset.have !== undefined ? Number(cell.dataset.have) : Infinity;
         const remaining = cell.dataset.remaining !== undefined ? Number(cell.dataset.remaining) : Infinity;
 
@@ -3414,6 +3527,8 @@ export class HangarOverlay {
             pointerType: e.pointerType,
             kind,
             rarity,
+            instanceId,
+            wear: inst?.wear,
             have,
             remaining,
             startX: e.clientX,
@@ -3610,7 +3725,7 @@ export class HangarOverlay {
         const wasTip = state.tipOpened;
         const preview = state.lastPreview;
         const overFunc = state.overFuncStrip;
-        const { kind, rarity } = state;
+        const { kind, rarity, instanceId } = state;
 
         this.cancelCellDrag();
 
@@ -3620,12 +3735,18 @@ export class HangarOverlay {
                 if (preview.valid) {
                     this.markHintSeen();
                     let changed = false;
+                    const pairMeta =
+                        WEAPON_BY_ID[kind]?.exclusive === "case"
+                            ? this.resolveCasePair(kind, instanceId)
+                            : {};
                     if (preview.replaceIndex !== null) {
                         changed = this.editor.replaceWeapon(
                             preview.replaceIndex,
                             kind,
                             rarity,
-                            preview.pairMountDeg !== undefined
+                            preview.pairMountDeg !== undefined,
+                            pairMeta.primary,
+                            pairMeta.partner,
                         );
                     } else if (preview.isBody) {
                         changed = this.editor.addWeapon(kind, rarity, 0).added;
@@ -3634,7 +3755,9 @@ export class HangarOverlay {
                             kind,
                             rarity,
                             preview.mountDeg,
-                            preview.pairMountDeg !== undefined
+                            preview.pairMountDeg !== undefined,
+                            pairMeta.primary,
+                            pairMeta.partner,
                         ).added;
                     }
                     if (changed) {
@@ -3776,6 +3899,9 @@ export class HangarOverlay {
             titleRowChildren.push(el("div", "hg-same-stepper", {}, [prevBtn, countSpan, nextBtn]));
         }
 
+        const mountedInst = weapon.instanceId
+            ? account?.weaponInstances?.find((x) => x.id === weapon.instanceId)
+            : undefined;
         const picCell = createBarrelCell({
             kind: weapon.kind,
             rarity: safeRarity,
@@ -3783,6 +3909,7 @@ export class HangarOverlay {
             named: false,
             pressable: false,
             extraClass: "hg-sel-pic",
+            ...(weapon.wear !== undefined ? { wear: weapon.wear } : {}),
         });
 
         const fpText = stats.fp > 0 ? t("hangar.weaponFpLabel", { fp: stats.fp }) : t("hangar.functionPiece");
@@ -3792,6 +3919,28 @@ export class HangarOverlay {
             fpText,
         ]);
         if (def.exclusive) metaRow.append(" · ", el("small", "", { style: "color:#ffc67d" }, [t(`mode.${def.exclusive}`)]));
+        const wearRow =
+            weapon.wear !== undefined
+                ? (() => {
+                      const wt = wearTierOf(weapon.wear);
+                      const mult = wearStatMultipliers(weapon.wear);
+                      const line = el("div", "hg-sel-wear ol-thin", {}, [
+                          el("span", "", { style: `color:${wt.color}` }, [
+                              `${localizeText(wt.name)} ${formatWearFloat(weapon.wear)}`,
+                          ]),
+                          ` · DPS ×${mult.dpsMul.toFixed(2)}`,
+                      ]);
+                      if (mountedInst?.statTrak) {
+                          line.append(
+                              " · ",
+                              el("span", "", { style: "color:#ff9f38" }, [
+                                  t("case.statTrakShort", { count: mountedInst.kills }),
+                              ]),
+                          );
+                      }
+                      return line;
+                  })()
+                : null;
 
         const weaponAff = safeWeaponAffinity(weapon.kind);
         const showHeroAffinity = Boolean(weaponAff.element || weaponAff.blunt || weaponAff.group !== "aux");
@@ -3800,6 +3949,7 @@ export class HangarOverlay {
             el("div", "hg-sel-info", {}, [
                 el("div", "hg-sel-title-row", {}, titleRowChildren),
                 metaRow,
+                ...(wearRow ? [wearRow] : []),
                 ...(showHeroAffinity ? [createAffinityBadgeRow(weaponAff, { showGauge: true, showBlunt: true })] : []),
             ]),
         ]);

@@ -73,10 +73,12 @@ export class Ranged extends StormShot {
         super(...args);
         const { pin, rail, wire, capacitor, torpedo, anchor, mine, drill, disc, breaker,
             crucible, split, slab, slag, cinder, heat, recast, tide, briar, fulmin, rime, flare,
-            acid, leaf, pheromone, brood, sundial, bandage, scarab, hourglass } = this.barrelEntity.definition.bullet;
+            acid, leaf, pheromone, brood, sundial, bandage, scarab, hourglass,
+            frostshard, voltpulse, pyrocore, hydrojet, quakeround, briarneedle, galereaver } = this.barrelEntity.definition.bullet;
         this.remaining = (pin ?? rail ?? wire ?? capacitor ?? torpedo ?? anchor ?? mine ?? drill ?? disc ?? breaker ??
             crucible ?? split ?? slab ?? slag ?? cinder ?? heat ?? recast ?? tide ?? briar ?? fulmin ?? rime ?? flare ??
-            acid ?? leaf ?? pheromone ?? brood ?? sundial ?? bandage ?? scarab ?? hourglass)?.range ?? 0;
+            acid ?? leaf ?? pheromone ?? brood ?? sundial ?? bandage ?? scarab ?? hourglass ??
+            frostshard ?? voltpulse ?? pyrocore ?? hydrojet ?? quakeround ?? briarneedle ?? galereaver)?.range ?? 0;
         this.baseSpeed = this.baseAccel;
         this.lifeLength = Infinity;
     }

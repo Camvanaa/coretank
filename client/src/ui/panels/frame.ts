@@ -23,6 +23,7 @@ export function createSearchField(input: HTMLInputElement): HTMLElement {
 export interface PanelHost {
     /** In a match: the panel stands beside the buttons and the game goes on next to it. */
     readonly live: boolean;
+    readonly playerName?: () => string;
     submit(action: string, body: object): Promise<{ account: Account; summary?: CraftSummary }>;
     /** The weapon tab of the hangar, on this barrel. */
     openHangar(kind: WeaponId, rarity: Rarity): void;

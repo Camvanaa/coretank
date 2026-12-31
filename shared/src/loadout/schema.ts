@@ -23,6 +23,10 @@ export interface LoadoutWeapon {
     aim?: number;
     /** First-shot delay after pressing fire, as integer percentage (0..100) of normal fire interval. Omitted when 0. */
     delay?: number;
+    /** Unique weapon instance id for unboxed Weapon Case barrels. Omitted for regular stacked barrels. */
+    instanceId?: string;
+    /** Hydrated CS wear float (`0..1`) for combat & stat previews (server-authoritative when deploying). */
+    wear?: number;
 }
 
 /** Compact wire / export format sent in Spawn & SetLoadout packets (<= 2 KB). */

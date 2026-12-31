@@ -160,9 +160,9 @@ function isSummonWeapon(kind: WeaponId, def: WeaponDef): boolean {
 }
 
 const AOE_PACK_KEYS =
-    "lob,field,capacitor,torpedo,mine,crucible,cinder,slag,sonic,wind,acid,sundial,scarab,tide,briar,fulmin,rime,flare,flame".split(",");
+    "lob,field,capacitor,torpedo,mine,crucible,cinder,slag,sonic,wind,acid,sundial,scarab,tide,briar,fulmin,rime,flare,flame,frostshard,voltpulse,pyrocore,hydrojet,galereaver".split(",");
 const NON_TOUCH_KEYS =
-    "pin,rail,wire,capacitor,torpedo,anchor,mine,drill,disc,breaker,crucible,split,slab,slag,cinder,heat,recast,tide,briar,fulmin,rime,flare,acid,leaf,pheromone,brood,sundial,bandage,scarab,hourglass,arc,beam,laser,flame,lob,returns,field,strip,blades,net,draw,beast,sonic,wind,fog".split(",");
+    "pin,rail,wire,capacitor,torpedo,anchor,mine,drill,disc,breaker,crucible,split,slab,slag,cinder,heat,recast,tide,briar,fulmin,rime,flare,acid,leaf,pheromone,brood,sundial,bandage,scarab,hourglass,frostshard,voltpulse,pyrocore,hydrojet,quakeround,briarneedle,galereaver,arc,beam,laser,flame,lob,returns,field,strip,blades,net,draw,beast,sonic,wind,fog".split(",");
 
 function isDirectTouchBullet(def: WeaponDef): boolean {
     if (def.kind === "drone") return false;

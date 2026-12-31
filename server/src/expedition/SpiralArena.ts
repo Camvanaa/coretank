@@ -400,6 +400,8 @@ export class SpiralArena extends Fields {
     private lastFieldSig = "";
     private lastRadarSig = "";
     private lastSpiralBars = "[]";
+    private hasDeferredSpiralBars = false;
+    private readonly spiralBarsSent = new WeakMap<Client, string>();
     private spiralNextReport = 0;
     private nextSweepLootRetryAt = 0;
     private nextXpRetryAt = 0;
@@ -998,6 +1000,7 @@ export class SpiralArena extends Fields {
         };
         this.visits.set(client, zoneState);
         this.publish(client);
+        this.spiralBarsSent.set(client, this.lastSpiralBars);
         client.send(new Writer().u8(ClientBound.ZoneBoss).stringNT(this.lastSpiralBars).write());
         this.onBeaconChanged(tank);
         this.sendSpiralSquad(client);
@@ -2108,9 +2111,22 @@ export class SpiralArena extends Fields {
             const bars: ZoneBar[] = top2 && SPIRAL_MAX_TOP_BARS >= 2 ? [toBar(top1), toBar(top2)] : [toBar(top1)];
             payload = JSON.stringify(bars);
         }
-        if (payload === this.lastSpiralBars) return;
+        if (payload === this.lastSpiralBars && !this.hasDeferredSpiralBars) return;
         this.lastSpiralBars = payload;
-        this.game.broadcast().u8(ClientBound.ZoneBoss).stringNT(payload).send();
+        let packet: Uint8Array | null = null;
+        let anyDeferred = false;
+        for (const client of this.game.clients) {
+            if (client.terminated) continue;
+            if (this.spiralBarsSent.get(client) === payload) continue;
+            if (client.isBackpressured?.(16384) || client.camera?.congested) {
+                anyDeferred = true;
+                continue;
+            }
+            this.spiralBarsSent.set(client, payload);
+            packet ??= new Writer().u8(ClientBound.ZoneBoss).stringNT(payload).write(true);
+            client.send(packet);
+        }
+        this.hasDeferredSpiralBars = anyDeferred;
     }
 
     private pickSpectatee(viewer: Client): TankBody | null {
@@ -2361,6 +2377,7 @@ export class SpiralArena extends Fields {
         };
         const json = JSON.stringify(data);
         if (this.spiralSquadSent.get(client) === json) return;
+        if (client.isBackpressured?.(16384) || client.camera?.congested) return;
         this.spiralSquadSent.set(client, json);
         client.send(new Writer().u8(ClientBound.Squad).stringNT(json).write());
     }

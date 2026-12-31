@@ -1,25 +1,36 @@
 import type {
+    CaseHistoryEntry,
+    CaseOpenResultItem,
     CoreId,
     WarpBannerId,
     WarpHistoryEntry,
     WarpPullCount,
     WarpPullResultItem,
+    WeaponCaseId,
+    WeaponId,
+    WeaponInstance,
 } from "../../../../shared/src";
 import type { TankCanvas } from "../arena/tankCanvas";
 import type { Overlay } from "../overlay";
-import { buildSpotlightCrestSvg, buildWarpBannerSvg, paintWarpTunnelCeremony } from "./warpArt";
+import { buildCaseBannerSvg, buildCaseRailIconSvg, buildSpotlightCrestSvg, buildWarpBannerSvg, paintWarpTunnelCeremony } from "./warpArt";
+import { buildWearGauge, createArmoryController, runCaseCeremony, tierLabelKey } from "./casePanel";
 import type { OpenWarpOptions, WarpHostDeps, WarpLazyController } from "./warpDeps";
 
-const DISPLAY_BANNER_ORDER: readonly WarpBannerId[] = ["condor", "mauler", "standard"];
+type BannerSelection = WarpBannerId | WeaponCaseId;
+const DISPLAY_CORE_BANNERS: readonly WarpBannerId[] = ["condor", "mauler", "standard"];
+const DISPLAY_CASE_IDS: readonly WeaponCaseId[] = ["primal_arsenal_1"];
+const DISPLAY_ALL_BANNERS: readonly BannerSelection[] = [...DISPLAY_CORE_BANNERS, ...DISPLAY_CASE_IDS];
+const isCaseBanner = (b: BannerSelection): b is WeaponCaseId => b === "primal_arsenal_1";
+
 const ROMAN = ["0", "Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ"] as const;
 const SOFT_PITY_START = 74;
 const TUNNEL_DURATION_MS = 1800;
 
-type WarpMainView = "warp" | "details" | "history";
+type WarpMainView = "warp" | "armory" | "details" | "history";
 
 let activeInstance: {
     overlay: Overlay;
-    setBanner: (b: WarpBannerId) => void;
+    setBanner: (b: BannerSelection) => void;
     refreshLocale: () => void;
 } | null = null;
 
@@ -74,13 +85,15 @@ export const warpLazyController: WarpLazyController = {
     },
 
     open(deps: WarpHostDeps, options: OpenWarpOptions = {}): void {
-        const initialBanner: WarpBannerId = options.banner ?? "condor";
+        const initialBanner: BannerSelection = options.banner ?? "condor";
         if (activeInstance) {
             activeInstance.setBanner(initialBanner);
             return;
         }
 
         const {
+            CASE_GOLD_HARD_PITY,
+            CASE_OPEN_VOUCHER_COST,
             CORE_BY_ID,
             CORE_TEMPER_BY_ID,
             STANDARD_5_CORES,
@@ -91,13 +104,19 @@ export const warpLazyController: WarpLazyController = {
             WARP_STANDARD_SELECTOR_THRESHOLD,
             WARP_VOUCHERS_PER_ESSENCE,
             WEAPON_BY_ID,
+            WEAPON_CASE_BY_ID,
+            WEAR_TIERS,
             WEIGHT_CLASS_LABELS,
             clampCoreTemper,
             createInitialWarpState,
             formatSkillDescription,
+            formatWearFloat,
+            wearStatMultipliers,
+            wearTierOf,
             getAccount,
             errorText,
             refreshAccount,
+            requestCaseHistory,
             requestWarpHistory,
             submit,
             formatBarrelName,
@@ -112,6 +131,7 @@ export const warpLazyController: WarpLazyController = {
             SILHOUETTES,
             createBarrelCell,
             createCoreEmblemCanvas,
+            weaponText,
             formatGroupedInt,
             button,
             icon,
@@ -127,9 +147,13 @@ export const warpLazyController: WarpLazyController = {
         };
 
         const onOpenHangar = options.onOpenHangar;
-        let currentBanner: WarpBannerId = initialBanner;
+        let currentBanner: BannerSelection = initialBanner;
         let activeView: WarpMainView = "warp";
-        let historyFilter: "limited" | "standard" = initialBanner === "standard" ? "standard" : "limited";
+        let historyFilter: "limited" | "standard" | "case" = isCaseBanner(initialBanner)
+            ? "case"
+            : initialBanner === "standard"
+              ? "standard"
+              : "limited";
         let busy = false;
         let tunnelRafId = 0;
         let errorTimer = 0;
@@ -151,10 +175,14 @@ export const warpLazyController: WarpLazyController = {
             | {
                   readonly phase: "summary";
                   readonly items: readonly WarpPullResultItem[];
+              }
+            | {
+                  readonly phase: "case";
+                  readonly cancel: () => void;
               };
 
         let ceremony: CeremonyState = { phase: "idle" };
-        let modalOpenKind: "none" | "exchange" | "selector" | "coreInspect" = "none";
+        let modalOpenKind: "none" | "exchange" | "selector" | "coreInspect" | "weaponInspect" | "confirm" = "none";
 
         const root = el("section", "warp-overlay", {
             id: "warp-overlay",
@@ -173,6 +201,12 @@ export const warpLazyController: WarpLazyController = {
         tabWarpBtn.setAttribute("role", "tab");
         tabWarpBtn.setAttribute("aria-selected", "true");
 
+        const tabArmoryBtn = button("cw-nav-tab", () => switchMainView("armory"), [
+            el("span", "ol-thin", {}, [t("case.tabArmory")]),
+        ]);
+        tabArmoryBtn.setAttribute("role", "tab");
+        tabArmoryBtn.setAttribute("aria-selected", "false");
+
         const tabDetailsBtn = button("cw-nav-tab", () => switchMainView("details"), [
             el("span", "ol-thin", {}, [t("warp.detailsBtn")]),
         ]);
@@ -187,6 +221,7 @@ export const warpLazyController: WarpLazyController = {
 
         const navTabs = el("div", "cw-nav-tabs", { role: "tablist" }, [
             tabWarpBtn,
+            tabArmoryBtn,
             tabDetailsBtn,
             tabHistoryBtn,
         ]);
@@ -225,10 +260,12 @@ export const warpLazyController: WarpLazyController = {
             closeBtn,
         ]);
 
-        // 2. Left HSR Banner Ticket Rail
+        // 2. Left HSR Banner Ticket Rail (Core Smelting + CS Weapon Cases unified)
         const railListEl = el("div", "cw-rail-list", { role: "tablist" });
-        const railBtns = new Map<WarpBannerId, { btn: HTMLButtonElement; tag: HTMLElement; title: HTMLElement }>();
-        for (const bId of DISPLAY_BANNER_ORDER) {
+        const railBtns = new Map<BannerSelection, { btn: HTMLButtonElement; tag: HTMLElement; title: HTMLElement }>();
+        const coreGroupLbl = el("div", "cw-rail-group ol-thin", {}, [t("case.railGroupCore")]);
+        railListEl.append(coreGroupLbl);
+        for (const bId of DISPLAY_CORE_BANNERS) {
             const bDef = WARP_BANNER_BY_ID[bId];
             const emblemId: CoreId = bDef.featured5 ?? "behemoth";
             const tag = el("span", `cw-rail-tag ${bDef.kind === "limited" ? "is-lim" : "is-std"} ol-thin`);
@@ -243,15 +280,30 @@ export const warpLazyController: WarpLazyController = {
             railListEl.append(btn);
         }
 
+        const caseGroupLbl = el("div", "cw-rail-group is-case ol-thin", {}, [t("case.railGroupCase")]);
+        railListEl.append(caseGroupLbl);
+        for (const cId of DISPLAY_CASE_IDS) {
+            const tag = el("span", "cw-rail-tag is-case ol-thin");
+            const title = el("span", "cw-rail-title ol-thin");
+            const emb = el("div", "cw-rail-emblem is-case");
+            emb.innerHTML = buildCaseRailIconSvg();
+            const btn = button(`cw-rail-card is-case is-${cId}`, () => setBanner(cId), [
+                emb,
+                el("div", "cw-rail-meta", {}, [tag, title]),
+            ]);
+            btn.setAttribute("role", "tab");
+            btn.dataset.warpTab = cId;
+            railBtns.set(cId, { btn, tag, title });
+            railListEl.append(btn);
+        }
+
+        const rateK1 = el("span", "cw-rate-k is-s5 ol-thin", {}, ["5★"]);
+        const rateV1 = el("span", "cw-rate-v ol-thin", {}, ["0.6% · 90"]);
+        const rateK2 = el("span", "cw-rate-k is-s4 ol-thin", {}, ["4★"]);
+        const rateV2 = el("span", "cw-rate-v ol-thin", {}, ["5.1% · 10"]);
         const rateSummaryBox = el("div", "cw-rate-summary", {}, [
-            el("div", "cw-rate-row", {}, [
-                el("span", "cw-rate-k is-s5 ol-thin", {}, ["5★"]),
-                el("span", "cw-rate-v ol-thin", {}, ["0.6% · 90"]),
-            ]),
-            el("div", "cw-rate-row", {}, [
-                el("span", "cw-rate-k is-s4 ol-thin", {}, ["4★"]),
-                el("span", "cw-rate-v ol-thin", {}, ["5.1% · 10"]),
-            ]),
+            el("div", "cw-rate-row", {}, [rateK1, rateV1]),
+            el("div", "cw-rate-row", {}, [rateK2, rateV2]),
         ]);
 
         const railCol = el("aside", "cw-rail", {}, [
@@ -301,6 +353,7 @@ export const warpLazyController: WarpLazyController = {
 
         const stageCol = el("div", "cw-stage-col", {}, [posterStage, actionBar]);
         const warpViewEl = el("div", "cw-body", {}, [railCol, stageCol]);
+        const armoryViewEl = el("div", "cw-page ct-scroll", { hidden: true });
         const detailsViewEl = el("div", "cw-page ct-scroll", { hidden: true });
         const historyViewEl = el("div", "cw-page ct-scroll", { hidden: true });
 
@@ -321,6 +374,7 @@ export const warpLazyController: WarpLazyController = {
 
         const contentArea = el("div", "cw-content", {}, [
             warpViewEl,
+            armoryViewEl,
             detailsViewEl,
             historyViewEl,
             ceremonyHost,
@@ -372,21 +426,118 @@ export const warpLazyController: WarpLazyController = {
             setShown(modalHost, true);
         };
 
+        const startCaseCeremony = (caseId: WeaponCaseId, items: readonly CaseOpenResultItem[], isTradeUp = false) => {
+            if (!items.length) return;
+            stopTunnelLoop();
+            setShown(ceremonyHost, true);
+            const cancel = runCaseCeremony(deps, tunnelCanvas, ceremonyUiHost, caseId, items, isTradeUp, {
+                isReducedMotion,
+                onCloseToHangar: onOpenHangar
+                    ? () => {
+                          warpLazyController.close();
+                          onOpenHangar(undefined, "core");
+                      }
+                    : undefined,
+                onDone: () => {
+                    finishCeremony();
+                    if (activeView === "armory") armoryCtrl.render(armoryViewEl);
+                },
+            });
+            ceremony = { phase: "case", cancel };
+        };
+
+        const showCaseWeaponInspectModal = (weaponId: WeaponId, inst?: WeaponInstance) => {
+            const wDef = WEAPON_BY_ID[weaponId];
+            const cell = createBarrelCell({
+                kind: weaponId,
+                rarity: 7,
+                count: 1,
+                named: false,
+                extraClass: "cc-modal-cell",
+                ...(inst ? { wear: inst.wear, statTrak: inst.statTrak } : { wear: 0.03 }),
+            });
+            const body: HTMLElement[] = [
+                el("div", "cc-winsp-top", {}, [
+                    cell,
+                    el("div", "cc-winsp-meta", {}, [
+                        el("div", "cw-inspect-badges", {}, [
+                            el("span", "cw-badge is-gold ol-thin", {}, [t("case.badgeSuper")]),
+                            el("span", "cw-badge ol-thin", {}, [`${wDef.rarities[7].fp} FP`]),
+                            ...(inst?.statTrak
+                                ? [el("span", "cc-spot-st ol-thin", {}, [t("case.statTrakKills", { count: inst.kills })])]
+                                : []),
+                        ]),
+                        el("p", "cw-inspect-desc", {}, [weaponText(wDef, 7)]),
+                    ]),
+                ]),
+            ];
+            if (inst) {
+                body.push(buildWearGauge(deps, inst.wear, false));
+            } else {
+                const tierRows = WEAR_TIERS.map((tier) => {
+                    const lo = wearStatMultipliers(tier.max - 0.0001);
+                    const hi = wearStatMultipliers(tier.min + 0.0001);
+                    return el("div", "cc-wtable-row", {}, [
+                        el("span", "ol-thin", { style: `color:${tier.color}` }, [localizeText(tier.name)]),
+                        el("span", "cc-wtable-num", {}, [`${tier.min.toFixed(2)} – ${tier.max.toFixed(2)}`]),
+                        el("span", "cc-wtable-num ol-thin", {}, [`×${lo.dpsMul.toFixed(2)} – ×${hi.dpsMul.toFixed(2)}`]),
+                    ]);
+                });
+                body.push(el("div", "cc-wtable", {}, tierRows));
+            }
+            const actions: HTMLElement[] = [];
+            if (inst && onOpenHangar) {
+                actions.push(
+                    button("ab ab-blue cw-modal-act", () => {
+                        warpLazyController.close();
+                        onOpenHangar(undefined, "core");
+                    }, [t("case.goHangar")]),
+                );
+            }
+            openSubModal("weaponInspect", localizeText(wDef.name), body, actions);
+        };
+
+        const armoryCtrl = createArmoryController(deps, "primal_arsenal_1", {
+            onBusyChange: (b) => {
+                busy = b;
+            },
+            onAccountUpdated: () => renderHud(),
+            onError: (msg) => showError(msg),
+            onTradeUpResult: (item) => startCaseCeremony("primal_arsenal_1", [item], true),
+            onOpenConfirm: (title, body, onConfirm) => {
+                const cancelBtn = button("ab ab-gray cw-modal-act", closeSubModal, [t("warp.cancel")]);
+                const okBtn = button("ab ab-red cw-modal-act", async () => {
+                    closeSubModal();
+                    await onConfirm();
+                }, [t("case.dismantle")]);
+                openSubModal("confirm", title, [el("p", "cw-rule-line", {}, [body])], [cancelBtn, okBtn]);
+            },
+            onInspectInstance: (inst) => showCaseWeaponInspectModal(inst.kind, inst),
+        });
+
         const switchMainView = (next: WarpMainView) => {
             if (ceremony.phase !== "idle") return;
             activeView = next;
             toggleClass(tabWarpBtn, "is-active", next === "warp");
+            toggleClass(tabArmoryBtn, "is-active", next === "armory");
             toggleClass(tabDetailsBtn, "is-active", next === "details");
             toggleClass(tabHistoryBtn, "is-active", next === "history");
             tabWarpBtn.setAttribute("aria-selected", String(next === "warp"));
+            tabArmoryBtn.setAttribute("aria-selected", String(next === "armory"));
             tabDetailsBtn.setAttribute("aria-selected", String(next === "details"));
             tabHistoryBtn.setAttribute("aria-selected", String(next === "history"));
             setShown(warpViewEl, next === "warp");
+            setShown(armoryViewEl, next === "armory");
             setShown(detailsViewEl, next === "details");
             setShown(historyViewEl, next === "history");
+            if (next === "armory") armoryCtrl.render(armoryViewEl);
             if (next === "details") renderDetailsPage();
             if (next === "history") {
-                historyFilter = currentBanner === "standard" ? "standard" : "limited";
+                historyFilter = isCaseBanner(currentBanner)
+                    ? "case"
+                    : currentBanner === "standard"
+                      ? "standard"
+                      : "limited";
                 void renderHistoryPage();
             }
         };
@@ -461,6 +612,64 @@ export const warpLazyController: WarpLazyController = {
         };
 
         const renderDetailsPage = () => {
+            if (isCaseBanner(currentBanner)) {
+                const cDef = WEAPON_CASE_BY_ID[currentBanner];
+                const kpis = el("div", "cw-det-kpis is-case", {}, [
+                    el("div", "cw-det-kpi is-s5", {}, [
+                        el("span", "cw-det-kpi-k ol-thin", {}, [t("case.tierGold")]),
+                        el("span", "cw-det-kpi-v ol-thin", {}, [t("case.rateGold")]),
+                    ]),
+                    el("div", "cw-det-kpi is-red", {}, [
+                        el("span", "cw-det-kpi-k ol-thin", {}, [t("case.tierRed")]),
+                        el("span", "cw-det-kpi-v ol-thin", {}, [t("case.rateRed")]),
+                    ]),
+                    el("div", "cw-det-kpi is-s4", {}, [
+                        el("span", "cw-det-kpi-k ol-thin", {}, [t("case.tierPurple")]),
+                        el("span", "cw-det-kpi-v ol-thin", {}, [t("case.ratePurple")]),
+                    ]),
+                ]);
+                const wearHeader = el("div", "cc-wtable-row is-head ol-thin", {}, [
+                    el("span", "", {}, [t("case.wearLabel")]),
+                    el("span", "", {}, [t("case.wearRangeCol")]),
+                    el("span", "", {}, [t("case.wearChanceCol")]),
+                    el("span", "", {}, [t("case.wearDpsCol")]),
+                ]);
+                const wearRows = WEAR_TIERS.map((tier) => {
+                    const lo = wearStatMultipliers(tier.max - 0.0001);
+                    const hi = wearStatMultipliers(tier.min + 0.0001);
+                    return el("div", "cc-wtable-row is-4col", {}, [
+                        el("span", "ol-thin", { style: `color:${tier.color}` }, [localizeText(tier.name)]),
+                        el("span", "cc-wtable-num", {}, [`${tier.min.toFixed(2)} – ${tier.max.toFixed(2)}`]),
+                        el("span", "cc-wtable-num", {}, [`${Math.round(tier.weight * 100)}%`]),
+                        el("span", "cc-wtable-num ol-thin", {}, [`×${lo.dpsMul.toFixed(2)} – ×${hi.dpsMul.toFixed(2)}`]),
+                    ]);
+                });
+                const weaponCards = cDef.featuredWeapons.map((wId) => {
+                    const w = WEAPON_BY_ID[wId];
+                    return button("cc-det-wcard", () => showCaseWeaponInspectModal(wId), [
+                        createBarrelCell({ kind: wId, rarity: 7, count: 1, named: false, wear: 0.03, extraClass: "cc-det-wcell" }),
+                        el("span", "cw-mini-name ol-thin", {}, [localizeText(w.name)]),
+                        el("span", "cc-det-wfp ol-thin", {}, [`${w.rarities[7].fp} FP`]),
+                    ]);
+                });
+                detailsViewEl.replaceChildren(
+                    kpis,
+                    el("div", "cw-page-card", {}, [
+                        el("h3", "cw-page-h ol", {}, [t("case.detailsRatesTitle")]),
+                        el("p", "cw-rule-line", {}, [t("case.detailsRules")]),
+                    ]),
+                    el("div", "cw-page-card", {}, [
+                        el("h3", "cw-page-h ol", {}, [t("case.detailsWearTitle")]),
+                        el("div", "cc-wtable", {}, [wearHeader, ...wearRows]),
+                    ]),
+                    el("div", "cw-det-section", {}, [
+                        el("div", "cw-det-sec-h ol-thin", {}, [t("case.lineupLabel")]),
+                        el("div", "cc-det-wgrid", {}, weaponCards),
+                    ]),
+                );
+                return;
+            }
+
             const lines = t("warp.detailsBody")
                 .split("\n")
                 .map((line) => el("p", "cw-rule-line", {}, [line]));
@@ -525,13 +734,37 @@ export const warpLazyController: WarpLazyController = {
 
         const renderHistoryPage = async () => {
             const wState = getAccount()?.warp ?? createInitialWarpState();
+            const isCaseHist = historyFilter === "case";
             const isStd = historyFilter === "standard";
-            const total = isStd ? wState.stdTotal : wState.limTotal;
-            const pity5 = isStd ? wState.stdPity5 : wState.limPity5;
+            const total = isCaseHist ? (wState.caseTotal ?? 0) : isStd ? wState.stdTotal : wState.limTotal;
+            const pity5 = isCaseHist ? (wState.casePity ?? 0) : isStd ? wState.stdPity5 : wState.limPity5;
             const pity4 = isStd ? wState.stdPity4 : wState.limPity4;
 
+            const statNodes: HTMLElement[] = [
+                el("span", "cw-hist-stat ol-thin", {}, [
+                    isCaseHist
+                        ? t("case.histTotal", { count: formatGroupedInt(total) })
+                        : t("warp.histTotal", { count: formatGroupedInt(total) }),
+                ]),
+                el("span", "cw-hist-stat is-s5 ol-thin", {}, [
+                    isCaseHist
+                        ? t("case.pityInfo", { cur: pity5, max: CASE_GOLD_HARD_PITY })
+                        : t("warp.histPity5", { cur: pity5, max: WARP_5_HARD_PITY }),
+                ]),
+                el(
+                    "span",
+                    `cw-hist-stat ${isCaseHist ? (wState.caseGuaranteed ? "is-s5" : "is-s3") : "is-s4"} ol-thin`,
+                    {},
+                    [
+                        isCaseHist
+                            ? t(wState.caseGuaranteed ? "case.histGuaranteed" : "case.histRate75")
+                            : t("warp.histPity4", { cur: pity4, max: WARP_4_HARD_PITY }),
+                    ],
+                ),
+            ];
+
             const filterBar = el("div", "cw-hist-top", {}, [
-                el("div", "cw-hist-filters", { role: "tablist" }, [
+                el("div", "cw-hist-filters is-3", { role: "tablist" }, [
                     button(
                         `cw-nav-tab${historyFilter === "limited" ? " is-active" : ""}`,
                         () => {
@@ -548,16 +781,16 @@ export const warpLazyController: WarpLazyController = {
                         },
                         [el("span", "ol-thin", {}, [t("warp.tagStandard")])],
                     ),
+                    button(
+                        `cw-nav-tab${historyFilter === "case" ? " is-active" : ""}`,
+                        () => {
+                            historyFilter = "case";
+                            void renderHistoryPage();
+                        },
+                        [el("span", "ol-thin", {}, [t("case.tagCase")])],
+                    ),
                 ]),
-                el("div", "cw-hist-stats", {}, [
-                    el("span", "cw-hist-stat ol-thin", {}, [t("warp.histTotal", { count: formatGroupedInt(total) })]),
-                    el("span", "cw-hist-stat is-s5 ol-thin", {}, [
-                        t("warp.histPity5", { cur: pity5, max: WARP_5_HARD_PITY }),
-                    ]),
-                    el("span", "cw-hist-stat is-s4 ol-thin", {}, [
-                        t("warp.histPity4", { cur: pity4, max: WARP_4_HARD_PITY }),
-                    ]),
-                ]),
+                el("div", "cw-hist-stats", {}, statNodes),
             ]);
 
             const bodyBox = el("div", "cw-hist-list", {}, [
@@ -567,6 +800,35 @@ export const warpLazyController: WarpLazyController = {
 
             try {
                 const targetFilter = historyFilter;
+                if (targetFilter === "case") {
+                    const rows: CaseHistoryEntry[] = await requestCaseHistory(undefined, 60);
+                    if (activeView !== "history" || historyFilter !== "case") return;
+                    if (!rows.length) {
+                        bodyBox.replaceChildren(el("div", "cw-empty ol-thin", {}, [t("case.historyEmpty")]));
+                        return;
+                    }
+                    bodyBox.replaceChildren(
+                        ...rows.map((entry) => {
+                            const wName = localizeText(WEAPON_BY_ID[entry.weapon].name);
+                            const nameText = entry.qty > 1 ? `${wName} ×${entry.qty}` : wName;
+                            const wearText =
+                                entry.wear !== undefined
+                                    ? `${localizeText(wearTierOf(entry.wear).shortName)} ${formatWearFloat(entry.wear).slice(0, 6)}${entry.statTrak ? " · ST" : ""}`
+                                    : t(tierLabelKey(entry.tier, entry.isLimited));
+                            const starTag = entry.tier === "gold" ? "★" : entry.tier === "red" ? "S" : entry.tier === "purple" ? "U" : "M";
+                            const starCls = entry.tier === "gold" ? "is-s5" : entry.tier === "red" ? "is-red" : entry.tier === "purple" ? "is-s4" : "is-s3";
+                            return el("div", `cw-hist-row ${starCls}`, {}, [
+                                el("span", "cw-hist-stars ol-thin", {}, [starTag]),
+                                el("span", "cw-hist-name ol-thin", {}, [nameText]),
+                                el("span", "cw-hist-banner", entry.wear !== undefined ? { style: `color:${wearTierOf(entry.wear).color}` } : {}, [
+                                    `${t(entry.source === "tradeup" ? "case.historyTradeUp" : "case.historyOpen")} · ${wearText}`,
+                                ]),
+                                el("span", "cw-hist-time", {}, [new Date(entry.time).toLocaleString()]),
+                            ]);
+                        }),
+                    );
+                    return;
+                }
                 const rows: WarpHistoryEntry[] = await requestWarpHistory(targetFilter, 60);
                 if (activeView !== "history" || historyFilter !== targetFilter) return;
                 if (!rows.length) {
@@ -751,8 +1013,8 @@ export const warpLazyController: WarpLazyController = {
                         const res = await submit("warp-select", { core: picked });
                         closeSubModal();
                         renderHud();
-                        if (res.result) {
-                            startCeremony([res.result]);
+                        if (res.result && "stars" in res.result) {
+                            startCeremony([res.result as WarpPullResultItem]);
                         }
                     } catch (e) {
                         showError(errorText(e));
@@ -802,9 +1064,71 @@ export const warpLazyController: WarpLazyController = {
         };
 
         const renderPoster = (animateSlide = false, dir = 1) => {
-            const bDef = WARP_BANNER_BY_ID[currentBanner];
             const wState = getAccount()?.warp ?? createInitialWarpState();
             const loc = getCatalogLocale();
+            if (isCaseBanner(currentBanner)) {
+                const cDef = WEAPON_CASE_BY_ID[currentBanner];
+                const posterKey = `case:${currentBanner}:${loc}`;
+                if (posterKey === lastPosterKey && !animateSlide) return;
+                lastPosterKey = posterKey;
+
+                artSvgLayer.innerHTML = buildCaseBannerSvg();
+                const chips: HTMLElement[] = cDef.featuredWeapons.map((wId) => {
+                    const w = WEAPON_BY_ID[wId];
+                    const b = button("cc-poster-chip", () => showCaseWeaponInspectModal(wId), [
+                        createBarrelCell({ kind: wId, rarity: 7, count: 1, named: false, wear: 0.03, extraClass: "cc-poster-cell" }),
+                        el("span", "cc-poster-wname ol-thin", {}, [localizeText(w.name)]),
+                    ]);
+                    b.title = localizeText(w.name);
+                    return b;
+                });
+
+                const wearStrip = el("div", "cc-poster-wear", {}, [
+                    el("div", "cc-poster-wear-track", {}, [
+                        el("span", "cc-wear-seg is-fn"),
+                        el("span", "cc-wear-seg is-mw"),
+                        el("span", "cc-wear-seg is-ft"),
+                        el("span", "cc-wear-seg is-ww"),
+                        el("span", "cc-wear-seg is-bs"),
+                    ]),
+                    el("div", "cc-poster-wear-lbls ol-thin", {}, [
+                        el("span", "is-fn", {}, [t("case.posterWearBest")]),
+                        el("span", "is-bs", {}, [t("case.posterWearWorst")]),
+                    ]),
+                ]);
+
+                placardHost.replaceChildren(
+                    el("div", "cw-placard is-case", {}, [
+                        el("div", "cw-placard-top", {}, [
+                            el("div", "cw-hero-badges", {}, [
+                                el("span", "cw-badge is-lim ol-thin", {}, [t("case.tagCase")]),
+                                el("span", "cw-badge is-gold ol-thin", {}, [t("case.badgeCount7")]),
+                            ]),
+                            el("h3", "cw-banner-title ol", {}, [localizeText(cDef.name)]),
+                            el("div", "cw-banner-role ol-thin", {}, [localizeText(cDef.subtitle)]),
+                            el("p", "cw-banner-desc", {}, [localizeText(cDef.lore)]),
+                            wearStrip,
+                            button("ab ab-blue cw-inspect-btn", () => switchMainView("armory"), [
+                                el("span", "ol-thin", {}, [t("case.openArmoryBtn")]),
+                            ]),
+                        ]),
+                        el("div", "cw-placard-foot", {}, [
+                            el("div", "cw-sub-label ol-thin", {}, [t("case.lineupShort")]),
+                            el("div", "cc-poster-wgrid", {}, chips),
+                        ]),
+                    ]),
+                );
+
+                if (animateSlide && !isReducedMotion()) {
+                    posterInner.style.setProperty("--cw-slide-x", `${dir > 0 ? 16 : -16}px`);
+                    posterInner.classList.remove("is-entering");
+                    void posterInner.offsetWidth;
+                    posterInner.classList.add("is-entering");
+                }
+                return;
+            }
+
+            const bDef = WARP_BANNER_BY_ID[currentBanner];
             const posterKey = `${currentBanner}:${loc}:${wState.stdTotal}:${wState.stdSelectorUsed ? 1 : 0}`;
             if (posterKey === lastPosterKey && !animateSlide) return;
             lastPosterKey = posterKey;
@@ -935,22 +1259,63 @@ export const warpLazyController: WarpLazyController = {
             setText(voucherText, formatGroupedInt(vouchers));
 
             for (const [bId, ref] of railBtns) {
-                const bDef = WARP_BANNER_BY_ID[bId];
                 const active = bId === currentBanner;
                 toggleClass(ref.btn, "is-active", active);
                 ref.btn.setAttribute("aria-selected", String(active));
-                setText(ref.tag, t(bDef.kind === "limited" ? "warp.tagLimited" : "warp.tagStandard"));
-                const shortTitle = bDef.featured5
-                    ? localizeText(CORE_BY_ID[bDef.featured5].name)
-                    : localizeText(bDef.name);
-                setText(ref.title, shortTitle);
+                if (isCaseBanner(bId)) {
+                    const cDef = WEAPON_CASE_BY_ID[bId];
+                    setText(ref.tag, t("case.tagCase"));
+                    setText(ref.title, localizeText(cDef.name));
+                } else {
+                    const bDef = WARP_BANNER_BY_ID[bId];
+                    setText(ref.tag, t(bDef.kind === "limited" ? "warp.tagLimited" : "warp.tagStandard"));
+                    const shortTitle = bDef.featured5
+                        ? localizeText(CORE_BY_ID[bDef.featured5].name)
+                        : localizeText(bDef.name);
+                    setText(ref.title, shortTitle);
+                }
             }
 
             renderPoster(animateBannerSlide, slideDir);
             if (activeView === "details") renderDetailsPage();
 
-            const bDef = WARP_BANNER_BY_ID[currentBanner];
             const wState = acct?.warp ?? createInitialWarpState();
+            if (isCaseBanner(currentBanner)) {
+                setText(rateK1, "★");
+                setText(rateV1, t("case.rateGold"));
+                setText(rateK2, "S/U");
+                setText(rateV2, "7% / 20%");
+
+                const cp = wState.casePity ?? 0;
+                const cg = Boolean(wState.caseGuaranteed);
+                pityBarFill.style.width = `${Math.min(100, (cp / CASE_GOLD_HARD_PITY) * 100).toFixed(1)}%`;
+                toggleClass(pityBarFill, "is-soft", cp + 1 >= 8);
+                setText(pityCountEl, t("case.pityInfo", { cur: cp, max: CASE_GOLD_HARD_PITY }));
+                setText(pitySubText, t(cg ? "case.pityGuarantee" : "case.pitySoftHint"));
+                toggleClass(pitySubBtn, "is-guaranteed", cg);
+                toggleClass(pitySubBtn, "is-interactive", false);
+                pitySubBtn.disabled = true;
+
+                setText(pull1Label, t("case.openOne"));
+                setText(pull10Label, t("case.openTen"));
+                const cost1 = CASE_OPEN_VOUCHER_COST;
+                const cost10 = CASE_OPEN_VOUCHER_COST * 10;
+                const totalAvailVouchers = vouchers + essence * WARP_VOUCHERS_PER_ESSENCE;
+                pull1CostIco.replaceChildren(icon(ICONS.voucher, "cw-cur-ico"));
+                pull10CostIco.replaceChildren(icon(ICONS.voucher, "cw-cur-ico"));
+                setText(pull1CostVal, String(cost1));
+                setText(pull10CostVal, String(cost10));
+                pull1Btn.disabled = totalAvailVouchers < cost1;
+                pull10Btn.disabled = totalAvailVouchers < cost10;
+                return;
+            }
+
+            setText(rateK1, "5★");
+            setText(rateV1, "0.6% · 90");
+            setText(rateK2, "4★");
+            setText(rateV2, "5.1% · 10");
+
+            const bDef = WARP_BANNER_BY_ID[currentBanner];
             const pity5 = bDef.kind === "limited" ? wState.limPity5 : wState.stdPity5;
             const pity4 = bDef.kind === "limited" ? wState.limPity4 : wState.stdPity4;
             const left5 = Math.max(1, WARP_5_HARD_PITY - pity5);
@@ -1012,10 +1377,10 @@ export const warpLazyController: WarpLazyController = {
             }
         };
 
-        const setBanner = (next: WarpBannerId) => {
+        const setBanner = (next: BannerSelection) => {
             if (ceremony.phase !== "idle" || next === currentBanner) return;
-            const prevIdx = DISPLAY_BANNER_ORDER.indexOf(currentBanner);
-            const nextIdx = DISPLAY_BANNER_ORDER.indexOf(next);
+            const prevIdx = DISPLAY_ALL_BANNERS.indexOf(currentBanner);
+            const nextIdx = DISPLAY_ALL_BANNERS.indexOf(next);
             const dir = nextIdx >= prevIdx ? 1 : -1;
             currentBanner = next;
             showError("");
@@ -1243,6 +1608,7 @@ export const warpLazyController: WarpLazyController = {
 
         const finishCeremony = () => {
             stopTunnelLoop();
+            if (ceremony.phase === "case") ceremony.cancel();
             ceremony = { phase: "idle" };
             ceremonyUiHost.replaceChildren();
             setShown(tunnelCanvas, false);
@@ -1322,10 +1688,18 @@ export const warpLazyController: WarpLazyController = {
             showError("");
             busy = true;
             try {
+                if (isCaseBanner(currentBanner)) {
+                    const res = await submit("case-open", { caseId: currentBanner, count });
+                    renderHud();
+                    if (res.results?.length) {
+                        startCaseCeremony(currentBanner, res.results as CaseOpenResultItem[], false);
+                    }
+                    return;
+                }
                 const res = await submit("warp", { banner: currentBanner, count });
                 renderHud();
                 if (res.results?.length) {
-                    startCeremony(res.results);
+                    startCeremony(res.results as WarpPullResultItem[]);
                 }
             } catch (e) {
                 showError(errorText(e));
@@ -1347,12 +1721,16 @@ export const warpLazyController: WarpLazyController = {
             root.setAttribute("aria-label", t("warp.eyebrow"));
             setText(winTitleEl, t("warp.eyebrow"));
             setText(tabWarpBtn.querySelector("span")!, t("warp.entry"));
+            setText(tabArmoryBtn.querySelector("span")!, t("case.tabArmory"));
             setText(tabDetailsBtn.querySelector("span")!, t("warp.detailsBtn"));
             setText(tabHistoryBtn.querySelector("span")!, t("warp.historyBtn"));
+            setText(coreGroupLbl, t("case.railGroupCore"));
+            setText(caseGroupLbl, t("case.railGroupCase"));
             exchangePlus.title = t("warp.exchangeBtn");
             exchangePlus.setAttribute("aria-label", t("warp.exchangeBtn"));
             lastPosterKey = "";
             renderHud();
+            if (activeView === "armory") armoryCtrl.render(armoryViewEl);
             if (activeView === "history") void renderHistoryPage();
         };
 
@@ -1362,6 +1740,10 @@ export const warpLazyController: WarpLazyController = {
             onEscape: () => {
                 if (modalOpenKind !== "none") {
                     closeSubModal();
+                    return true;
+                }
+                if (ceremony.phase === "case") {
+                    finishCeremony();
                     return true;
                 }
                 if (ceremony.phase === "tunnel" || ceremony.phase === "spotlight") {
@@ -1386,6 +1768,7 @@ export const warpLazyController: WarpLazyController = {
             },
             onClose: () => {
                 stopTunnelLoop();
+                if (ceremony.phase === "case") ceremony.cancel();
                 window.clearTimeout(errorTimer);
                 root.removeEventListener("keydown", onKey);
                 releaseCanvasBacking(tunnelCanvas);

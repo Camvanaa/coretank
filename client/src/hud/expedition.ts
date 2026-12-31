@@ -1,8 +1,10 @@
 import {
+    ChatChannel,
     xpToNext,
     RARITIES,
     talentCost,
     talentPointsAtLevel,
+    type ChatChannelValue,
     type Rarity,
 } from "../../../shared/src";
 import { EXPEDITION, type BossKind } from "../../../shared/src/catalog/expedition";
@@ -10,7 +12,7 @@ import type { ZoneBar, ZoneStake, ZoneState } from "../../../shared/src/expediti
 import { BIOMES, type Area } from "../../../shared/src/layeredMap";
 import { layoutOf, zoneMap } from "../../../shared/src/zoneMap";
 import { account, adoptUnit, errorText, refreshAccount, updateAccount } from "../account";
-import { formatMobName, localizeText, t, type MessageKey } from "../i18n";
+import { formatBarrelName, formatMobName, localizeText, t, type MessageKey } from "../i18n";
 import type { DiepNetClient } from "../net/client";
 import { isSpiralRoom, type HealthRemainder } from "../protocol/state";
 import { onCanvasRecover } from "../render/canvasGuard";
@@ -575,7 +577,7 @@ export class ExpeditionHud {
     }
 
     /** Writes a line of the game itself into the chat log. */
-    public notice(text: string, channel: 0 | 2): void {
+    public notice(text: string, channel: ChatChannelValue): void {
         this.net.state.pushSystemLine(t("zone.system"), text, channel, performance.now());
     }
 
@@ -600,20 +602,64 @@ export class ExpeditionHud {
         }
     }
 
-    private announceSupers(zoneId: string): void {
-        for (const news of this.net.state.superEvents.splice(0)) {
-            const {zone,kind,rarity,event,x,y,names} = news, here = zoneId === zone;
-            const name = formatMobName(kind,rarity), heading = t(`mode.${zone}` as MessageKey);
+    private consumeSuperEvents(zoneId: ZoneId | null, spiralRoom: boolean, inLobby: boolean, now: number): void {
+        const queue = this.net.state.superEvents;
+        if (!queue.length) return;
+        const localZone = !spiralRoom && this.net.state.zone ? zoneId : null;
+        for (const news of queue.splice(0)) {
+            if (news.type === "craft") {
+                if (inLobby) continue;
+                const player = news.name || t("hud.unnamed");
+                const barrel = formatBarrelName(news.kind, news.rarity);
+                const text = news.count > 1
+                    ? t("world.superCraftedMany", { name: player, barrel, count: news.count })
+                    : t("world.superCrafted", { name: player, barrel });
+                this.net.state.pushSystemLine(t("zone.system"), text, ChatChannel.World, now);
+                continue;
+            }
+            const { zone, kind, rarity, event, x, y, names } = news;
+            const here = localZone === zone;
+            const name = formatMobName(kind, rarity);
+            const heading = t(`mode.${zone}` as MessageKey);
+            if (event === "destroyed") {
+                if (inLobby) continue;
+                const text = names?.length
+                    ? t("zone.superDestroyed", { name, names: names.map((n) => n || t("hud.unnamed")).join(", ") })
+                    : t("zone.superGone", { name });
+                this.net.state.pushSystemLine(
+                    t("zone.system"),
+                    here ? text : t("zone.superRemote", { zone: heading, text }),
+                    ChatChannel.World,
+                    now
+                );
+                if (here) this.banners.push({ heading, text, rarity });
+                continue;
+            }
+            if (!localZone) {
+                // A spawn sends the Supers of the zone before the zone state
+                if (!spiralRoom) queue.push(news);
+                continue;
+            }
             let text: string;
-            if (event === 'appeared' && here && x !== undefined && y !== undefined) {
+            if (event === "appeared" && here && x !== undefined && y !== undefined) {
                 const map = zoneMap(zone);
-                const area = map.layers.area(Math.floor((x+map.width/2)/map.size),Math.floor((y+map.height/2)/map.size));
-                text = t('zone.superAppeared',{name,place:localizeText(area.name ?? BIOMES[area.biome])});
-            } else if (event === 'appeared') text = t('zone.superAway',{name});
-            else if (event === 'left') text = t('zone.superLeft',{name});
-            else text = names?.length ? t('zone.superDestroyed',{name,names:names.map(n => n || t('hud.unnamed')).join(', ')}) : t('zone.superGone',{name});
-            this.notice(here ? text : t('zone.superRemote',{zone:heading,text}),0);
-            if (here) this.banners.push({heading,text,rarity});
+                const area = map.layers.area(
+                    Math.floor((x + map.width / 2) / map.size),
+                    Math.floor((y + map.height / 2) / map.size)
+                );
+                text = t("zone.superAppeared", { name, place: localizeText(area.name ?? BIOMES[area.biome]) });
+            } else if (event === "appeared") {
+                text = t("zone.superAway", { name });
+            } else {
+                text = t("zone.superLeft", { name });
+            }
+            this.net.state.pushSystemLine(
+                t("zone.system"),
+                here ? text : t("zone.superRemote", { zone: heading, text }),
+                ChatChannel.Room,
+                now
+            );
+            if (here) this.banners.push({ heading, text, rarity });
         }
     }
 
@@ -686,9 +732,11 @@ export class ExpeditionHud {
         this.tree.update({ core: unit.core, level: unit.level, storyPoints: unit.storyPoints, owned: unit.talents, weapons: this.build()?.weapons ?? [] });
     }
 
-    public update(alive: boolean, now = performance.now(), dpr = 1, reducedMotion = false, viewH = 0): void {
+    public update(alive: boolean, now = performance.now(), dpr = 1, reducedMotion = false, viewH = 0, inLobby = false): void {
         const state = this.net.state.zone;
         const spiralRoom = isSpiralRoom(this.net.state);
+        const zoneId = resolveZoneId(this.net.state.serverGamemode);
+        this.consumeSuperEvents(zoneId, spiralRoom, inLobby, now);
         if (spiralRoom) {
             this.closePanels();
             this.resetPlaceBanner();
@@ -724,7 +772,6 @@ export class ExpeditionHud {
             return;
         }
         this.column.hidden = false;
-        const zoneId = resolveZoneId(this.net.state.serverGamemode);
         const visible = alive && Boolean(state) && Boolean(zoneId);
         this.root.hidden = this.title.hidden = !visible;
 
@@ -757,7 +804,6 @@ export class ExpeditionHud {
             this.announcedBossKey = "";
         }
         if (zoneId && state) {
-            this.announceSupers(zoneId);
             this.announceCheckpoints(zoneId);
         } else {
             this.banners.length = 0;

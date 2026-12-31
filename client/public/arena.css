@@ -3171,8 +3171,14 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
     cursor: pointer;
 }
 #arena-hud .ah-chat-name:hover { text-decoration: underline; }
+#arena-hud .ah-chat-name.is-system {
+    pointer-events: none;
+    cursor: default;
+}
+#arena-hud .ah-chat-name.is-system:hover { text-decoration: none; }
 #arena-hud .ah-chat-tag { color: #d5dbe3; }
 #arena-hud .ah-chat-tag.is-squad { color: #6df0a4; }
+#arena-hud .ah-chat-tag.is-world { color: #ffe869; }
 
 /* Channel beside the input (Team / Room / Squad) */
 #arena-hud .ah-chat-chip {
@@ -3194,6 +3200,7 @@ html[data-ui="arena"] #arena-hud a#source-link.ai[hidden] { display: none; }
 }
 #arena-hud .ah-chat-chip.is-room { --cc: #727c88; --cd: #4f5761; }
 #arena-hud .ah-chat-chip.is-squad { --cc: #00c460; --cd: #008c44; }
+#arena-hud .ah-chat-chip.is-world { --cc: #e09822; --cd: #b57b1c; }
 #arena-hud .ah-chat-switcher {
     flex: none;
     pointer-events: auto;
@@ -5068,6 +5075,89 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     text-wrap: balance;
     word-break: keep-all;
     pointer-events: none;
+}
+#arena-hud .ct-cell-wear {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    z-index: 3;
+    padding: 1px 4px;
+    border: 2px solid #1e242c;
+    border-radius: 3px;
+    color: #ffffff;
+    font-size: 11px;
+    line-height: 1.05;
+    white-space: nowrap;
+    pointer-events: none;
+}
+#arena-hud .ct-cell-st {
+    position: absolute;
+    bottom: 2px;
+    right: 2px;
+    z-index: 3;
+    padding: 1px 4px;
+    border: 2px solid #8c4f0a;
+    border-radius: 3px;
+    background: #ff9f38;
+    color: #ffffff;
+    font-size: 11px;
+    line-height: 1.05;
+    white-space: nowrap;
+    pointer-events: none;
+}
+#arena-hud .ct-cell.is-case-inst .ct-cell-lbl {
+    bottom: 2px;
+}
+
+/* Weapon Case Wear Bar inside Tooltip */
+#arena-hud .pn-wear-box {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin: 6px 0;
+    padding: 6px 8px;
+    border: 2px solid #303944;
+    border-radius: 5px;
+    background: #232b34;
+}
+#arena-hud .pn-wear-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+#arena-hud .pn-wear-float { color: #dce4ee; }
+#arena-hud .pn-wear-track {
+    position: relative;
+    display: flex;
+    height: 8px;
+    border: 2px solid #161c22;
+    border-radius: 4px;
+    overflow: visible;
+    background: #161c22;
+}
+#arena-hud .pn-wear-seg { height: 100%; display: block; }
+#arena-hud .pn-wear-seg.is-fn { width: 7%; background: #ffd84d; }
+#arena-hud .pn-wear-seg.is-mw { width: 8%; background: #4ce89f; }
+#arena-hud .pn-wear-seg.is-ft { width: 23%; background: #4cc9ff; }
+#arena-hud .pn-wear-seg.is-ww { width: 7%; background: #c28bff; }
+#arena-hud .pn-wear-seg.is-bs { width: 55%; background: #9aa6b5; }
+#arena-hud .pn-wear-pin {
+    position: absolute;
+    top: -4px;
+    bottom: -4px;
+    width: 4px;
+    margin-left: -2px;
+    background: #ffffff;
+    border: 1.5px solid #14191f;
+    border-radius: 2px;
+}
+#arena-hud .pn-wear-bonus {
+    font-size: 11px;
+    color: #9bf5c8;
+    font-variant-numeric: tabular-nums;
 }
 
 /* Reusable diep-style XP & Level progress bar */

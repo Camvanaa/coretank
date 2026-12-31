@@ -1096,6 +1096,7 @@ export class ArenaHud {
             live,
             zone: live ? resolveZoneId(this.net.state.serverGamemode) : null,
             tab,
+            playerName: () => this.home.playerName,
             submit: async (action, body) => {
                 const result = await submit(action, body);
                 if (this.net.state.zone) this.net.refreshGear();
@@ -1338,7 +1339,7 @@ export class ArenaHud {
                 "has-zone-map-full",
                 this.expedition.isMapOpen && (this.compact || this.touchQuery.matches || viewW <= 760)
             );
-            this.expedition.update(alive, now, dpr, this.reducedMotion, viewH);
+            this.expedition.update(alive, now, dpr, this.reducedMotion, viewH, lobby);
             toggleClass(
                 this.root,
                 "has-zone-map-full",

@@ -67,6 +67,8 @@ function cloneWeapons(weapons: readonly LoadoutWeapon[]): LoadoutWeapon[] {
         if (w.mount !== undefined) copy.mount = w.mount;
         if (w.aim !== undefined) copy.aim = w.aim;
         if (w.delay) copy.delay = w.delay;
+        if (w.instanceId) copy.instanceId = w.instanceId;
+        if (w.wear !== undefined) copy.wear = w.wear;
         return copy;
     });
 }

@@ -22,7 +22,7 @@ import { isSoloZone } from "../hud/colosseum";
 import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState } from "../hud/waypoints";
 import { PlayerPredictor } from "../input/predictor";
 import { getLocale, isZhLocaleReady, localizeText, t, type MessageKey } from "../i18n";
-import { RARITIES, WEAPON_BY_ID, atRarity, lookOf, type BuildInfoRecord, type Rarity, type WeaponId } from "../../../shared/src";
+import { RARITIES, WEAPON_BY_ID, atRarity, lookOf, wearCodeOfFlags, type BuildInfoRecord, type Rarity, type WeaponId } from "../../../shared/src";
 import { EXPEDITION, mobRadius, mobReach } from "../../../shared/src/catalog/expedition";
 import { rarityTextColor, renderBarrelTileSprite } from "../ui/components/barrelCell";
 import {
@@ -167,6 +167,7 @@ import {
     isPyramidBurstColor,
     pyramidFragmentLook,
 } from "./pyramidGear";
+import { drawCaseBurst, isCaseBurstColor } from "./caseGear";
 import { hasShotLook, shotLook, splitShardLook, type ShotLook } from "./weaponShots";
 import {
     drawCrucibleChargeEffect,
@@ -2946,7 +2947,7 @@ export class WorldRenderer {
                 invalidateStyle(style);
             } else if (barrel) {
                 const frame = barrelFrame(barrel, e.renderSize, e.renderWidth), border = e.renderBorderWidth / frame.scale;
-                const base = barrelLook(barrel, frame, (e.styleFlags & StyleFlags.isUnloaded) === 0);
+                const base = barrelLook(barrel, frame, (e.styleFlags & StyleFlags.isUnloaded) === 0, wearCodeOfFlags(e.styleFlags));
                 const look = barrel === "overheater" && !flat && !wire ? heatedBarrel(base, e.barrelFlags >>> 1) : base;
                 // Some barrels are turned round, for the plain shape to be wide at the back
                 if (e.trapezoidDirection) ctx.rotate(-e.trapezoidDirection);
@@ -3462,6 +3463,9 @@ export class WorldRenderer {
                     } else {
                         drawPyramidBurst(ctx, ev.color, sx, sy, ev.radius, scale, t, isReducedMotion(), clipPoly);
                     }
+                } else if (isCaseBurstColor(ev.color)) {
+                    const clipPoly = makeBurstClipPoly(getCachedBurstRays(ev, walls, 0, PI2), sx, sy, scale, false);
+                    drawCaseBurst(ctx, ev.color, sx, sy, ev.radius, scale, t, isReducedMotion(), clipPoly);
                 } else if (isReducedMotion()) {
                     const { fill, stroke } = this.palette.ofHex(ev.color);
                     ctx.globalAlpha = Math.min(0.45, 0.7 * fade);

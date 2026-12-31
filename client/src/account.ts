@@ -1,6 +1,7 @@
 import { ECONOMY } from "../../shared/src/catalog/economy";
 import type { Account, CoreUnit, CraftSummary, PvpReward, Session } from "../../shared/src/account";
 import type { WarpHistoryEntry, WarpPullResultItem } from "../../shared/src/catalog/warp";
+import type { CaseHistoryEntry, CaseOpenResultItem } from "../../shared/src/catalog/weaponCases";
 import type { IssueContext, IssueKind } from "../../shared/src/issue";
 import type { SquadRequest, SquadView } from "../../shared/src/squad";
 import { t, type MessageKey } from "./i18n";
@@ -15,8 +16,9 @@ type Result = {
     account: Account;
     key?: string;
     summary?: CraftSummary;
-    results?: WarpPullResultItem[];
-    result?: WarpPullResultItem;
+    results?: WarpPullResultItem[] | CaseOpenResultItem[];
+    result?: WarpPullResultItem | CaseOpenResultItem;
+    alloy?: number;
 };
 
 async function post(action: string, body: object, key: string) {
@@ -138,6 +140,12 @@ export async function requestWarpHistory(banner?: string, limit = 50): Promise<W
     const data = await post("warp-history", { ...(banner ? { banner } : {}), limit }, accountKey);
     if (!Array.isArray(data.history)) throw new Error("unavailable");
     return data.history as WarpHistoryEntry[];
+}
+
+export async function requestCaseHistory(caseId?: string, limit = 60): Promise<CaseHistoryEntry[]> {
+    const data = await post("case-history", { ...(caseId ? { caseId } : {}), limit }, accountKey);
+    if (!Array.isArray(data.history)) throw new Error("unavailable");
+    return data.history as CaseHistoryEntry[];
 }
 
 /** The zone reports level, XP and talents as they change; the account itself is only read now and then. */

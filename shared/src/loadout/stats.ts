@@ -8,6 +8,7 @@ import { modelFactor, projectileSpeedFactor, tankModel, type TankModel } from ".
 import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition, pvp } from "../catalog/multipliers";
 import { EXPEDITION } from "../catalog/expedition";
 import { temperBaseDpBonus, temperHpScale } from "../catalog/temper";
+import { wearStatMultipliers } from "../catalog/weaponCases";
 
 /** Server simulation tick rate (25 TPS, 40 ms per tick). */
 export const SERVER_TPS = 25;
@@ -297,7 +298,7 @@ export function computeTankStats(
  * matching server `Barrel`, `AutoTurret`, `Bullet`, `Drone`, `Trap`, `Rocket`, and `Minion`.
  */
 export function computeWeaponStats(
-    weapon: Pick<LoadoutWeapon, "kind" | "rarity">,
+    weapon: Pick<LoadoutWeapon, "kind" | "rarity" | "wear">,
     talents: readonly string[],
     mode = expedition,
     model: TankModel | null = null,
@@ -378,14 +379,15 @@ export function computeWeaponStats(
     const ramp = torpedo ? torpedoRamp(torpedo, torpedo.reference, bulletAccel * torpedo.start * torpedo.ignitionSec * SERVER_TPS) : 0;
     const scale = torpedo ? torpedo.start + ramp * (torpedo.power - torpedo.start) : def.crucible?.power ?? 1;
     const mobHit = mode === expedition ? def.mobHit : undefined;
-    const damagePerShot = baseDamage * mode.damage[power] * scale * (mobHit?.damage[power] ?? 1);
-    const penetration = baseHp * mode.penetration[power] * scale;
+    const wearMult = wearStatMultipliers(weapon.wear);
+    const damagePerShot = baseDamage * mode.damage[power] * scale * (mobHit?.damage[power] ?? 1) * wearMult.damageMul;
+    const penetration = baseHp * mode.penetration[power] * scale * wearMult.damageMul;
 
     // Compare fire rates at the same travel distance across rarities.
     const rimeCycle = base.rime ? base.rime.hoverSec * SERVER_TPS +
         ((base.rime.minRange + base.rime.range) * 0.5 / Math.max(1, bulletAccel)) * (1 + 1 / base.rime.returnSpeed) : 0;
-    const reloadTicks = def.blades ? def.blades.every : tankReloadTicks * primary.reload /
-        (def.kind === "drone" ? 1 + (talentEffects(talents).rules.hive?.reload ?? 0) / 100 : 1);
+    const reloadTicks = (def.blades ? def.blades.every : tankReloadTicks * primary.reload /
+        (def.kind === "drone" ? 1 + (talentEffects(talents).rules.hive?.reload ?? 0) / 100 : 1)) / wearMult.reloadRateMul;
     const firingPeriod = def.capacitor ? Math.max(reloadTicks, def.capacitor.cells * def.capacitor.interval)
         : def.beast ? def.beast.bite
         : def.rime ? Math.max(reloadTicks, rimeCycle)
@@ -411,7 +413,9 @@ export function computeWeaponStats(
         def.crucible?.range ?? def.split?.range ?? def.slab?.range ?? def.slag?.range ?? def.cinder?.range ?? def.heat?.range ?? def.recast?.range ??
         def.tide?.range ?? def.briar?.range ?? def.fulmin?.range ?? def.rime?.range ?? def.flare?.range ??
         def.acid?.range ?? def.leaf?.range ?? def.pheromone?.range ?? def.brood?.range ??
-        def.sundial?.range ?? def.bandage?.range ?? def.scarab?.range ?? def.hourglass?.range;
+        def.sundial?.range ?? def.bandage?.range ?? def.scarab?.range ?? def.hourglass?.range ??
+        def.frostshard?.range ?? def.voltpulse?.range ?? def.pyrocore?.range ?? def.hydrojet?.range ??
+        def.quakeround?.range ?? def.briarneedle?.range ?? def.galereaver?.range;
     if (reach !== undefined) {
         bulletInitialSpeed = bulletSpeedPerTick = bulletAccel * (def.rail?.cruise ?? 1);
         range = def.mine ? reach : reach * lifetime;
@@ -487,7 +491,8 @@ export function computeWeaponStats(
         def.pin || def.sonic || def.wind || def.capacitor || def.wire || def.torpedo || def.anchor || def.drill || def.mine || def.fog || def.slab ||
         def.tide || def.briar || def.fulmin || def.rime || def.flare ||
         def.acid || def.leaf || def.pheromone || def.brood ||
-        def.sundial || def.bandage || def.scarab || def.hourglass;
+        def.sundial || def.bandage || def.scarab || def.hourglass ||
+        def.frostshard || def.voltpulse || def.pyrocore || def.hydrojet || def.quakeround || def.briarneedle || def.galereaver;
     const wear = strikes ? Math.max(BODY_DAMAGE, square) : square;
     const hits = def.intercept ? 0 : mobHit?.targets ? 1 : def.disc ? Math.min(2, fullHits(penetration / wear)) : fullHits(penetration / wear);
     const shotDamage = damagePerShot * (def.draw?.damage ?? def.rail?.cruise ?? 1) * hits;

@@ -65,6 +65,7 @@ export const FIRE_POINTS: Readonly<Record<WeaponId, number>> = {
     tidelance: 8, briarburst: 7, fulminator: 8, rimewheel: 7, sunflare: 9,
     acidsprayer: 7, leafblade: 7, pheromone: 6, broodcannon: 8,
     sundial: 8, bandage: 7, scarabgun: 7, hourglass: 9,
+    frostshard: 7, voltpulse: 7, pyrocore: 8, hydrojet: 7, quakeround: 8, briarneedle: 6, galereaver: 7,
 };
 
 /** The rarity that counts for the damage of a weapon. That of a Thruster goes into its thrust alone. */

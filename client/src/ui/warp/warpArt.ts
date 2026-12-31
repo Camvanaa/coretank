@@ -1,4 +1,4 @@
-import type { CoreId, WarpBannerId } from "../../../../shared/src";
+import type { CaseDropTier, CoreId, WarpBannerId } from "../../../../shared/src";
 
 export interface BannerArtLabels {
     readonly behemoth: string;
@@ -1414,5 +1414,692 @@ export function paintWarpTunnelCeremony(
         ctx.fillRect(0, 0, w, h);
     }
 
+    ctx.restore();
+}
+
+/** Crisp flat-vector bronze ordnance crate icon for Primal Arsenal Case I (42x42 .cw-rail-emblem). */
+export function buildCaseRailIconSvg(): string {
+    return [
+        `<svg viewBox="0 0 42 42" width="34" height="34" aria-hidden="true">`,
+        `<rect x="4" y="8" width="34" height="26" rx="4" fill="#6c573b" stroke="#2e2826" stroke-width="2.8" stroke-linejoin="round"/>`,
+        `<rect x="7" y="11" width="28" height="20" rx="2.5" fill="#886f4d" stroke="#4e3e29" stroke-width="2"/>`,
+        `<line x1="7" y1="21" x2="35" y2="21" stroke="#2e2826" stroke-width="2.6"/>`,
+        `<rect x="15" y="16" width="12" height="10" rx="2" fill="#ffe869" stroke="#8f6b18" stroke-width="2.2"/>`,
+        `<circle cx="21" cy="21" r="2.6" fill="#2e2826"/>`,
+        `<rect x="10" y="7" width="5" height="5" rx="1" fill="#b79b73" stroke="#4e3e29" stroke-width="1.6"/>`,
+        `<rect x="27" y="7" width="5" height="5" rx="1" fill="#b79b73" stroke="#4e3e29" stroke-width="1.6"/>`,
+        `<rect x="10" y="30" width="5" height="5" rx="1" fill="#b79b73" stroke="#4e3e29" stroke-width="1.6"/>`,
+        `<rect x="27" y="30" width="5" height="5" rx="1" fill="#b79b73" stroke="#4e3e29" stroke-width="1.6"/>`,
+        `</svg>`,
+    ].join("");
+}
+
+/** Miniature flat-vector elemental barrel silhouette resting inside the opened First Forge Ordnance Crate. */
+function crateBarrelSvg(
+    x: number,
+    y: number,
+    accent: string,
+    accentInk: string,
+    style: "ice" | "volt" | "fire" | "water" | "earth" | "grass" | "wind",
+): string {
+    const tip =
+        style === "ice"
+            ? `<polygon points="18,-8 31,-4 31,4 18,8" fill="${accent}" stroke="${accentInk}" stroke-width="2.4" stroke-linejoin="round"/>`
+            : style === "volt"
+              ? `<rect x="10" y="-7.5" width="5" height="15" rx="1.5" fill="${accent}" stroke="${accentInk}" stroke-width="2"/><rect x="19" y="-7.5" width="5" height="15" rx="1.5" fill="${accent}" stroke="${accentInk}" stroke-width="2"/><rect x="26" y="-5" width="6" height="10" rx="1.5" fill="#ffe869" stroke="#8f6b18" stroke-width="1.8"/>`
+              : style === "fire"
+                ? `<polygon points="16,-7 30,-11 30,11 16,7" fill="${accent}" stroke="${accentInk}" stroke-width="2.4" stroke-linejoin="round"/>`
+                : style === "water"
+                  ? `<rect x="12" y="-4.5" width="22" height="9" rx="2" fill="${accent}" stroke="${accentInk}" stroke-width="2.2"/><rect x="18" y="-8.5" width="6" height="17" rx="1.5" fill="#b9ecff" stroke="${accentInk}" stroke-width="1.8"/>`
+                  : style === "earth"
+                    ? `<rect x="15" y="-9.5" width="14" height="19" rx="2" fill="${accent}" stroke="${accentInk}" stroke-width="2.4"/><rect x="27" y="-6.5" width="5" height="13" rx="1" fill="#ffe869" stroke="#8f6b18" stroke-width="1.8"/>`
+                    : style === "grass"
+                      ? `<polygon points="16,-9 31,-5 22,0 31,5 16,9" fill="${accent}" stroke="${accentInk}" stroke-width="2.2" stroke-linejoin="round"/>`
+                      : `<polygon points="14,-9 28,-10 33,0 28,10 14,9" fill="${accent}" stroke="${accentInk}" stroke-width="2.2" stroke-linejoin="round"/>`;
+    return [
+        `<g transform="translate(${x},${y})">`,
+        `<rect x="-26" y="-12" width="62" height="24" rx="3" fill="#231e1c" stroke="#4e3e29" stroke-width="2"/>`,
+        // Barrel breech & receiver with gilded FN trim strip
+        `<rect x="-21" y="-6.5" width="40" height="13" rx="2" fill="#8b949e" stroke="#444b54" stroke-width="2.4"/>`,
+        `<rect x="-15" y="-3.5" width="14" height="7" rx="1.5" fill="#ffe869" stroke="#9e7619" stroke-width="1.6"/>`,
+        `<circle cx="-18" cy="0" r="3" fill="${accent}" stroke="${accentInk}" stroke-width="1.5"/>`,
+        tip,
+        `</g>`,
+    ].join("");
+}
+
+/**
+ * Full-bleed flat-vector in-game map diorama for Primal Arsenal Case I:
+ * First Forge Ordnance Vault & Proof Range (原炉外廊 · 军械试射台).
+ * Directly shares palette, line weights, architectural landmarks, and battlefield storytelling with
+ * buildCondorBannerSvg / buildMaulerBannerSvg / buildStandardBannerSvg:
+ * kiln-stone foundry floor (#776f6a), narrow-gauge rail tracks, molten quenching channel (#d9602b/#ffa53a),
+ * riveted cast-iron corner bastions with swinging crane & sluice wheel, proof-range target polygons,
+ * and an opened heavy bronze ordnance vault crate showcasing all 7 detailed elemental barrels + live test-fire!
+ */
+export function buildCaseBannerSvg(): string {
+    const cx = 602;
+    const cy = 342;
+    const tx = 758;
+    const ty = 152;
+
+    const railSleepers: string[] = [];
+    for (let i = 0; i < 12; i++) {
+        const t = i / 11;
+        const sx = r2(344 + t * 140);
+        const sy = r2(560 - t * 520);
+        railSleepers.push(
+            `<rect x="${r2(sx - 20)}" y="${r2(sy - 4)}" width="40" height="8" rx="1.5" transform="rotate(-75 ${sx} ${sy})" fill="#3c2820"/>`,
+        );
+    }
+
+    const dialTicks: string[] = [];
+    for (let i = 0; i < 16; i++) {
+        const a = (i * TAU) / 16;
+        const r0 = i % 2 === 0 ? 124 : 130;
+        const r1 = 142;
+        dialTicks.push(
+            `<line x1="${r2(Math.cos(a) * r0)}" y1="${r2(Math.sin(a) * r0)}" x2="${r2(Math.cos(a) * r1)}" y2="${r2(Math.sin(a) * r1)}" stroke="${i % 4 === 0 ? "#ffe869" : "#6c573b"}" stroke-width="${i % 4 === 0 ? 3.4 : 2.2}" stroke-linecap="round"/>`,
+        );
+    }
+
+    const valveSpokes: string[] = [];
+    for (let i = 0; i < 6; i++) {
+        const a = (i * TAU) / 6;
+        valveSpokes.push(`M0 0L${r2(Math.cos(a) * 26)} ${r2(Math.sin(a) * 26)}`);
+    }
+
+    return `<svg class="cw-art-svg" viewBox="0 0 840 600" preserveAspectRatio="xMaxYMid slice" aria-hidden="true" focusable="false">
+  <!-- First Forge matte kiln-stone ordnance floor (#776f6a) + weathered proof-bay slabs -->
+  <rect width="840" height="600" fill="#776f6a"/>
+  <polygon points="180,0 530,0 430,600 180,600" fill="#6f6761"/>
+  <polygon points="500,0 840,0 840,290 590,340" fill="#6b625c"/>
+  ${svgGridLines(840, 600, 44, "rgba(36,26,22,0.09)")}
+
+  <!-- Narrow-Gauge Ordnance Supply Railway running along the west foundry corridor -->
+  <g>
+    ${railSleepers.join("")}
+    <line x1="330" y1="572" x2="476" y2="28" stroke="#2e2826" stroke-width="8"/>
+    <line x1="330" y1="572" x2="476" y2="28" stroke="#857b74" stroke-width="3"/>
+    <line x1="360" y1="580" x2="506" y2="36" stroke="#2e2826" stroke-width="8"/>
+    <line x1="360" y1="580" x2="506" y2="36" stroke="#857b74" stroke-width="3"/>
+  </g>
+
+  <!-- Proof-Range Firing Lane Slab stretching diagonally from Ordnance Turntable to Target Pit -->
+  <g transform="translate(680,248) rotate(-50.6)">
+    <rect x="-152" y="-44" width="304" height="88" rx="6" fill="#514945" stroke="#2e2826" stroke-width="4.2"/>
+    <rect x="-144" y="-36" width="288" height="72" rx="4" fill="#675e59"/>
+    <line x1="-130" y1="0" x2="130" y2="0" stroke="#9f845e" stroke-width="3" stroke-dasharray="16 12"/>
+    <rect x="-144" y="-42" width="288" height="6" fill="#886f4d"/>
+    <rect x="-144" y="36" width="288" height="6" fill="#886f4d"/>
+  </g>
+
+  <!-- Molten Alloy Quenching Trough along SE edge (firstforgeLandmarks.ts pouring runner) -->
+  <g>
+    <path d="M510,590 L618,512 L714,512 L836,418" fill="none" stroke="#4e3e29" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M510,590 L618,512 L714,512 L836,418" fill="none" stroke="#6c573b" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M510,590 L618,512 L714,512 L836,418" fill="none" stroke="#d9602b" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M510,590 L618,512 L714,512 L836,418" fill="none" stroke="#ffa53a" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path class="cw-svg-molten-flow" d="M510,590 L618,512 L714,512 L836,418" fill="none" stroke="#ffe07a" stroke-width="4" stroke-dasharray="18 22" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Armored Proof-Range Target Pit & Authentic CoreTank Target Polygons (NE corner) -->
+  <g transform="translate(${tx},${ty})">
+    <polygon points="${polyPoints(0, 0, 68, 8, 22.5)}" fill="#443934" stroke="#2e2826" stroke-width="4.5" stroke-linejoin="round"/>
+    <circle r="54" fill="#59504b" stroke="#886f4d" stroke-width="3"/>
+    <circle class="cw-svg-impact" r="46" fill="none" stroke="#ffe869" stroke-width="3.6"/>
+    <circle r="38" fill="none" stroke="#b79b73" stroke-width="2.5" stroke-dasharray="10 8"/>
+    <!-- Authentic CoreTank Alpha Pentagon + flank Square & Triangle proof targets -->
+    <polygon points="${polyPoints(0, 0, 26, 5, -18)}" fill="#768dfc" stroke="#5869bd" stroke-width="4.4" stroke-linejoin="round"/>
+    <polygon points="${polyPoints(0, 0, 14, 5, -18)}" fill="#8fa3ff"/>
+    <polygon points="${polyPoints(-44, -22, 13, 4, 24)}" fill="#ffe869" stroke="#bfae4e" stroke-width="3.4" stroke-linejoin="round"/>
+    <polygon points="${polyPoints(40, 32, 12, 3, -15)}" fill="#fc7677" stroke="#bd5859" stroke-width="3.4" stroke-linejoin="round"/>
+    <polygon class="cw-svg-spark-twinkle" points="${starPoints(-24, 18, 11, 0.34, 4, 0)}" fill="#ffe869" stroke="#bf9f38" stroke-width="2"/>
+    <polygon class="cw-svg-spark-twinkle" points="${starPoints(26, -24, 9, 0.34, 4, 0)}" fill="#7be0f2" stroke="#4f99a8" stroke-width="1.8"/>
+  </g>
+
+  <!-- Cast-Bronze Calibration Turntable beneath the Opened Ordnance Crate -->
+  <g transform="translate(${cx},${cy})">
+    <polygon points="${polyPoints(0, 0, 162, 12, 15)}" fill="#4e3e29" stroke="#2e2826" stroke-width="5" stroke-linejoin="round"/>
+    <polygon points="${polyPoints(0, 0, 152, 12, 15)}" fill="#6c573b"/>
+    <circle r="144" fill="#514945" stroke="#886f4d" stroke-width="3.5"/>
+    <g class="cw-svg-spin-slow">
+      ${dialTicks.join("")}
+      <path d="${arcPlatePath(0, 0, 146, 155, -28, 28)}" fill="#ffe869" stroke="#8f6b18" stroke-width="2.6" stroke-linejoin="round"/>
+      <path d="${arcPlatePath(0, 0, 146, 155, 152, 208)}" fill="#ffe869" stroke="#8f6b18" stroke-width="2.6" stroke-linejoin="round"/>
+    </g>
+    <circle r="120" fill="#3e3734" stroke="#2e2826" stroke-width="3.5"/>
+  </g>
+
+  <!-- Calibration Laser Tracer & Pulse Rings shooting from Prototype Barrel toward Target Pit -->
+  <line x1="${cx}" y1="${cy}" x2="${tx}" y2="${ty}" stroke="#8f6b18" stroke-width="7.5" stroke-linecap="round"/>
+  <line class="cw-svg-dash-flow" x1="${cx}" y1="${cy}" x2="${tx}" y2="${ty}" stroke="#ffe869" stroke-width="3.8" stroke-dasharray="16 12" stroke-linecap="round"/>
+  <g transform="translate(${cx},${cy}) rotate(-50.6)">
+    <g transform="translate(116,0)">
+      <g class="cw-svg-sonic-1">
+        <path d="M-10,-26 Q14,0 -10,26" fill="none" stroke="#7be0f2" stroke-width="5" stroke-linecap="round"/>
+      </g>
+    </g>
+    <g transform="translate(158,0)">
+      <g class="cw-svg-sonic-2">
+        <path d="M-8,-20 Q12,0 -8,20" fill="none" stroke="#ffe869" stroke-width="4.4" stroke-linecap="round"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- CENTERPIECE: Opened Armored First Forge Ordnance Vault Crate displaying 7 Real Elemental Barrels -->
+  <g transform="translate(${cx},${cy}) rotate(-22)">
+    <!-- Twin Slid-Open Heavy Bronze Blast Doors on Hydraulic Rails -->
+    <g>
+      <!-- Upper Door Lid (slid back-up) -->
+      <rect x="-112" y="-122" width="224" height="36" rx="5" fill="#6c573b" stroke="#2e2826" stroke-width="4.5"/>
+      <rect x="-102" y="-114" width="204" height="20" rx="3" fill="#886f4d"/>
+      <rect x="-62" y="-112" width="124" height="16" rx="2" fill="#4e3e29"/>
+      <rect x="-24" y="-110" width="48" height="12" rx="2" fill="#ffe869" stroke="#8f6b18" stroke-width="2.2"/>
+      <!-- Lower Door Lid (slid forward-down) -->
+      <rect x="-112" y="86" width="224" height="36" rx="5" fill="#6c573b" stroke="#2e2826" stroke-width="4.5"/>
+      <rect x="-102" y="94" width="204" height="20" rx="3" fill="#886f4d"/>
+      <rect x="-62" y="96" width="124" height="16" rx="2" fill="#4e3e29"/>
+      <rect x="-24" y="98" width="48" height="12" rx="2" fill="#ffe869" stroke="#8f6b18" stroke-width="2.2"/>
+      <!-- Hydraulic Brass Guide Rods -->
+      <rect x="-92" y="-92" width="12" height="184" rx="3" fill="#b79b73" stroke="#4e3e29" stroke-width="2.6"/>
+      <rect x="80" y="-92" width="12" height="184" rx="3" fill="#b79b73" stroke="#4e3e29" stroke-width="2.6"/>
+    </g>
+
+    <!-- Main Armored Crate Chassis & Recessed Foam Vault Tray -->
+    <rect x="-126" y="-88" width="252" height="176" rx="10" fill="#4e3e29" stroke="#2e2826" stroke-width="5.5"/>
+    <rect x="-116" y="-78" width="232" height="156" rx="7" fill="#6c573b" stroke="#3c2f1f" stroke-width="3"/>
+    <rect x="-106" y="-68" width="212" height="136" rx="5" fill="#2d2928" stroke="#886f4d" stroke-width="2.8"/>
+
+    <!-- Corner Brass Bolted Gusset Plates -->
+    <circle cx="-111" cy="-73" r="4.5" fill="#ffe869" stroke="#8f6b18" stroke-width="1.8"/>
+    <circle cx="111" cy="-73" r="4.5" fill="#ffe869" stroke="#8f6b18" stroke-width="1.8"/>
+    <circle cx="-111" cy="73" r="4.5" fill="#ffe869" stroke="#8f6b18" stroke-width="1.8"/>
+    <circle cx="111" cy="73" r="4.5" fill="#ffe869" stroke="#8f6b18" stroke-width="1.8"/>
+
+    <!-- 6 Flank Elemental Barrels Seated in Precision Cradles (3 Top Row + 3 Bottom Row) -->
+    ${crateBarrelSvg(-68, -42, "#7be0f2", "#3a8999", "ice")}
+    ${crateBarrelSvg(0, -42, "#a970ff", "#5c3499", "volt")}
+    ${crateBarrelSvg(68, -42, "#e6553a", "#8a2816", "fire")}
+    ${crateBarrelSvg(-68, 42, "#29b6ff", "#115e8a", "water")}
+    ${crateBarrelSvg(0, 42, "#6ab845", "#34631e", "grass")}
+    ${crateBarrelSvg(68, 42, "#48c9a9", "#1d6e5a", "wind")}
+
+    <!-- Center Elevated Brass Inspection Cradle + Hero Factory-New Gilded Cannon -->
+    <rect x="-98" y="-21" width="196" height="42" rx="5" fill="#3a322d" stroke="#ffe869" stroke-width="3"/>
+    <g class="cw-svg-hero-bob">
+      <!-- Oversized Hero Prototype Limited Barrel (Gilded FN Edition) -->
+      <rect x="-78" y="-12" width="114" height="24" rx="3" fill="#9ea8b3" stroke="#3c434b" stroke-width="4"/>
+      <rect x="-62" y="-7.5" width="44" height="15" rx="2" fill="#ffe869" stroke="#9e7619" stroke-width="2.6"/>
+      <rect x="-10" y="-9.5" width="16" height="19" rx="2" fill="#7be0f2" stroke="#3a8999" stroke-width="2.6"/>
+      <rect x="14" y="-9.5" width="14" height="19" rx="2" fill="#ff9f38" stroke="#9c5411" stroke-width="2.6"/>
+      <!-- Flared Armored Gold-Trimmed Muzzle Brake -->
+      <polygon points="34,-14 78,-19 88,0 78,19 34,14" fill="#d9a438" stroke="#755209" stroke-width="3.8" stroke-linejoin="round"/>
+      <polygon points="48,-8 74,-10 80,0 74,10 48,8" fill="#ffe869"/>
+      <circle cx="-68" cy="0" r="5" fill="#00b2e1" stroke="#006e8c" stroke-width="2.2"/>
+    </g>
+  </g>
+
+  <!-- First Forge Cast-Iron Corner Bastions + Swinging Ordnance Crane (NE) & Sluice Wheel (SE) -->
+  <g>
+    <polygon points="736,-10 850,-10 850,82 778,82 736,40" fill="#514945" stroke="#2e2826" stroke-width="7" stroke-linejoin="round"/>
+    <g transform="translate(804,36)">
+      <polygon points="${polyPoints(0, 0, 32, 8, 22.5)}" fill="#4e3e29" stroke="#2e2826" stroke-width="3.6" stroke-linejoin="round"/>
+      <circle r="24" fill="#886f4d"/>
+      <g class="cw-svg-crane-sway">
+        <rect x="-64" y="-6.5" width="72" height="13" rx="3" fill="#7a5646" stroke="#2e2826" stroke-width="3"/>
+        <circle cx="-56" cy="0" r="8.5" fill="#ffe869" stroke="#8f6b18" stroke-width="2.4"/>
+      </g>
+      <circle r="10" fill="#b79b73" stroke="#4e3e29" stroke-width="2.5"/>
+    </g>
+  </g>
+  <g>
+    <polygon points="730,610 850,610 850,502 772,502 730,544" fill="#514945" stroke="#2e2826" stroke-width="7" stroke-linejoin="round"/>
+    <g transform="translate(800,554)">
+      <polygon points="${polyPoints(0, 0, 34, 8, 22.5)}" fill="#4e3e29" stroke="#2e2826" stroke-width="3.6" stroke-linejoin="round"/>
+      <circle r="26" fill="#886f4d"/>
+      <g class="cw-svg-spin-slow">
+        <path d="${valveSpokes.join(" ")}" stroke="#3e3734" stroke-width="4" stroke-linecap="round"/>
+      </g>
+      <circle r="8.5" fill="#b79b73" stroke="#4e3e29" stroke-width="2.4"/>
+    </g>
+  </g>
+
+  <!-- Floating CoreTank Forge Sparks & Ambient Embers -->
+  <g class="cw-svg-ember-a">
+    <rect x="520" y="218" width="7" height="7" rx="1.5" transform="rotate(20 523 221)" fill="#ffe07a"/>
+    <rect x="708" y="458" width="7" height="7" rx="1.5" transform="rotate(-18 711 461)" fill="#ffa53a"/>
+    <rect x="652" y="182" width="6" height="6" rx="1.5" transform="rotate(35 655 185)" fill="#7be0f2"/>
+  </g>
+  <g class="cw-svg-ember-b">
+    <rect x="620" y="492" width="7" height="7" rx="1.5" transform="rotate(42 623 495)" fill="#ffa53a"/>
+    <rect x="466" y="408" width="6" height="6" rx="1.5" transform="rotate(14 469 411)" fill="#ffe07a"/>
+    <rect x="782" y="346" width="6" height="6" rx="1.5" transform="rotate(-28 785 349)" fill="#d9602b"/>
+  </g>
+</svg>`;
+}
+
+export interface CaseSpark {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    size: number;
+    rot: number;
+    vrot: number;
+    life: number;
+    maxLife: number;
+    fill: string;
+    stroke: string;
+    sides: 3 | 4;
+}
+
+const CASE_TIER_PALETTE: Readonly<Record<CaseDropTier, { fill: string; stroke: string; accent: string }>> = {
+    gold: { fill: "#ffe869", stroke: "#c6861c", accent: "#f5a623" },
+    red: { fill: "#ff4d5a", stroke: "#b0232e", accent: "#ff9a9a" },
+    purple: { fill: "#c278ff", stroke: "#7d3ec4", accent: "#ff2b75" },
+    blue: { fill: "#5a9fdb", stroke: "#31699c", accent: "#7be0f2" },
+};
+
+/**
+ * Act 1 of CS Case Opening (0..1): Armored First Forge Ordnance Vault unseals with
+ * bronze clamp release, shock recoil, and dual steel blast shutters sliding apart to expose the reel.
+ */
+export function paintCaseUnsealCeremony(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    progress: number,
+    bestTier: CaseDropTier,
+): void {
+    const p = Math.max(0, Math.min(1, progress));
+    const pal = CASE_TIER_PALETTE[bestTier];
+    const shake = p > 0.32 && p < 0.48 ? (1 - (p - 0.32) / 0.16) * 7 : 0;
+    const sx = shake ? Math.sin(p * 320) * shake : 0;
+    const sy = shake ? Math.cos(p * 260) * shake : 0;
+    const cx = w * 0.5 + sx;
+    const cy = h * 0.5 + sy;
+
+    ctx.save();
+    // Neutral CoreTank workshop backdrop (#22262c / #2b313a)
+    ctx.fillStyle = "#22262c";
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.045)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    for (let x = 24; x < w; x += 44) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+    }
+    for (let y = 24; y < h; y += 44) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+    }
+    ctx.stroke();
+
+    // Illuminated interior slit widening as blast shutters open
+    const openT = Math.max(0, Math.min(1, (p - 0.36) / 0.64));
+    const openEase = 1 - Math.pow(1 - openT, 3.2);
+    const gapHalf = openEase * (h * 0.54);
+
+    // Expanding horizontal bronze-gold energy bar behind opening shutters
+    if (p > 0.25) {
+        const beamH = 14 + openEase * 170;
+        ctx.fillStyle = "#2e353f";
+        ctx.fillRect(0, cy - beamH * 0.5, w, beamH);
+        ctx.fillStyle = pal.fill;
+        ctx.fillRect(0, cy - beamH * 0.5, w, 5);
+        ctx.fillRect(0, cy + beamH * 0.5 - 5, w, 5);
+    }
+
+    // Upper & Lower Heavy Cast-Steel Blast Shutters
+    const drawShutter = (isTop: boolean) => {
+        const edgeY = isTop ? cy - gapHalf : cy + gapHalf;
+        const shH = h * 0.65;
+        const topY = isTop ? edgeY - shH : edgeY;
+        ctx.save();
+        ctx.fillStyle = "#38404a";
+        ctx.fillRect(-16, topY, w + 32, shH);
+        // Bronze industrial trim strip along meeting edge
+        const trimY = isTop ? edgeY - 22 : edgeY;
+        ctx.fillStyle = "#6c573b";
+        ctx.fillRect(-16, trimY, w + 32, 22);
+        // Crisp diagonal hazard stripes along the bronze lip
+        ctx.fillStyle = "#4e3e29";
+        for (let hx = -32; hx < w + 40; hx += 36) {
+            ctx.beginPath();
+            ctx.moveTo(hx, trimY);
+            ctx.lineTo(hx + 16, trimY);
+            ctx.lineTo(hx + 4, trimY + 22);
+            ctx.lineTo(hx - 12, trimY + 22);
+            ctx.closePath();
+            ctx.fill();
+        }
+        ctx.fillStyle = "#1b1f24";
+        ctx.fillRect(-16, isTop ? edgeY - 4 : edgeY, w + 32, 4);
+        ctx.restore();
+    };
+    drawShutter(true);
+    drawShutter(false);
+
+    // Central Hexagonal Bronze Locking Clasp retracting outward before shutters part
+    if (openT < 0.7) {
+        const retract = Math.min(1, p / 0.36);
+        const claspAlpha = 1 - Math.max(0, (openT - 0.15) / 0.55);
+        const slideX = Math.pow(retract, 2.2) * 34 + openEase * 140;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, claspAlpha);
+        // Left & right sliding steel clamp jaws
+        for (const dir of [-1, 1] as const) {
+            ctx.fillStyle = "#886f4d";
+            ctx.strokeStyle = "#2e2826";
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.roundRect(cx + dir * (20 + slideX) - (dir < 0 ? 64 : 0), cy - 22, 64, 44, 6);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = "#ffe869";
+            ctx.fillRect(cx + dir * (28 + slideX) - (dir < 0 ? 18 : 0), cy - 10, 18, 20);
+        }
+        // Central rotating key tumbler star
+        drawFlatStar(ctx, cx, cy, 34 * (1 - openEase * 0.4), p * 4.5, "#ffe869", "#8f6b18", 4);
+        ctx.restore();
+    }
+
+    // Release impact shockwave ring at clasp unlock (p = 0.34..0.75)
+    if (p >= 0.34 && p <= 0.78) {
+        const sp = (p - 0.34) / 0.44;
+        const sr = 28 + (1 - Math.pow(1 - sp, 3)) * Math.min(w, h) * 0.52;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - sp);
+        ctx.beginPath();
+        ctx.arc(cx, cy, sr, 0, TAU);
+        ctx.strokeStyle = pal.fill;
+        ctx.lineWidth = 9 * (1 - sp * 0.6);
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    ctx.restore();
+}
+
+/**
+ * Act 2 live 60fps Canvas backdrop behind the CS Roulette viewport:
+ * Velocity-synced conveyor grid, tension rails, metallic forge sparks emitted on tile ticks,
+ * and winning lock-on shockwave + 16-ray sunburst impact before Spotlight Reveal.
+ */
+export function paintCaseReelBackdrop(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    scrollPx: number,
+    activeTier: CaseDropTier,
+    lockProgress: number,
+    sparks: readonly CaseSpark[],
+): void {
+    const pal = CASE_TIER_PALETTE[activeTier];
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+
+    ctx.save();
+    ctx.fillStyle = "#22262c";
+    ctx.fillRect(0, 0, w, h);
+
+    // Velocity-synced foundry grid scrolling horizontally behind the reel
+    const step = 48;
+    const offX = -((scrollPx * 0.35) % step);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.045)";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    for (let x = offX; x < w + step; x += step) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+    }
+    for (let y = 24; y < h; y += step) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+    }
+    ctx.stroke();
+
+    // Upper & lower riveted foundry chamber walls framing the conveyor bay
+    const wallH = Math.max(44, cy - 152);
+    ctx.fillStyle = "#2b313a";
+    ctx.fillRect(0, 0, w, wallH);
+    ctx.fillRect(0, h - wallH, w, wallH);
+    ctx.fillStyle = "#38404a";
+    ctx.fillRect(0, wallH - 14, w, 14);
+    ctx.fillRect(0, h - wallH, w, 14);
+    ctx.fillStyle = "#1b1f24";
+    ctx.fillRect(0, wallH - 3, w, 3);
+    ctx.fillRect(0, h - wallH, w, 3);
+
+    // Subtle bronze calibration marks along chamber walls
+    ctx.fillStyle = "#4e3e29";
+    for (let x = 28; x < w - 20; x += 96) {
+        ctx.fillRect(x, wallH - 10, 36, 5);
+        ctx.fillRect(x, h - wallH + 5, 36, 5);
+    }
+
+    // Industrial horizontal conveyor structural girders framing the reel viewport cleanly (zero overlap with header/skip)
+    const bandTop = cy - 92;
+    const bandBot = cy + 92;
+    ctx.fillStyle = "#2b313a";
+    ctx.fillRect(0, bandTop, w, bandBot - bandTop);
+    ctx.fillStyle = "#1b1f24";
+    ctx.fillRect(0, bandTop - 4, w, 4);
+    ctx.fillRect(0, bandBot, w, 4);
+
+    // Moving bronze chevron ticks along top & bottom girders
+    const chevStep = 64;
+    const chevOff = -((scrollPx * 0.6) % chevStep);
+    ctx.fillStyle = "#38404a";
+    for (let x = chevOff - chevStep; x < w + chevStep; x += chevStep) {
+        ctx.fillRect(x, bandTop + 4, 28, 5);
+        ctx.fillRect(x, bandBot - 9, 28, 5);
+    }
+
+    // Active tier accent rails flanking the center needle
+    ctx.fillStyle = pal.fill;
+    ctx.fillRect(cx - 120, bandTop - 4, 240, 4);
+    ctx.fillRect(cx - 120, bandBot, 240, 4);
+
+    // Lock-on Climax: expanding flat sunburst + shockwave + crisp white-gold flash
+    if (lockProgress > 0) {
+        const lp = Math.min(1, lockProgress);
+        const ease = 1 - Math.pow(1 - lp, 3);
+        const diag = Math.hypot(w, h) * 0.58;
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(lp * 0.9);
+        ctx.globalAlpha = Math.min(0.28, lp * 0.35);
+        const rays = activeTier === "gold" ? 16 : 10;
+        for (let i = 0; i < rays; i++) {
+            const a = (i * TAU) / rays;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(Math.cos(a - 0.065) * diag, Math.sin(a - 0.065) * diag);
+            ctx.lineTo(Math.cos(a + 0.065) * diag, Math.sin(a + 0.065) * diag);
+            ctx.closePath();
+            ctx.fillStyle = i % 2 === 0 ? pal.fill : pal.accent;
+            ctx.fill();
+        }
+        ctx.restore();
+
+        // Dual flat-vector shockwave rings
+        for (let rIdx = 0; rIdx < 2; rIdx++) {
+            const rp = Math.max(0, Math.min(1, lp * 1.15 - rIdx * 0.14));
+            if (rp <= 0) continue;
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, 1 - rp);
+            ctx.beginPath();
+            ctx.arc(cx, cy, 36 + ease * diag * (0.85 - rIdx * 0.16), 0, TAU);
+            ctx.strokeStyle = rIdx === 0 ? pal.fill : "#ffffff";
+            ctx.lineWidth = (10 - rIdx * 3) * (1 - rp * 0.5);
+            ctx.stroke();
+            ctx.restore();
+        }
+    }
+
+    // Live flat-vector forge spark polygons emitted from needle crossings
+    for (const sp of sparks) {
+        const t = sp.life / sp.maxLife;
+        if (t >= 1) continue;
+        const alpha = Math.max(0, 1 - t * t);
+        const sz = sp.size * (1 - t * 0.4);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(sp.x, sp.y);
+        ctx.rotate(sp.rot);
+        ctx.beginPath();
+        for (let v = 0; v < sp.sides; v++) {
+            const va = (v * TAU) / sp.sides;
+            const px = Math.cos(va) * sz;
+            const py = Math.sin(va) * sz;
+            if (v === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fillStyle = sp.fill;
+        ctx.fill();
+        ctx.strokeStyle = sp.stroke;
+        ctx.lineWidth = 2;
+        ctx.lineJoin = "round";
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    // Final crisp aperture flash right before Spotlight enters
+    if (lockProgress > 0.78) {
+        const fl = (lockProgress - 0.78) / 0.22;
+        ctx.fillStyle =
+            activeTier === "gold"
+                ? `rgba(255, 248, 214, ${Math.min(0.92, fl)})`
+                : `rgba(255, 255, 255, ${Math.min(0.85, fl)})`;
+        ctx.fillRect(0, 0, w, h);
+    }
+
+    ctx.restore();
+}
+
+/**
+ * 3->1 CS Trade-Up Forge Convergence Ceremony (0..1):
+ * Three elemental contract prisms orbit and converge inward along bronze First Forge crucible
+ * channels, colliding at p=0.60 with molten impact rings and a 16-ray gold reveal flash!
+ */
+export function paintTradeUpForgeCeremony(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    progress: number,
+): void {
+    const p = Math.max(0, Math.min(1, progress));
+    const shake = p > 0.56 && p < 0.74 ? (1 - (p - 0.56) / 0.18) * 9 : 0;
+    const cx = w * 0.5 + (shake ? Math.sin(p * 360) * shake : 0);
+    const cy = h * 0.5 + (shake ? Math.cos(p * 290) * shake : 0);
+    const minDim = Math.min(w, h);
+    const diag = Math.hypot(w, h) * 0.6;
+
+    ctx.save();
+    ctx.fillStyle = "#22262c";
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.045)";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    for (let x = 24; x < w; x += 44) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+    }
+    for (let y = 24; y < h; y += 44) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+    }
+    ctx.stroke();
+
+    // Central First Forge Bronze Anvil Ring
+    drawOctagon(ctx, cx, cy, minDim * 0.34, p * 0.8, "#1b1f24", "#886f4d", 5);
+    drawOctagon(ctx, cx, cy, minDim * 0.24, -p * 1.3, "#1b1f24", "#ffe869", 3.5);
+
+    // Phase 1 (0..0.60): 3 Input Contract Prisms spiraling inward
+    if (p < 0.64) {
+        const conv = Math.min(1, p / 0.58);
+        const rad = (1 - Math.pow(conv, 2.2)) * minDim * 0.36;
+        const cols = ["#7be0f2", "#a970ff", "#ff9f38"];
+        const inks = ["#3a8999", "#5c3499", "#9c5411"];
+        for (let i = 0; i < 3; i++) {
+            const a = (i * TAU) / 3 + p * 6.5;
+            const px = cx + Math.cos(a) * rad;
+            const py = cy + Math.sin(a) * rad;
+            // Energy tether to forge heart
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.lineTo(px, py);
+            ctx.strokeStyle = cols[i];
+            ctx.lineWidth = 4;
+            ctx.stroke();
+
+            ctx.save();
+            ctx.translate(px, py);
+            ctx.rotate(a);
+            ctx.beginPath();
+            for (let v = 0; v < 6; v++) {
+                const va = (v * TAU) / 6;
+                const vx = Math.cos(va) * 20;
+                const vy = Math.sin(va) * 20;
+                if (v === 0) ctx.moveTo(vx, vy);
+                else ctx.lineTo(vx, vy);
+            }
+            ctx.closePath();
+            ctx.fillStyle = cols[i];
+            ctx.fill();
+            ctx.strokeStyle = inks[i];
+            ctx.lineWidth = 3.5;
+            ctx.stroke();
+            ctx.restore();
+        }
+    }
+
+    // Phase 2 (0.58..1.00): Molten Forge Impact Burst + 16-Ray Gold Sunburst
+    if (p >= 0.56) {
+        const bp = (p - 0.56) / 0.44;
+        const ease = 1 - Math.pow(1 - bp, 3);
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(bp * 1.1);
+        ctx.globalAlpha = Math.min(0.35, bp * 0.6);
+        for (let i = 0; i < 16; i++) {
+            const a = (i * TAU) / 16;
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(Math.cos(a - 0.065) * diag, Math.sin(a - 0.065) * diag);
+            ctx.lineTo(Math.cos(a + 0.065) * diag, Math.sin(a + 0.065) * diag);
+            ctx.closePath();
+            ctx.fillStyle = i % 2 === 0 ? "#ffe869" : "#f5a623";
+            ctx.fill();
+        }
+        ctx.restore();
+
+        for (let k = 0; k < 2; k++) {
+            const rp = Math.max(0, Math.min(1, bp * 1.2 - k * 0.14));
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, 1 - rp);
+            ctx.beginPath();
+            ctx.arc(cx, cy, 24 + ease * diag * (0.9 - k * 0.18), 0, TAU);
+            ctx.strokeStyle = k === 0 ? "#ffe869" : "#ffa53a";
+            ctx.lineWidth = 10 * (1 - rp * 0.5);
+            ctx.stroke();
+            ctx.restore();
+        }
+    }
+
+    const starScale = p < 0.58 ? 22 + (p / 0.58) * 26 : 48 + Math.pow((p - 0.58) / 0.42, 2) * minDim * 0.36;
+    drawFlatStar(ctx, cx, cy, starScale, p * 3.5, "#ffe869", "#c6861c", 4);
+    drawFlatStar(ctx, cx, cy, starScale * 0.48, -p * 4.2, "#ffffff", "#c6861c", 2.4);
+
+    if (p > 0.84) {
+        const fl = (p - 0.84) / 0.16;
+        ctx.fillStyle = `rgba(255, 248, 214, ${Math.min(1, fl)})`;
+        ctx.fillRect(0, 0, w, h);
+    }
     ctx.restore();
 }

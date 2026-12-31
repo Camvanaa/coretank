@@ -60,6 +60,7 @@ import { Fields } from "./expedition/Fields";
 import { SpiralManager } from "./expedition/Spiral";
 import { PASSAGE, PYRAMID_SHUFFLE } from "../../shared/src/expedition";
 import { zoneClass } from "./expedition/Colosseum";
+import { WorldEventBus } from "./coretank/worldBus";
 import { getMatchLogWriter } from "./coretank/matchLog";
 
 function flushMatchLog(timeoutMs = 500): Promise<void> {
@@ -105,6 +106,8 @@ const app = App({});
 if (process.env.NODE_ENV === "production" && !process.env.CORETANK_DB) throw new Error("Set CORETANK_DB for production");
 const dbPath = process.env.CORETANK_DB || ":memory:";
 const accounts = new AccountStore(dbPath);
+const worldEvents = new WorldEventBus(accounts);
+worldEvents.install();
 if (!zone) {
     registerAccounts(app, accounts, config.trustProxy, new IssueStore(issuesFile(dbPath)));
     const file = tuningFile(dbPath, process.env.CORETANK_TUNING);
@@ -129,7 +132,7 @@ function closeOlder(account: string, login: number): void {
 }
 // Logins in the other processes: PvP and every zone have one each, on the same database.
 let lastLogin = 0;
-let zoneArena: Fields | undefined, spiral: SpiralManager | undefined, readSupers = false;
+let zoneArena: Fields | undefined, spiral: SpiralManager | undefined;
 function release(login: number) {
     try { accounts.release(login); releases.delete(login); }
     catch { releases.add(login); }
@@ -143,8 +146,7 @@ setInterval(() => {
             closeOlder(owner, id);
         }
     } catch (err) { console.warn("Reading logins failed", err); }
-    readSupers = !readSupers;
-    if (readSupers) zoneArena?.readSuperEvents();
+    worldEvents.poll();
     spiral?.sweep();
     zoneArena?.checkMazeShift();
 }, 1000).unref();
@@ -453,7 +455,7 @@ app.listen(HOST, PORT, (success) => {
         connectSquadChat(process.argv[3], fields.chat);
         const arena = fields.arena as Fields;
         zoneArena = arena;
-        arena.listenForSupers(accounts);
+        arena.attachWorldEvents(accounts, worldEvents);
         arena.reload();
         setInterval(() => arena.reload(), 60000).unref();
         if (process.argv[3] === "fields") {

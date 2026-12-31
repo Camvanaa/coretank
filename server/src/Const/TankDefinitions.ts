@@ -121,6 +121,13 @@ export interface BulletDefinition {
     bandage?: WeaponProfile["bandage"];
     scarab?: WeaponProfile["scarab"];
     hourglass?: WeaponProfile["hourglass"];
+    frostshard?: WeaponProfile["frostshard"];
+    voltpulse?: WeaponProfile["voltpulse"];
+    pyrocore?: WeaponProfile["pyrocore"];
+    hydrojet?: WeaponProfile["hydrojet"];
+    quakeround?: WeaponProfile["quakeround"];
+    briarneedle?: WeaponProfile["briarneedle"];
+    galereaver?: WeaponProfile["galereaver"];
     autoTargetRange?: number;
 }
 

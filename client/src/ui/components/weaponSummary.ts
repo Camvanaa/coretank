@@ -82,7 +82,14 @@ const RULES = new Set(["bounce.times", "bounce.damage", "hook.hold", "volley.spr
     "sundial.minRange", "sundial.direct", "sundial.radius", "sundial.sweepSec", "sundial.sweep", "sundial.limit",
     "bandage.linkRadius", "bandage.breakRange", "bandage.duration", "bandage.share", "bandage.maxTargets",
     "scarab.direct", "scarab.fuseSec", "scarab.blastRadius", "scarab.burst", "scarab.hops", "scarab.hopRange", "scarab.hopShare",
-    "hourglass.windowSec", "hourglass.replay", "hourglass.cap", "hourglass.limit"]);
+    "hourglass.windowSec", "hourglass.replay", "hourglass.cap", "hourglass.limit",
+    "frostshard.shards", "frostshard.shardShare", "frostshard.freeze", "frostshard.slow",
+    "voltpulse.stacks", "voltpulse.boltShare", "voltpulse.arcReach", "voltpulse.arcShare",
+    "pyrocore.blastRadius", "pyrocore.blastShare",
+    "hydrojet.pierce", "hydrojet.splashRadius", "hydrojet.splashShare",
+    "quakeround.shieldBonus", "quakeround.hardnessIgnore", "quakeround.dpIgnore",
+    "briarneedle.splinters", "briarneedle.splinterShare", "briarneedle.splinterRange",
+    "galereaver.pullRadius"]);
 
 function ruleValue(field: TuneField, def: WeaponDef, rarity: Rarity): string {
     const value = shownValue(field, def, rarity);

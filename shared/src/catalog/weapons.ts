@@ -41,7 +41,8 @@ export type WeaponId =
     | "cruciblecannon" | "splitcore" | "slabcaster" | "slagpourer" | "cindershot" | "overheater" | "recaster"
     | "tidelance" | "briarburst" | "fulminator" | "rimewheel" | "sunflare"
     | "acidsprayer" | "leafblade" | "pheromone" | "broodcannon"
-    | "sundial" | "bandage" | "scarabgun" | "hourglass";
+    | "sundial" | "bandage" | "scarabgun" | "hourglass"
+    | "frostshard" | "voltpulse" | "pyrocore" | "hydrojet" | "quakeround" | "briarneedle" | "galereaver";
 
 export type { Rarity } from "./rarity";
 
@@ -56,7 +57,8 @@ export type BulletEntityKind = "bullet" | "drone" | "minion" | "trap" | "rocket"
     | "crucible" | "split" | "slab" | "slag" | "cinder" | "heat" | "recast"
     | "tide" | "briar" | "fulmin" | "rime" | "flare"
     | "acid" | "leaf" | "pheromone" | "brood"
-    | "sundial" | "bandage" | "scarab" | "hourglass";
+    | "sundial" | "bandage" | "scarab" | "hourglass"
+    | "frostshard" | "voltpulse" | "pyrocore" | "hydrojet" | "quakeround" | "briarneedle" | "galereaver";
 
 export type BarrelAddonKind = "trapLauncher" | "launcher";
 
@@ -344,7 +346,7 @@ export interface WeaponProfile {
     /** Multipliers at Super, applied after balance and Sandbox tuning. */
     readonly rise?: { readonly range?: number; readonly area?: number; readonly vuln?: number; readonly dp?: number; readonly tankDp?: number; readonly hardness?: number };
     /** Region of origin. Excludes a weapon from shops and general drops. */
-    readonly exclusive?: "colosseum" | "stormheights" | "frozensea" | "firstforge" | "spiral" | "anthill" | "pyramid";
+    readonly exclusive?: "colosseum" | "stormheights" | "frozensea" | "firstforge" | "spiral" | "anthill" | "pyramid" | "case";
     readonly name: LocalizedText;
     readonly description: LocalizedText;
     /** Diep / War Robots prototype label shown in balance tables. */
@@ -420,6 +422,13 @@ export interface WeaponProfile {
     readonly bandage?: Readonly<{ range: number; linkRadius: number; breakRange: number; duration: number; share: number; maxTargets: number }>;
     readonly scarab?: Readonly<{ range: number; direct: number; fuseSec: number; blastRadius: number; burst: number; hops: number; hopRange: number; hopShare: number; hopSpeed: number; limit: number }>;
     readonly hourglass?: Readonly<{ range: number; windowSec: number; replay: number; cap: number; limit: number }>;
+    readonly frostshard?: Readonly<{ range: number; shards: number; spreadDeg: number; shardRange: number; shardSpeed: number; shardShare: number; slow: number; slowSec: number; freeze: number }>;
+    readonly voltpulse?: Readonly<{ range: number; stacks: number; decaySec: number; boltShare: number; arcReach: number; arcShare: number }>;
+    readonly pyrocore?: Readonly<{ range: number; blastRadius: number; blastShare: number }>;
+    readonly hydrojet?: Readonly<{ range: number; pierce: number; splashRadius: number; splashShare: number }>;
+    readonly quakeround?: Readonly<{ range: number; shieldBonus: number; hardnessIgnore: number; dpIgnore: number }>;
+    readonly briarneedle?: Readonly<{ range: number; splinters: number; spreadDeg: number; splinterRange: number; splinterSpeed: number; splinterShare: number }>;
+    readonly galereaver?: Readonly<{ range: number; pullRadius: number; pull: number; heavy: number }>;
     /** Why rarities sit outside the damage test's ±15% line or are not priced on damage (docs/plan/08-balance.md). */
     readonly balanceNote?: LocalizedText;
     readonly anchors: readonly WeaponParams[];
@@ -1636,6 +1645,76 @@ const written: readonly WeaponDef[] = [
         hourglass: { range: 920, windowSec: 2.5, replay: .35, cap: 1.4, limit: 2 },
         rarities: stormBarrels(9, 108, 50, 2, .330688, { hp: 1.282051, speed: 1.25, recoil: 2.2, sizeRatio: .64, push: .18 }),
     },
+    {
+        ...pyramid, exclusive: "case", id: "frostshard", rise: { range: 2 }, bulletType: "frostshard", color: 27,
+        name: { zh: "凛晶散射炮", en: "Cryo Prism" },
+        description: {
+            zh: "发射高速冰晶弹（射程 {frostshard.range}），命中目标或抵达尽头后向前方 ±{frostshard.spreadDeg}° 锥形迸裂 {frostshard.shards} 枚穿透冰片（每枚 {frostshard.shardShare}% 伤害，射程 {frostshard.shardRange}），附加 {frostshard.freeze} 冰冻值并减速 {frostshard.slow}%（持续 {frostshard.slowSec} 秒）。原初军火箱限定武装，受磨损度加成。",
+            en: "Fires a high-speed cryo crystal bolt (range {frostshard.range}) that shatters forward into {frostshard.shards} piercing ice shards across ±{frostshard.spreadDeg}° ({frostshard.shardShare}% each, range {frostshard.shardRange}), inflicting {frostshard.freeze} Freeze and {frostshard.slow}% Slow for {frostshard.slowSec}s. Case limited barrel scaled by wear float.",
+        },
+        frostshard: { range: 860, shards: 3, spreadDeg: 20, shardRange: 250, shardSpeed: 1.55, shardShare: .32, slow: .25, slowSec: 1.8, freeze: 16 },
+        rarities: stormBarrels(7, 92, 44, 1.25, .40, { hp: .641026, speed: 1.45, recoil: 1.1, sizeRatio: .6, push: .12 }),
+    },
+    {
+        ...pyramid, exclusive: "case", id: "voltpulse", rise: { range: 2 }, bulletType: "voltpulse", color: 38,
+        name: { zh: "脉冲磁炮", en: "Volt Repeater" },
+        description: {
+            zh: "高频电磁点射炮（射程 {voltpulse.range}），每发命中为目标叠加 1 层静电荷（持续 {voltpulse.decaySec} 秒，同车多门脉冲磁炮共享层数）；叠满 {voltpulse.stacks} 层立即引动落雷直劈造成 {voltpulse.boltShare}% 雷伤，并向 {voltpulse.arcReach} 内邻近敌人传导 {voltpulse.arcShare}% 电弧。原初军火箱限定武装，受磨损度加成。",
+            en: "High-velocity electromagnetic repeater (range {voltpulse.range}) that stacks Static Charge on hit ({voltpulse.decaySec}s, shared across mounted Volt Repeaters). At {voltpulse.stacks} stacks it triggers an instant lightning strike for {voltpulse.boltShare}% damage and arcs to a nearby enemy within {voltpulse.arcReach} for {voltpulse.arcShare}%. Case limited barrel scaled by wear float.",
+        },
+        voltpulse: { range: 900, stacks: 3, decaySec: 4, boltShare: 1.4, arcReach: 160, arcShare: .55 },
+        rarities: stormBarrels(7, 96, 40, .68, .22, { hp: .641026, speed: 1.65, recoil: .65, sizeRatio: .52, push: .08 }),
+    },
+    {
+        ...pyramid, exclusive: "case", id: "pyrocore", rise: { range: 2, area: 1.5 }, bulletType: "pyrocore", color: 41,
+        name: { zh: "炽核重炮", en: "Inferno Heavy" },
+        description: {
+            zh: "发射高穿透熔核重弹（射程 {pyrocore.range}），命中目标、撞墙或抵达射程尽头时立即爆发半径 {pyrocore.blastRadius} 的高热震波，造成 {pyrocore.blastShare}% 范围火伤与强力附火。原初军火箱限定武装，受磨损度加成。",
+            en: "Fires a high-penetration molten core shell (range {pyrocore.range}) that detonates on impact, wall, or max range in a {pyrocore.blastRadius}-radius thermal shockwave for {pyrocore.blastShare}% AoE Fire damage. Case limited barrel scaled by wear float.",
+        },
+        pyrocore: { range: 920, blastRadius: 145, blastShare: .55 },
+        rarities: stormBarrels(8, 104, 50, 1.55, .27, { hp: 1.282051, speed: 1.25, recoil: 2.0, sizeRatio: .7, push: .22 }),
+    },
+    {
+        ...pyramid, exclusive: "case", id: "hydrojet", rise: { range: 2, area: 1.5 }, bulletType: "hydrojet", color: 27,
+        name: { zh: "急流穿刺炮", en: "Torrent Rail" },
+        description: {
+            zh: "发射超高速高压水矢（射程 {hydrojet.range}），笔直贯穿至多 {hydrojet.pierce} 个目标且均造成全额直伤，末段爆开半径 {hydrojet.splashRadius} 的水压激溅（{hydrojet.splashShare}% 伤害）。原初军火箱限定武装，受磨损度加成。",
+            en: "Fires an ultra-fast pressurized hydro rail (range {hydrojet.range}) piercing up to {hydrojet.pierce} targets for full direct damage and bursting in an {hydrojet.splashRadius}-radius hydro splash ({hydrojet.splashShare}% damage). Case limited barrel scaled by wear float.",
+        },
+        hydrojet: { range: 980, pierce: 2, splashRadius: 95, splashShare: .35 },
+        rarities: stormBarrels(7, 102, 40, 1.15, .40, { hp: .641026, speed: 1.7, recoil: 1.1, sizeRatio: .54, push: .14 }),
+    },
+    {
+        ...pyramid, exclusive: "case", id: "quakeround", rise: { range: 2 }, bulletType: "quakeround", color: 29,
+        name: { zh: "碎星重锤炮", en: "Meteor Breaker" },
+        description: {
+            zh: "发射岩核重击炮弹（射程 {quakeround.range}），对护盾与甲片额外造成 +{quakeround.shieldBonus}% 伤害，命中目标时无视 {quakeround.hardnessIgnore}% 怪物硬度与 {quakeround.dpIgnore}% 防御点。原初军火箱限定武装，受磨损度加成。",
+            en: "Fires a heavy kinetic earth core (range {quakeround.range}) dealing +{quakeround.shieldBonus}% bonus damage to shields and plates while ignoring {quakeround.hardnessIgnore}% mob hardness and {quakeround.dpIgnore}% Defense Points. Case limited barrel scaled by wear float.",
+        },
+        quakeround: { range: 860, shieldBonus: .45, hardnessIgnore: .35, dpIgnore: .20 },
+        rarities: stormBarrels(8, 100, 52, 1.50, .32, { hp: 1.282051, speed: 1.18, recoil: 2.2, sizeRatio: .74, push: .28 }),
+    },
+    {
+        ...pyramid, exclusive: "case", id: "briarneedle", rise: { range: 2 }, bulletType: "briarneedle", color: 37,
+        name: { zh: "棘簇连矢炮", en: "Thorn Volley" },
+        description: {
+            zh: "轻巧高机动草矢炮（射程 {briarneedle.range}），直击敌人时向两侧 ±{briarneedle.spreadDeg}° 分裂出 {briarneedle.splinters} 枚短程穿刺蔓刺（每枚 {briarneedle.splinterShare}% 伤害，射程 {briarneedle.splinterRange}），极适补位与高频激化绽放。原初军火箱限定武装，受磨损度加成。",
+            en: "Agile low-FP grass dart launcher (range {briarneedle.range}) splitting {briarneedle.splinters} barbed thorn splinters at ±{briarneedle.spreadDeg}° on hit ({briarneedle.splinterShare}% each, range {briarneedle.splinterRange}) for rapid Quicken and Bloom chains. Case limited barrel scaled by wear float.",
+        },
+        briarneedle: { range: 840, splinters: 2, spreadDeg: 35, splinterRange: 230, splinterSpeed: 1.6, splinterShare: .40 },
+        rarities: stormBarrels(6, 86, 38, .92, .265, { hp: .641026, speed: 1.55, recoil: .75, sizeRatio: .52, push: .08 }),
+    },
+    {
+        ...pyramid, exclusive: "case", id: "galereaver", rise: { range: 2, area: 1.5 }, bulletType: "galereaver", color: 36,
+        name: { zh: "罡风刃炮", en: "Gale Cutter" },
+        description: {
+            zh: "发射高速月牙风刃（射程 {galereaver.range}），贯穿沿途敌人各造成全额风伤，并以半径 {galereaver.pullRadius} 的尾流轻度牵引周围可推动怪物聚拢，高效触发扩散。原初军火箱限定武装，受磨损度加成。",
+            en: "Launches a high-speed crescent gale blade (range {galereaver.range}) piercing every enemy once for full Wind damage while gently pulling nearby movable mobs within {galereaver.pullRadius} to cluster Swirls. Case limited barrel scaled by wear float.",
+        },
+        galereaver: { range: 880, pullRadius: 125, pull: 14, heavy: .25 },
+        rarities: stormBarrels(7, 90, 48, 1.30, .24, { hp: 1.282051, speed: 1.42, recoil: 1.0, sizeRatio: .76, push: .1 }),
+    },
 ];
 
 export const WEAPONS: readonly WeaponDef[] = written.map(w => tuned(w, RELEASED[w.id]));
@@ -1662,6 +1741,7 @@ const rangedParams = [
     "pin", "capacitor", "wire", "rail", "torpedo", "anchor", "drill", "disc", "breaker", "crucible",
     "split", "slag", "cinder", "heat", "recast", "tide", "briar", "fulmin", "rime", "flare", "acid", "leaf",
     "pheromone", "brood", "sundial", "bandage", "scarab", "hourglass", "net",
+    "frostshard", "voltpulse", "pyrocore", "hydrojet", "quakeround", "briarneedle", "galereaver",
 ] as const;
 
 /** Resolve a single rarity from the current, possibly retuned, catalogue. */
@@ -1703,6 +1783,9 @@ export function atRarity(def: WeaponDef, rarity: Rarity): WeaponDef {
         if (def.sundial) def = { ...def, sundial: { ...def.sundial, radius: area(def.sundial.radius) } };
         if (def.bandage) def = { ...def, bandage: { ...def.bandage, linkRadius: area(def.bandage.linkRadius), breakRange: area(def.bandage.breakRange) } };
         if (def.scarab) def = { ...def, scarab: { ...def.scarab, blastRadius: area(def.scarab.blastRadius), hopRange: area(def.scarab.hopRange) } };
+        if (def.pyrocore) def = { ...def, pyrocore: { ...def.pyrocore, blastRadius: area(def.pyrocore.blastRadius) } };
+        if (def.hydrojet) def = { ...def, hydrojet: { ...def.hydrojet, splashRadius: area(def.hydrojet.splashRadius) } };
+        if (def.galereaver) def = { ...def, galereaver: { ...def.galereaver, pullRadius: area(def.galereaver.pullRadius) } };
     }
     if (rise.range === undefined) return def;
     const factor = at(rise.range);

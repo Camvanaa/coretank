@@ -421,7 +421,7 @@ export default class SandboxArena extends ArenaEntity {
             TargetDummy.sendDamage(client, this.dummies, tick);
             const meter = this.damageMeters.get(cam);
             if (!meter) continue;
-            if (meter.dirty || (meter.active && periodicFlush)) {
+            if ((meter.dirty || (meter.active && periodicFlush)) && !client.isBackpressured?.(16384) && !cam.congested) {
                 this.sendClientMeterSnapshot(client, meter, tick);
                 meter.dirty = false;
             }

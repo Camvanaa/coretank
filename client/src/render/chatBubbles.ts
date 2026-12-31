@@ -27,7 +27,7 @@ export function activeBubbles(messages: WorldState["chatMessages"], now: number)
     for (let i = messages.length - 1; i >= 0; i--) {
         const msg = messages[i];
         if (now - msg.receivedAtMs >= 4000) break;
-        if (msg.anchor && !blockedNames.has(msg.name) && !bubbles.has(msg.anchor)) bubbles.set(msg.anchor, chatText(msg));
+        if (msg.anchor && !msg.system && !blockedNames.has(msg.name) && !bubbles.has(msg.anchor)) bubbles.set(msg.anchor, chatText(msg));
     }
     return bubbles;
 }

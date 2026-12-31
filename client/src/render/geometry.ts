@@ -10,6 +10,7 @@ import {
     effectiveGuardScale,
     effectivePlateRadius,
     hasLook,
+    wearVisualCode,
     type BuildInfoRecord,
     type CoreId,
     type LookId,
@@ -242,11 +243,13 @@ export interface PreviewPart {
     halfArc?: number;
     /** The weapon whose picture this barrel has, instead of a plain shape. */
     look?: LookId;
+    /** Optional CS wear visual tier code (`0..5`) rendered onto barrel previews. */
+    wearCode?: 0 | 1 | 2 | 3 | 4 | 5;
 }
 
 /** Draws a part around the origin, already turned; one unit of it is `scale` pixels. */
 export function drawPreviewPart(ctx: CanvasRenderingContext2D, p: PreviewPart, palette: ColorPalette, scale: number): void {
-    const border = p.borderWidth ?? 7.5, body = p.halfArc ? shieldPlateLook(p.size, p.halfArc) : p.look && barrelLook(p.look, p);
+    const border = p.borderWidth ?? 7.5, body = p.halfArc ? shieldPlateLook(p.size, p.halfArc) : p.look && barrelLook(p.look, p, true, p.wearCode ?? 0);
     if (!body) {
         const { fill, stroke } = palette.get(p.color);
         return drawEntityShape(ctx, p.sides, p.size * scale, p.width * scale, p.isTrapezoid, p.isStar, fill, stroke, border * scale);
@@ -566,9 +569,11 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
             const bx = Math.cos(placement.angleRad) * (layer.size * 0.5 + placement.distance) - Math.sin(placement.angleRad) * placement.offset;
             const by = Math.sin(placement.angleRad) * (layer.size * 0.5 + placement.distance) + Math.cos(placement.angleRad) * placement.offset;
             if (hasLook(def.id)) {
+                const wearCode = wearVisualCode(weapon.wear);
                 parts.push({
                     x: bx, y: by, angle: placement.angleRad, sides: 2, size: layer.size, width: layer.width, isTrapezoid: Boolean(def.trapezoid),
                     isStar: false, color: def.color ?? ColorId.Barrel, above: false, borderWidth: 7.5, look: def.id,
+                    ...(wearCode ? { wearCode } : {}),
                 });
                 continue;
             }

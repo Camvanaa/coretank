@@ -194,7 +194,9 @@ export const enum ServerBound {
     BeaconRespawn   = 0x10,
     PassageCommit   = 0x11,
     /** `stringNT` JSON, SpiralAction (shared/src/spiral.ts). */
-    Spiral          = 0x12
+    Spiral          = 0x12,
+    /** `vu` tick of the last decoded Update (0x00), for frame-ack flow control. */
+    Ack             = 0x13
 }
 /**
  * Packet headers for the [clientbound packets](https://github.com/ABCxFF/diepindepth/blob/main/protocol/clientbound.md).
