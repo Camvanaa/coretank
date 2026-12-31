@@ -55,6 +55,7 @@ export const zhCN = {
     "inventory.limit": "已达上限",
     "inventory.funds": "合金不足",
     "inventory.missing": "物品不可用",
+    "inventory.loadoutTooLarge": "配装数据过大，无法保存",
     "inventory.started": "已领取起步物品，请刷新查看仓库。",
     "inventory.cost": "{price} 合金",
     "inventory.unitUnspentShort": "+{count} 点",

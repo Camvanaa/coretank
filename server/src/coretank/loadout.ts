@@ -549,7 +549,7 @@ function attachDecorativePlate(host: ObjectEntity, { angleRad, halfArcRad, rules
     plate.physicsData.values.size = host.physicsData.values.size * rules.radius;
     plate.physicsData.values.width = halfArcRad;
     plate.styleData.values.color = color;
-    plate.styleData.values.flags |= StyleFlags.isShield | lookFlags("shieldplate");
+    plate.styleData.values.flags |= StyleFlags.isShield | StyleFlags.showsAboveParent | lookFlags("shieldplate");
     plate.positionData.values.angle = angleRad;
 }
 

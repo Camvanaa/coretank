@@ -88,6 +88,7 @@ export function errorText(error: unknown): string {
         funds: "inventory.funds",
         limit: "inventory.limit",
         item: "inventory.missing",
+        loadoutTooLarge: "inventory.loadoutTooLarge",
         started: "inventory.started",
         squadFull: "squad.full",
         squadInvalid: "squad.invalid",

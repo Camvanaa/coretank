@@ -61,7 +61,7 @@ import { CHAPTERS, TEXT_COLLECTION_POINTS } from "../../../shared/src/catalog/st
 import { currentStep, storyPoints, textId, textPoint, textReward, zoneOpen, zoneTextsComplete, type StoryProgress, type StorySteps } from "../../../shared/src/story";
 import { checkpointsOf } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "../../../shared/src/layeredMap";
-import { decodeCompactLoadout } from "../../../shared/src/loadout/codec";
+import { CodecError, decodeCompactLoadout } from "../../../shared/src/loadout/codec";
 import { refillWeapons } from "../../../shared/src/loadout/match";
 import { angularDistanceDeg } from "../../../shared/src/loadout/geometry";
 import { maxAimDeviationDeg, validateOwned } from "../../../shared/src/loadout/validate";
@@ -1510,10 +1510,31 @@ export class AccountStore {
             if (unit !== null && (typeof unit !== "string" || !/^[0-9a-f]{32}$/.test(unit))) throw new AccountError("item");
             const hasExplicitTalents = "talents" in raw && raw.talents !== undefined;
             if (hasExplicitTalents && !Array.isArray(raw.talents)) throw new AccountError("item");
+            // Only pass CompactLoadout fields into the wire decoder (strip unit/id and redundant client wear on instances).
+            const wireWeapons = Array.isArray(raw.weapons)
+                ? raw.weapons.map((w) => {
+                      if (!w || typeof w !== "object" || !("instanceId" in w) || !w.instanceId) return w;
+                      const copy = { ...w };
+                      delete copy.wear;
+                      return copy;
+                  })
+                : raw.weapons;
             let decoded: CompactLoadout;
             try {
-                decoded = decodeCompactLoadout(JSON.stringify({ ...raw, talents: hasExplicitTalents ? raw.talents : [] }));
-            } catch { throw new AccountError("item"); }
+                decoded = decodeCompactLoadout(
+                    JSON.stringify({
+                        core: raw.core,
+                        name: raw.name,
+                        weapons: wireWeapons,
+                        talents: hasExplicitTalents ? raw.talents : [],
+                    }),
+                );
+            } catch (err) {
+                if (err instanceof CodecError && err.code === "WIRE_SIZE_EXCEEDED") {
+                    throw new AccountError("loadoutTooLarge");
+                }
+                throw new AccountError("item");
+            }
             const account = this.snapshot(owner);
             const existing = id !== undefined ? account.loadouts.find(l => l.id === id) : undefined;
             const unitObj = account.cores.find(u => u.id === unit && u.core === decoded.core);

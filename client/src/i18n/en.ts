@@ -60,6 +60,7 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "inventory.limit": "At limit",
     "inventory.funds": "Not enough Alloy",
     "inventory.missing": "Item unavailable",
+    "inventory.loadoutTooLarge": "Loadout data is too large to save",
     "inventory.started": "Starter already claimed. Refresh to see your inventory.",
     "inventory.cost": "{price} Alloy",
     "inventory.unitUnspentShort": "+{count} pts",

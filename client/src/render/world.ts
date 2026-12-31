@@ -966,12 +966,7 @@ export class WorldRenderer {
 
         // Lock attached shields (Shell/Condor plates, Ammit/Typhon arcs, Weapon Shield Plates)
         // directly to their owner's resolved transform so predicted movement & aim have 0ms offset.
-        if (
-            ent.parentKey === 0 &&
-            ent.ownerKey !== 0 &&
-            (ent.styleFlags & StyleFlags.isShield) !== 0 &&
-            ent.name !== "ground:forge:slab"
-        ) {
+        if (isAttachedTankShield(ent)) {
             const owner = state.entities.get(ent.ownerKey);
             if (owner && owner.sides > 0) {
                 this.resolveWorldTransform(
@@ -4792,15 +4787,30 @@ export class WorldRenderer {
     }
 }
 
+function isAttachedTankShield(e: ClientEntity): boolean {
+    return (
+        e.parentKey === 0 &&
+        e.ownerKey !== 0 &&
+        (e.styleFlags & StyleFlags.isShield) !== 0 &&
+        e.name !== "ground:forge:slab"
+    );
+}
+
+function drawLayer(e: ClientEntity): number {
+    if ((e.styleFlags & StyleFlags.renderFirst) !== 0) return -1;
+    if (isAttachedTankShield(e)) return 1;
+    return 0;
+}
+
 function sortByDrawOrder(arr: ClientEntity[]): void {
     for (let i = 1; i < arr.length; i++) {
         const cur = arr[i];
-        const first = cur.styleFlags & StyleFlags.renderFirst;
+        const layer = drawLayer(cur);
         let j = i - 1;
         while (j >= 0) {
             const prev = arr[j];
-            const prevFirst = prev.styleFlags & StyleFlags.renderFirst;
-            if (prevFirst > first || (prevFirst === first && prev.zIndex <= cur.zIndex)) break;
+            const prevLayer = drawLayer(prev);
+            if (prevLayer < layer || (prevLayer === layer && prev.zIndex <= cur.zIndex)) break;
             arr[j + 1] = prev;
             j--;
         }

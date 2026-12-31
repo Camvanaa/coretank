@@ -493,7 +493,7 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
             parts.push({ ...flat, x: middle * Math.cos(angle), y: middle * Math.sin(angle), angle, sides: 2, size, width, color: ColorId.Barrel, look: "shieldplate" });
             const sector = sectors.find((s) => s.weaponIndex === weaponIndex);
             if (sector) {
-                parts.push({ ...flat, x: 0, y: 0, angle: (sector.centerDeg * Math.PI) / 180, sides: 1, size: bodySize * effectivePlateRadius(def.plate, core.id), width: 0,
+                parts.push({ ...flat, above: true, x: 0, y: 0, angle: (sector.centerDeg * Math.PI) / 180, sides: 1, size: bodySize * effectivePlateRadius(def.plate, core.id), width: 0,
                     halfArc: (sector.halfDeg * Math.PI) / 180, color: def.color ?? ColorId.Barrel });
             }
             continue;

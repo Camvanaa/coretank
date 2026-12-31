@@ -81,7 +81,7 @@ export function registerAccounts(
         res.onData((chunk, last) => {
             if (done) return;
             bytes += chunk.byteLength;
-            if (bytes > 8192) return reply("413 Payload Too Large", { error: "badRequest" });
+            if (bytes > 16384) return reply("413 Payload Too Large", { error: "badRequest" });
             if (chunk.byteLength) chunks.push(Buffer.from(new Uint8Array(chunk)));
             if (!last) return;
             let body;

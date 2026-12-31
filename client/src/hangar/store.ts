@@ -152,7 +152,14 @@ export class LoadoutStore {
 
     async saveOwned({ name, core, weapons, talents }: CompactLoadout, unit: string | null, id?: string) {
         if (!id && account!.loadouts.length >= this.maxLoadouts) throw new LoadoutLimitError(this.maxLoadouts);
-        const next = await updateAccount("save-loadout", { name, core, weapons, talents, unit, id });
+        // Strip redundant client-only wear on instanced Case weapons (server hydrates authoritative wear from weapon_instances).
+        const compactWeapons = weapons.map((w) => {
+            if (!w.instanceId || w.wear === undefined) return w;
+            const copy = { ...w };
+            delete copy.wear;
+            return copy;
+        });
+        const next = await updateAccount("save-loadout", { name, core, weapons: compactWeapons, talents, unit, id });
         const saved = id ? next.loadouts.find(l => l.id === id)! : next.loadouts[next.loadouts.length - 1];
         if (!saved.errors.length && !id) this.ownedSelection = saved.id;
         this.syncMode(this.owned);

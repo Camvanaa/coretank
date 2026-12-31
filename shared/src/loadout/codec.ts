@@ -196,7 +196,7 @@ function toCompactPayload(loadout: CompactLoadout | Loadout): CompactLoadout {
     };
 }
 
-/** Serialize a loadout to compact wire JSON ({ core, weapons, talents, name }, <= 2 KB). */
+/** Serialize a loadout to compact wire JSON ({ core, weapons, talents, name }, <= 4 KB). */
 export function encodeCompactLoadout(loadout: CompactLoadout | Loadout): string {
     const json = JSON.stringify(toCompactPayload(loadout));
     const byteLength = textEncoder.encode(json).byteLength;
@@ -206,7 +206,7 @@ export function encodeCompactLoadout(loadout: CompactLoadout | Loadout): string 
     return json;
 }
 
-/** Parse compact wire JSON into a CompactLoadout (enforces <= 2 KB and strict field types). */
+/** Parse compact wire JSON into a CompactLoadout (enforces <= 4 KB and strict field types). */
 export function decodeCompactLoadout(json: string): CompactLoadout {
     if (typeof json !== "string") {
         throw new CodecError("INVALID_JSON");

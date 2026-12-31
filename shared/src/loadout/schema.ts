@@ -9,7 +9,7 @@ export const MAX_AIM_DEVIATION_DEG = 45 as const;
 export const MAX_FIRE_DELAY_PCT = 100 as const;
 export const LOADOUT_NAME_MIN_LENGTH = 1 as const;
 export const LOADOUT_NAME_MAX_LENGTH = 24 as const;
-export const MAX_WIRE_LOADOUT_BYTES = 2048 as const;
+export const MAX_WIRE_LOADOUT_BYTES = 4096 as const;
 
 /** Regeneration, max health, ramming, bullet speed, penetration, bullet damage, reload, movement. */
 export type StatTuple = [number, number, number, number, number, number, number, number];
@@ -29,7 +29,7 @@ export interface LoadoutWeapon {
     wear?: number;
 }
 
-/** Compact wire / export format sent in Spawn & SetLoadout packets (<= 2 KB). */
+/** Compact wire / export format sent in Spawn & SetLoadout packets (<= 4 KB). */
 export interface CompactLoadout {
     core: CoreId;
     weapons: LoadoutWeapon[];

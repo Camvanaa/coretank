@@ -38,7 +38,7 @@ export const tps: number = 1000 / mspt;
 export const connectionsPerIp: number = Infinity;
 
 /** Max incoming packet size (HARD LIMIT), not the max read / write size */
-export const wssMaxMessageSize: number = 4096; // 4 kb
+export const wssMaxMessageSize: number = 8192; // 8 kb
 
 /** Output Chunk Size for the Writer (during resize) */
 export const writtenBufferChunkSize = Buffer.poolSize || 2048;
