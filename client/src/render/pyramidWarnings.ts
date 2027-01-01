@@ -1,17 +1,24 @@
-import { parsePitMark, SCRATCH_MARK, WARN_CHARGE, WARN_CHARGE_HI, WARN_CONTROL, WARN_INK, WARN_SKILL, WARN_SKILL_HI } from "./attackWarnings";
+import {
+    parsePitMark,
+    SCRATCH_MARK,
+    WARN_CHARGE_STROKE,
+    WARN_CONTROL_STROKE,
+    WARN_SKILL,
+    WARN_SKILL_STROKE,
+    warnStrokeWidth,
+} from "./attackWarnings";
 
 const PI = Math.PI;
 const PI2 = PI * 2;
 const clamp01 = (v: number): number => (v <= 0 ? 0 : v >= 1 ? 1 : v);
 
-// High-contrast flat warning palette aligned with unified six-category colors + #161b22 dark outline.
-const WARN_DARK = WARN_INK;
+// Unified quiet warning strokes + existing live Pyramid effect colors.
 const WARN = WARN_SKILL;
-const WARN_PALE = WARN_SKILL_HI;
-const CHARGE = WARN_CHARGE;
-const CHARGE_PALE = WARN_CHARGE_HI;
-const CONTROL = WARN_CONTROL;
-const CONTROL_PALE = "#bceeff";
+const WARN_STROKE = WARN_SKILL_STROKE;
+const CHARGE_STROKE = WARN_CHARGE_STROKE;
+const CONTROL_STROKE = WARN_CONTROL_STROKE;
+const URGENT_DARK = "#5e1c1f";
+const URGENT_PALE = "#ffb3b6";
 const SOLAR_DARK = "#592506";
 const SOLAR_OUT = "#ff8c1a";
 const SOLAR_MID = "#ffda44";
@@ -28,8 +35,6 @@ const SAND_BRIGHT = "#ffe68a";
 const SLASH_DARK = "#10323a";
 const SLASH_MID = "#3ee0d4";
 const SLASH_CORE = "#fff9d6";
-const ECLIPSE_FRACS = [0.38, 0.72] as const;
-const SAND_SWIRLS = [[0.85, 0.001, 10], [0.69, 0.0015, 7]] as const;
 const SLASH_FRACS = [0.35, 0.7] as const;
 
 /** Flat two-tone directional chevron at `(cx, cy)` pointing along unit `(dx, dy)`. */
@@ -74,7 +79,8 @@ export function drawPyramidWarning(
     age: number,
     now: number,
     calm: boolean,
-    pyramid: boolean
+    pyramid: boolean,
+    scale = 0.38
 ): boolean {
     if (!parsePitMark(name, SCRATCH_MARK)) return false;
     const kind = SCRATCH_MARK.kind, width = SCRATCH_MARK.p3, state = SCRATCH_MARK.p4, w = SCRATCH_MARK.w;
@@ -83,7 +89,7 @@ export function drawPyramidWarning(
     // --- 1. Unconditional Pyramid-exclusive semantic tags (safe in every zone & unit tests) ---
 
     if (kind === "circle" && width === "dark") {
-        drawBlackoutDark(ctx, length, t);
+        drawBlackoutDark(ctx, length, t, scale);
         return true;
     }
     if (kind === "circle" && width === "light") {
@@ -91,16 +97,16 @@ export function drawPyramidWarning(
         return true;
     }
     if (kind === "circle" && width === "landing") {
-        drawJackalLanding(ctx, length, t);
+        drawJackalLanding(ctx, length, t, scale);
         return true;
     }
     if (kind === "circle" && width === "time") {
         if (state === "live") drawTimeLive(ctx, length, t, now, calm);
-        else drawTimeWarn(ctx, length, t);
+        else drawTimeWarn(ctx, length, t, scale);
         return true;
     }
     if (kind === "ring" && width === "sand") {
-        drawQuicksandRing(ctx, length, now, calm);
+        drawQuicksandRing(ctx, length, scale);
         return true;
     }
 
@@ -117,84 +123,38 @@ export function drawPyramidWarning(
         return true;
     }
     if (kind === "dash" && state === "coffin" && w > 0) {
-        drawCoffinCorridor(ctx, length, w, t, now, calm);
+        drawCoffinCorridor(ctx, length, w, t, scale);
         return true;
     }
 
     return false;
 }
 
-/** Pharaoh Blackout danger zone (`circle:dark`, r = 1500): readable in pitch darkness without obscuring Boss/tanks. */
-function drawBlackoutDark(ctx: CanvasRenderingContext2D, radius: number, t: number): void {
+/** Pharaoh Blackout danger zone (`circle:dark`, r = 1500): flat Skill-red fill + single border. */
+function drawBlackoutDark(ctx: CanvasRenderingContext2D, radius: number, t: number, scale: number): void {
     if (radius <= 1) return;
-    const k = Math.max(0.55, Math.min(1, radius / 1200));
-    const rimW = 24 * k;
-    const rimR = Math.max(4, radius - rimW * 0.5);
+    const sw = warnStrokeWidth(scale);
 
     ctx.save();
-    // Single flat eclipse crimson wash across the entire blast hall
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, PI2);
-    ctx.fillStyle = "rgba(170, 22, 38, 0.22)";
+    ctx.fillStyle = "rgba(230, 88, 93, 0.18)";
     ctx.fill();
 
-    // Expanding countdown detonation wave so players anywhere in the 1500-radius hall feel exact 30-tick timing
+    // Expanding detonation progress disc (no stroke on progress front)
     const waveR = radius * t;
     if (waveR > 8) {
         ctx.beginPath();
         ctx.arc(0, 0, waveR, 0, PI2);
-        ctx.fillStyle = "rgba(224, 42, 60, 0.12)";
+        ctx.fillStyle = "rgba(230, 88, 93, 0.24)";
         ctx.fill();
-        ctx.strokeStyle = WARN_DARK;
-        ctx.lineWidth = 14 * k;
-        ctx.stroke();
-        ctx.strokeStyle = WARN;
-        ctx.lineWidth = 7 * k;
-        ctx.stroke();
-        ctx.strokeStyle = WARN_PALE;
-        ctx.lineWidth = 2.4 * k;
-        ctx.stroke();
     }
 
-    // Subtle concentric eclipse hazard reference arcs inside the huge arena (visible even when zoomed in near center)
-    ctx.setLineDash([42 * k, 34 * k]);
-    for (let idx = 0; idx < ECLIPSE_FRACS.length; idx++) {
-        ctx.beginPath();
-        ctx.arc(0, 0, radius * ECLIPSE_FRACS[idx], 0, PI2);
-        ctx.strokeStyle = "rgba(241, 78, 84, 0.42)";
-        ctx.lineWidth = 4 * k;
-        ctx.stroke();
-    }
-    ctx.setLineDash([]);
-
-    // Bold dark-anchored crimson outer perimeter strictly inside exact blast radius
+    // Single same-hue outer perimeter on exact blast radius
     ctx.beginPath();
-    ctx.arc(0, 0, rimR, 0, PI2);
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = rimW;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 12 * k;
-    ctx.stroke();
-    ctx.setLineDash([36 * k, 24 * k]);
-    ctx.strokeStyle = WARN_PALE;
-    ctx.lineWidth = 4 * k;
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Eight inward perimeter warning ticks
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    for (let i = 0; i < 8; i++) {
-        const a = (i * PI2) / 8;
-        ctx.moveTo((radius - 52 * k) * Math.cos(a), (radius - 52 * k) * Math.sin(a));
-        ctx.lineTo((radius - 14 * k) * Math.cos(a), (radius - 14 * k) * Math.sin(a));
-    }
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = 14 * k;
-    ctx.stroke();
-    ctx.strokeStyle = WARN_PALE;
-    ctx.lineWidth = 5 * k;
+    ctx.arc(0, 0, radius, 0, PI2);
+    ctx.strokeStyle = WARN_STROKE;
+    ctx.lineWidth = Math.max(sw, 6.5);
     ctx.stroke();
     ctx.restore();
 }
@@ -282,126 +242,106 @@ function drawBlackoutLight(ctx: CanvasRenderingContext2D, radius: number, t: num
 }
 
 /** Jackal Guard ambush landing marker (`circle:landing`, r = Jackal body radius, +x = lunge direction). */
-function drawJackalLanding(ctx: CanvasRenderingContext2D, radius: number, t: number): void {
+function drawJackalLanding(ctx: CanvasRenderingContext2D, radius: number, t: number, scale: number): void {
     if (radius <= 1) return;
-    const lw = Math.max(5, Math.min(12, radius * 0.11));
+    const sw = warnStrokeWidth(scale);
+    const minPx = 1.5 / Math.max(0.12, scale);
+    const baseA = ctx.globalAlpha;
 
     ctx.save();
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, PI2);
-    ctx.fillStyle = "rgba(255, 78, 92, 0.20)";
+    ctx.fillStyle = "rgba(230, 88, 93, 0.18)";
     ctx.fill();
 
-    // Shrinking ambush lock-on ring converging onto the exact spawn point as Jackal materializes
-    const lockR = Math.max(radius * 0.26, radius * (1 - 0.56 * t));
-    ctx.beginPath();
-    ctx.arc(0, 0, lockR, 0, PI2);
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = lw * 0.95;
-    ctx.stroke();
-    ctx.strokeStyle = WARN_PALE;
-    ctx.lineWidth = lw * 0.42;
-    ctx.stroke();
-
-    // Exact landing perimeter: dark anchor + dashed vivid coral-red
-    ctx.beginPath();
-    ctx.arc(0, 0, Math.max(2, radius - lw * 0.5), 0, PI2);
-    ctx.setLineDash([Math.max(12, radius * 0.28), Math.max(8, radius * 0.18)]);
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = lw + 3;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = lw * 0.65;
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Stylized Jackal ear silhouette + bold lunge-direction arrowhead pointing along +x
-    const s = radius * 0.68;
+    // Stylized Jackal ear silhouette facing +x (identifies ambush direction without arrows)
+    const s = radius * 0.64;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     ctx.beginPath();
-    // Pointed swept ears + snout wedge facing +x
-    ctx.moveTo(s * 1.15, 0);
-    ctx.lineTo(s * 0.2, -s * 0.44);
-    ctx.lineTo(-s * 0.66, -s * 0.78);
-    ctx.lineTo(-s * 0.28, -s * 0.18);
-    ctx.lineTo(-s * 0.52, 0);
-    ctx.lineTo(-s * 0.28, s * 0.18);
-    ctx.lineTo(-s * 0.66, s * 0.78);
-    ctx.lineTo(s * 0.2, s * 0.44);
+    ctx.moveTo(s * 1.12, 0);
+    ctx.lineTo(s * 0.2, -s * 0.42);
+    ctx.lineTo(-s * 0.64, -s * 0.74);
+    ctx.lineTo(-s * 0.26, -s * 0.18);
+    ctx.lineTo(-s * 0.48, 0);
+    ctx.lineTo(-s * 0.26, s * 0.18);
+    ctx.lineTo(-s * 0.64, s * 0.74);
+    ctx.lineTo(s * 0.2, s * 0.42);
     ctx.closePath();
-    ctx.fillStyle = "rgba(125, 245, 232, 0.85)";
+    ctx.fillStyle = "rgba(230, 88, 93, 0.30)";
     ctx.fill();
-    ctx.strokeStyle = SLASH_DARK;
-    ctx.lineWidth = Math.max(3, lw * 0.52);
+    ctx.strokeStyle = WARN_STROKE;
+    ctx.globalAlpha = baseA * 0.82;
+    ctx.lineWidth = Math.max(minPx, sw * 0.72);
     ctx.stroke();
 
-    // Forward lunge chevron right at +x edge
-    drawChevron(
-        ctx,
-        radius * 0.82,
-        0,
-        1,
-        0,
-        radius * 0.28,
-        radius * 0.2,
-        WARN_DARK,
-        Math.max(5, lw * 0.8),
-        SAFE_GOLD,
-        Math.max(2.5, lw * 0.36)
-    );
+    // Single same-hue closing ring (matches Drop style)
+    const lockR = radius * (1 - 0.85 * t);
+    if (lockR > 2) {
+        ctx.globalAlpha = baseA * 0.90;
+        ctx.lineWidth = Math.max(minPx, sw * 0.82);
+        ctx.beginPath();
+        ctx.arc(0, 0, lockR, 0, PI2);
+        ctx.stroke();
+    }
+
+    // Exact landing perimeter (single same-hue stroke, no dashes)
+    ctx.globalAlpha = baseA;
+    ctx.lineWidth = sw;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, PI2);
+    ctx.stroke();
     ctx.restore();
 }
 
-/** Sandglass slow-time circle warning (`circle:time`, r = 380 / 560): Control blue + clock-face ticks. */
-function drawTimeWarn(ctx: CanvasRenderingContext2D, radius: number, t: number): void {
+/** Sandglass slow-time circle warning (`circle:time`, r = 380 / 560): Control double ring + clock ticks. */
+function drawTimeWarn(ctx: CanvasRenderingContext2D, radius: number, t: number, scale: number): void {
     if (radius <= 1) return;
-    const rimW = 12;
-    const rimR = Math.max(4, radius - rimW * 0.5);
+    const sw = warnStrokeWidth(scale);
+    const minPx = 1.5 / Math.max(0.12, scale);
+    const inset = Math.min(Math.max(sw * 2.8, 16), radius * 0.24);
+    const baseA = ctx.globalAlpha;
 
     ctx.save();
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, PI2);
-    ctx.fillStyle = "rgba(76, 201, 240, 0.14)";
+    ctx.fillStyle = "rgba(82, 176, 224, 0.17)";
     ctx.fill();
 
     if (t > 0.01) {
         ctx.beginPath();
         ctx.arc(0, 0, radius * t, 0, PI2);
-        ctx.fillStyle = "rgba(76, 201, 240, 0.18)";
+        ctx.fillStyle = "rgba(82, 176, 224, 0.22)";
         ctx.fill();
-        ctx.strokeStyle = CONTROL_PALE;
-        ctx.lineWidth = 3.5;
+    }
+
+    // Outer exact hitbox ring
+    ctx.strokeStyle = CONTROL_STROKE;
+    ctx.globalAlpha = baseA;
+    ctx.lineWidth = sw;
+    ctx.beginPath();
+    ctx.arc(0, 0, radius, 0, PI2);
+    ctx.stroke();
+
+    // Inset inner ring + 12 subtle clock-face hour ticks (no dashes, no black outline)
+    const innerR = radius - inset;
+    if (innerR >= 8) {
+        ctx.globalAlpha = baseA * 0.78;
+        ctx.lineWidth = Math.max(minPx, sw * 0.72);
+        ctx.beginPath();
+        ctx.arc(0, 0, innerR, 0, PI2);
+        ctx.stroke();
+
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        for (let i = 0; i < 12; i++) {
+            const a = (i * PI2) / 12;
+            const len = i % 3 === 0 ? 20 : 11;
+            ctx.moveTo((innerR - len) * Math.cos(a), (innerR - len) * Math.sin(a));
+            ctx.lineTo(innerR * Math.cos(a), innerR * Math.sin(a));
+        }
         ctx.stroke();
     }
-
-    // 12 clock-face hour tick marks inset around the rim
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    for (let i = 0; i < 12; i++) {
-        const a = (i * PI2) / 12;
-        const len = i % 3 === 0 ? 24 : 14;
-        ctx.moveTo((radius - 10 - len) * Math.cos(a), (radius - 10 - len) * Math.sin(a));
-        ctx.lineTo((radius - 10) * Math.cos(a), (radius - 10) * Math.sin(a));
-    }
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = 7;
-    ctx.stroke();
-    ctx.strokeStyle = CONTROL_PALE;
-    ctx.lineWidth = 3;
-    ctx.stroke();
-
-    // Dashed dark-outlined Control-blue outer rim
-    ctx.beginPath();
-    ctx.arc(0, 0, rimR, 0, PI2);
-    ctx.setLineDash([24, 14]);
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = rimW;
-    ctx.stroke();
-    ctx.strokeStyle = CONTROL;
-    ctx.lineWidth = 5.5;
-    ctx.stroke();
-    ctx.setLineDash([]);
     ctx.restore();
 }
 
@@ -450,7 +390,7 @@ function drawTimeLive(ctx: CanvasRenderingContext2D, radius: number, t: number, 
     ctx.strokeStyle = TIME_DARK;
     ctx.lineWidth = 8;
     ctx.stroke();
-    ctx.strokeStyle = urgent ? WARN_PALE : TIME_BRIGHT;
+    ctx.strokeStyle = urgent ? URGENT_PALE : TIME_BRIGHT;
     ctx.lineWidth = 3.2;
     ctx.stroke();
 
@@ -472,13 +412,13 @@ function drawTimeLive(ctx: CanvasRenderingContext2D, radius: number, t: number, 
         ctx.lineCap = "round";
         ctx.beginPath();
         ctx.arc(0, 0, rimR, start, end);
-        ctx.strokeStyle = urgent ? WARN_DARK : SAFE_DARK;
+        ctx.strokeStyle = urgent ? URGENT_DARK : SAFE_DARK;
         ctx.lineWidth = 17;
         ctx.stroke();
         ctx.strokeStyle = urgent ? WARN : SAFE_GOLD;
         ctx.lineWidth = 10;
         ctx.stroke();
-        ctx.strokeStyle = urgent ? WARN_PALE : SAFE_CORE;
+        ctx.strokeStyle = urgent ? URGENT_PALE : SAFE_CORE;
         ctx.lineWidth = 3.2;
         ctx.stroke();
 
@@ -496,59 +436,32 @@ function drawTimeLive(ctx: CanvasRenderingContext2D, radius: number, t: number, 
     ctx.restore();
 }
 
-/** Pharaoh Quicksand Array outer pull ring (`ring:sand`, r = 320): Control blue rim + swirl arcs. */
-function drawQuicksandRing(ctx: CanvasRenderingContext2D, radius: number, now: number, calm: boolean): void {
+/** Pharaoh Quicksand Array outer pull ring (`ring:sand`, r = 320): Control double solid ring. */
+function drawQuicksandRing(ctx: CanvasRenderingContext2D, radius: number, scale: number): void {
     if (radius <= 1) return;
-    const rimW = 11;
-    const rimR = Math.max(4, radius - rimW * 0.5);
+    const sw = warnStrokeWidth(scale);
+    const minPx = 1.5 / Math.max(0.12, scale);
+    const inset = Math.min(Math.max(sw * 2.8, 16), radius * 0.24);
+    const baseA = ctx.globalAlpha;
 
     ctx.save();
-    // Subtle Control-blue pull wash strictly inside outer perimeter
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, PI2);
-    ctx.fillStyle = "rgba(76, 201, 240, 0.13)";
+    ctx.fillStyle = "rgba(82, 176, 224, 0.15)";
     ctx.fill();
 
-    // Two stepped broken swirl arcs strictly in the outer pull band [0.68r..0.88r]
-    ctx.lineCap = "round";
-    for (let sIdx = 0; sIdx < SAND_SWIRLS.length; sIdx++) {
-        const [share, speed, lw] = SAND_SWIRLS[sIdx];
-        const turn = calm ? share * 4 : share * 4 + now * speed;
-        for (let i = 0; i < 4; i++) {
-            const a0 = turn + (i * PI) / 2;
-            ctx.beginPath();
-            ctx.arc(0, 0, radius * share, a0, a0 + 0.85);
-            ctx.strokeStyle = "rgba(22, 27, 34, 0.62)";
-            ctx.lineWidth = lw + 4;
-            ctx.stroke();
-            ctx.strokeStyle = "rgba(76, 201, 240, 0.78)";
-            ctx.lineWidth = lw * 0.75;
-            ctx.stroke();
-        }
-    }
-
-    // Eight bold inward-pointing quicksand traction chevrons
-    const drift = calm ? 0 : ((now * 0.0011) % 1) * 26;
-    ctx.lineJoin = "round";
-    for (let i = 0; i < 8; i++) {
-        const a = (i * PI2) / 8;
-        const c = Math.cos(a), s = Math.sin(a);
-        const r = radius - 26 - drift;
-        drawChevron(ctx, r * c, r * s, -c, -s, 18, 16, WARN_DARK, 10.5, CONTROL_PALE, 4.8);
-    }
-
-    // Dashed dark-outlined Control-blue exact pull perimeter
-    ctx.lineCap = "butt";
-    ctx.setLineDash([24, 14]);
-    ctx.beginPath();
-    ctx.arc(0, 0, rimR, 0, PI2);
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = rimW;
+    ctx.strokeStyle = CONTROL_STROKE;
+    ctx.globalAlpha = baseA;
+    ctx.lineWidth = sw;
     ctx.stroke();
-    ctx.strokeStyle = CONTROL;
-    ctx.lineWidth = 5;
-    ctx.stroke();
-    ctx.setLineDash([]);
+
+    if (radius - inset >= 6) {
+        ctx.globalAlpha = baseA * 0.78;
+        ctx.lineWidth = Math.max(minPx, sw * 0.72);
+        ctx.beginPath();
+        ctx.arc(0, 0, radius - inset, 0, PI2);
+        ctx.stroke();
+    }
     ctx.restore();
 }
 
@@ -684,53 +597,45 @@ function drawJackalLungeSlash(ctx: CanvasRenderingContext2D, length: number, wid
     ctx.restore();
 }
 
-/** Pharaoh Coffin March & Second Dynasty sliding-coffin corridor (`dash:160:coffin`): Charge orange + tomb rails. */
-function drawCoffinCorridor(ctx: CanvasRenderingContext2D, length: number, width: number, t: number, now: number, calm: boolean): void {
+/** Pharaoh Coffin March & Second Dynasty sliding-coffin corridor (`dash:160:coffin`): Charge orange + coffin prow. */
+function drawCoffinCorridor(ctx: CanvasRenderingContext2D, length: number, width: number, t: number, scale: number): void {
     if (length <= 0.5 || width <= 0.5) return;
     const half = width * 0.5;
     const total = length + width;
+    const sw = warnStrokeWidth(scale);
+    const minPx = 1.5 / Math.max(0.12, scale);
+    const baseA = ctx.globalAlpha;
 
     ctx.save();
+    // Base rounded capsule fill
     ctx.beginPath();
     ctx.roundRect(-half, -half, total, width, half);
-    ctx.fillStyle = "rgba(255, 143, 31, 0.18)";
+    ctx.fillStyle = "rgba(235, 147, 66, 0.22)";
     ctx.fill();
 
-    ctx.save();
-    ctx.clip();
-    // Forward progress surge across the coffin lane
-    const fillX = total * t;
-    if (fillX > 1) {
-        ctx.fillStyle = "rgba(255, 143, 31, 0.26)";
-        ctx.fillRect(-half, -half, fillX, width);
-        ctx.fillStyle = CHARGE_PALE;
-        ctx.fillRect(-half + fillX - 4, -half, 8, width);
+    // Sliding body-shadow progress with full body-width semicircular front (no chevrons)
+    if (t > 0.01) {
+        ctx.beginPath();
+        ctx.roundRect(-half, -half, width + length * t, width, half);
+        ctx.fillStyle = "rgba(235, 147, 66, 0.30)";
+        ctx.fill();
     }
 
-    // Twin inset golden tomb-track rails distinguishing Coffin March corridors from generic charges
-    const railY = half - 22;
-    ctx.setLineDash([34, 22]);
-    ctx.beginPath();
-    ctx.moveTo(-half + 24, -railY); ctx.lineTo(length + half - 24, -railY);
-    ctx.moveTo(-half + 24, railY); ctx.lineTo(length + half - 24, railY);
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = 8;
-    ctx.stroke();
-    ctx.strokeStyle = SAND_BRIGHT;
-    ctx.lineWidth = 3.5;
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Forward coffin-slide chevrons marching along +x (static under reduced motion)
-    const step = 220;
-    const shift = calm ? 110 : (now * 0.22) % step;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    for (let x = shift; x < length - 20; x += step) {
-        drawChevron(ctx, x, 0, 1, 0, half * 0.44, 26, WARN_DARK, 12, CHARGE_PALE, 5);
+    // Subtle solid inset tomb rails distinguishing Coffin March from generic dashes (no dashes, no black stroke)
+    const railY = half - Math.max(16, width * 0.14);
+    if (railY > 8 && length > 30) {
+        ctx.globalAlpha = baseA * 0.52;
+        ctx.strokeStyle = CHARGE_STROKE;
+        ctx.lineWidth = Math.max(minPx, sw * 0.65);
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(0, -railY); ctx.lineTo(length, -railY);
+        ctx.moveTo(0, railY); ctx.lineTo(length, railY);
+        ctx.stroke();
     }
 
-    // Stylized coffin-prow marker at the launch origin (`x = 0`)
+    // Stylized coffin-prow silhouette at launch origin (`x = 0`, single same-hue border)
+    ctx.globalAlpha = baseA;
     ctx.beginPath();
     ctx.moveTo(42, 0);
     ctx.lineTo(14, -30);
@@ -738,21 +643,19 @@ function drawCoffinCorridor(ctx: CanvasRenderingContext2D, length: number, width
     ctx.lineTo(-34, 18);
     ctx.lineTo(14, 30);
     ctx.closePath();
-    ctx.fillStyle = "rgba(240, 190, 66, 0.85)";
+    ctx.fillStyle = "rgba(235, 147, 66, 0.52)";
     ctx.fill();
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = 5;
+    ctx.strokeStyle = CHARGE_STROKE;
+    ctx.lineWidth = sw;
+    ctx.lineJoin = "round";
     ctx.stroke();
 
-    // Double-stroked dark-outlined Charge-orange rim strictly clipped inside exact capsule
+    // Single same-hue Charge-orange outer capsule rim
+    ctx.globalAlpha = baseA;
     ctx.beginPath();
     ctx.roundRect(-half, -half, total, width, half);
-    ctx.strokeStyle = WARN_DARK;
-    ctx.lineWidth = 22;
+    ctx.strokeStyle = CHARGE_STROKE;
+    ctx.lineWidth = sw;
     ctx.stroke();
-    ctx.strokeStyle = CHARGE;
-    ctx.lineWidth = 10;
-    ctx.stroke();
-    ctx.restore();
     ctx.restore();
 }

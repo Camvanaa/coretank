@@ -1,13 +1,13 @@
 import { RARITIES } from "../../../shared/src";
 import type { Biome, WallMaterial } from "../../../shared/src/layeredMap";
 import { WallOutline, type Point } from "../../../shared/src/wallOutline";
-import { wavyOutline } from "../../../shared/src/wavyOutline";
-import { layoutOf, usualRarity, zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
+import { wavyLoops, wavyOutline } from "../../../shared/src/wavyOutline";
+import { layoutOf, usualRarity, zoneMap, zoneOverview, type ZoneMap } from "../../../shared/src/zoneMap";
 import { GROUND, randomAt, type Bank, type Litter, type WaterLook } from "./groundLooks";
 import { addLobes, circle, inset, Region, scatter, type Part, type WorldRect } from "./groundShapes";
-import { landmarks, landmarksRevision } from "./landmarks";
+import { groundMarks, landmarksRevision } from "./landmarks";
 import type { Landmark } from "./landmarkShapes";
-import { mapWalls } from "./shortcutMemory";
+import { knowsShortcut, mapWalls } from "./shortcutMemory";
 import { LINE_WIDTH, WALL } from "./wallLooks";
 import type { ZoneId, ZoneMapView } from "./zoneTheme";
 
@@ -67,15 +67,23 @@ interface Scene {
     landmarksRev: number;
 }
 
+/** Keep only the current zone and the most recently visited zone cached. */
+const MAX_SCENES = 2;
 const scenes = new Map<ZoneId, Scene>();
+let recentScene: ZoneId | null = null;
 
 function sceneOf(zoneId: ZoneId): Scene {
     const rev = landmarksRevision();
     const layout = layoutOf(zoneId);
     let scene = scenes.get(zoneId);
     if (scene && scene.layout === layout) {
+        if (recentScene !== zoneId) {
+            scenes.delete(zoneId);
+            scenes.set(zoneId, scene);
+            recentScene = zoneId;
+        }
         if (scene.landmarksRev !== rev) {
-            scene.landmarks = landmarks(zoneId);
+            scene.landmarks = groundMarks(zoneId);
             scene.landmarksRev = rev;
         }
         return scene;
@@ -114,19 +122,30 @@ function sceneOf(zoneId: ZoneId): Scene {
             return plants ? plant(loop, walls, plants, line) : [];
         }),
         layout,
-        landmarks: landmarks(zoneId),
+        landmarks: groundMarks(zoneId),
         landmarksRev: rev,
     };
+    scenes.delete(zoneId);
     scenes.set(zoneId, scene);
+    recentScene = zoneId;
+    while (scenes.size > MAX_SCENES) {
+        const oldest = scenes.keys().next().value;
+        if (oldest === undefined) break;
+        scenes.delete(oldest);
+    }
     return scene;
 }
 
-/** The outline of the `#` cells along their sides, for what was built: borders without a bend. Outside is `#` as well. */
-function cellOutline(rows: readonly string[], size: number): WallOutline {
+/** Loops around `#` cells along their sides, for built ground without wavy borders. Outside is `#` as well. */
+function cellLoops(rows: readonly string[], size: number, pieces = 8): Point[][] {
     const n = rows.length, half = n * size / 2, solid = (col: number, row: number): boolean => rows[row]?.[col] !== ".";
     // One side of a cell from each corner of the grid to the next, with `#` on its right; two where cells touch by a corner
     const next = new Map<number, number[]>(), key = (col: number, row: number): number => row * (n + 1) + col;
-    const side = (from: number, to: number): void => { next.set(from, [...next.get(from) ?? [], to]); };
+    const side = (from: number, to: number): void => {
+        const list = next.get(from);
+        if (list) list.push(to);
+        else next.set(from, [to]);
+    };
     for (let row = 0; row < n; row++) for (let col = 0; col < n; col++) if (!solid(col, row)) {
         if (solid(col, row - 1)) side(key(col + 1, row), key(col, row));
         if (solid(col + 1, row)) side(key(col + 1, row + 1), key(col + 1, row));
@@ -141,11 +160,16 @@ function cellOutline(rows: readonly string[], size: number): WallOutline {
             break;
         }
         // Close enough together for the corners to stay corners
-        const a = point(at), b = point(to), pieces = 8;
+        const a = point(at), b = point(to);
         for (let k = 0; k < pieces; k++) loop.push({ x: a.x + (b.x - a.x) * k / pieces, y: a.y + (b.y - a.y) * k / pieces });
         at = to;
     }
-    return new WallOutline(loops, n * size, n * size);
+    return loops;
+}
+
+/** The outline of the `#` cells along their sides, for what was built: borders without a bend. Outside is `#` as well. */
+function cellOutline(rows: readonly string[], size: number): WallOutline {
+    return new WallOutline(cellLoops(rows, size, 8), rows.length * size, rows.length * size);
 }
 
 /**
@@ -539,28 +563,34 @@ function paintMaterial(ctx: CanvasRenderingContext2D, scene: Scene, area: WorldR
     ctx.restore();
 }
 
-const paths = new WeakMap<WallOutline, Path2D>();
-/** The inside of an outline, filled up to the map's border. */
-export function outlinePath(outline: WallOutline, width: number, height: number): Path2D {
-    let path = paths.get(outline);
-    if (path) return path;
-    paths.set(outline, path = new Path2D());
+function loopsPath(loops: readonly (readonly Point[])[], width: number, height: number): Path2D {
+    const path = new Path2D();
     // Clockwise, as every loop has its wall on the right.
     path.rect(-width / 2, -height / 2, width, height);
-    for (const loop of outline.loops) {
+    for (const loop of loops) {
+        if (!loop.length) continue;
         path.moveTo(loop[0].x, loop[0].y);
-        for (const { x, y } of loop) path.lineTo(x, y);
+        for (let i = 1; i < loop.length; i++) path.lineTo(loop[i].x, loop[i].y);
         path.closePath();
     }
     return path;
 }
 
-function strokeLoops(ctx: CanvasRenderingContext2D, outline: WallOutline, color: string, lineWidth: number): void {
+const paths = new WeakMap<WallOutline, Path2D>();
+/** The inside of an outline, filled up to the map's border. */
+export function outlinePath(outline: WallOutline, width: number, height: number): Path2D {
+    let path = paths.get(outline);
+    if (path) return path;
+    paths.set(outline, path = loopsPath(outline.loops, width, height));
+    return path;
+}
+
+function strokeLoopList(ctx: CanvasRenderingContext2D, loops: readonly (readonly Point[])[], color: string, lineWidth: number): void {
     ctx.strokeStyle = color;
     ctx.lineWidth = lineWidth;
     ctx.lineJoin = "round";
     ctx.beginPath();
-    for (const loop of outline.loops) {
+    for (const loop of loops) {
         if (loop.length < 2) continue;
         ctx.moveTo(loop[0].x, loop[0].y);
         for (let i = 1; i < loop.length; i++) ctx.lineTo(loop[i].x, loop[i].y);
@@ -569,10 +599,190 @@ function strokeLoops(ctx: CanvasRenderingContext2D, outline: WallOutline, color:
     ctx.stroke();
 }
 
+function strokeLoops(ctx: CanvasRenderingContext2D, outline: WallOutline, color: string, lineWidth: number): void {
+    strokeLoopList(ctx, outline.loops, color, lineWidth);
+}
+
 /** The kinds of water on a map, for its legend: in the order of the grounds around them. */
 export function mapWaters(zoneId: ZoneId): readonly WaterLook[] {
-    const { biomes } = zoneMap(zoneId).layers!, { waters } = sceneOf(zoneId);
-    return [...new Set(biomes.map((biome) => GROUND[biome].water))].filter((look) => waters.some((water) => water.look === look));
+    const { tiles, layers } = zoneOverview(zoneId);
+    const seen = new Set<WaterLook>();
+    for (let row = 0; row < tiles.length; row++) {
+        const line = tiles[row];
+        for (let col = 0; col < line.length; col++) {
+            if (line[col] === "~") seen.add(GROUND[layers.biome(col, row)].water);
+        }
+    }
+    return [...new Set(layers.biomes.map((biome) => GROUND[biome].water))].filter((look) => seen.has(look));
+}
+
+/**
+ * Lightweight whole-map painter for the unified world map: reads only `zoneOverview`, never constructing
+ * `shores`, `mobWalls`, `banks`, or a cached `Scene` for regions the player has not entered.
+ */
+export function paintWorldZoneMap(
+    ctx: CanvasRenderingContext2D,
+    zoneId: ZoneId,
+    scale: number,
+    wall: string,
+    view: ZoneMapView = "biome"
+): void {
+    const { boss, width, height, size, layers: cellLayers, tiles, waves, planCenter, seams } = zoneOverview(zoneId);
+    const rows = tiles.length, cols = tiles[0].length;
+    const hideShortcut = !knowsShortcut(zoneId) && tiles.some((line) => line.includes("="));
+    const wallLoops = wavyLoops(tiles, size, hideShortcut ? "#=" : "#", waves, false, planCenter, seams);
+    const wallPath = loopsPath(wallLoops, width, height);
+
+    const hasWater = tiles.some((line) => line.includes("~"));
+    const paintWaterMask = (match: (col: number, row: number) => boolean, color: string): void => {
+        const waterRows = Array.from({ length: rows + 2 }, (_, r) => {
+            const row = r - 1;
+            let line = "";
+            for (let c = 0; c < cols + 2; c++) {
+                const col = c - 1;
+                let solid = false;
+                if (row >= 0 && row < rows && col >= 0 && col < cols) {
+                    const ch = tiles[row][col];
+                    if (ch === "~") solid = match(col, row);
+                    else if (ch === "#") {
+                        for (let dr = -1; dr <= 1 && !solid; dr++) {
+                            const nr = row + dr;
+                            if (nr < 0 || nr >= rows) continue;
+                            for (let dc = -1; dc <= 1; dc++) {
+                                const nc = col + dc;
+                                if (nc >= 0 && nc < cols && tiles[nr][nc] === "~" && match(nc, nr)) {
+                                    solid = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                line += solid ? "#" : ".";
+            }
+            return line;
+        });
+        ctx.fillStyle = color;
+        ctx.fill(loopsPath(wavyLoops(waterRows, size, "#", waves, false, planCenter), width + 2 * size, height + 2 * size));
+    };
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, width * scale, height * scale);
+    ctx.clip();
+    ctx.scale(scale, scale);
+    ctx.translate(width / 2, height / 2);
+
+    if (view === "difficulty") {
+        const byRarity = new Map<number, Path2D>();
+        const pad = 2 / scale;
+        for (let row = 0; row < rows; row++) {
+            for (let col = 0; col < cols; col++) {
+                const area = cellLayers.area(col, row);
+                const r = usualRarity({ area });
+                let bucket = byRarity.get(r);
+                if (!bucket) byRarity.set(r, (bucket = new Path2D()));
+                bucket.rect(col * size - width / 2 - pad, row * size - height / 2 - pad, size + pad * 2, size + pad * 2);
+            }
+        }
+        ctx.fillStyle = DIFFICULTY_WALL_COLOR;
+        ctx.fillRect(-width / 2, -height / 2, width, height);
+        for (const [r, path] of byRarity) {
+            ctx.fillStyle = RARITIES[r]?.color ?? RARITIES[0].color;
+            ctx.fill(path);
+        }
+        ctx.save();
+        ctx.fillStyle = "rgba(241, 78, 84, 0.14)";
+        ctx.beginPath();
+        ctx.arc(boss.x, boss.y, boss.radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#f14e54";
+        ctx.lineWidth = Math.max(1.8, 2.2) / scale;
+        ctx.setLineDash([6 / scale, 4.5 / scale]);
+        ctx.stroke();
+        ctx.restore();
+
+        if (hasWater) paintWaterMask(() => true, DIFFICULTY_WATER_COLOR);
+        ctx.fillStyle = DIFFICULTY_WALL_COLOR;
+        ctx.fill(wallPath);
+        strokeLoopList(ctx, wallLoops, "#1c2128", Math.max(1.1, 1.5) / scale);
+
+        ctx.strokeStyle = DIFFICULTY_WALL_COLOR;
+        ctx.lineWidth = 3 / scale;
+        ctx.strokeRect(-width / 2, -height / 2, width, height);
+        ctx.restore();
+        return;
+    }
+
+    const { biomes } = cellLayers;
+    const layerLoops = (inside: (col: number, row: number) => boolean, around: number, strength = 1): Point[][] => {
+        const nr = rows + 2 * around, nc = cols + 2 * around;
+        const grid = Array.from({ length: nr }, (_, r) => {
+            let line = "";
+            for (let c = 0; c < nc; c++) line += inside(c - around, r - around) ? "#" : ".";
+            return line;
+        });
+        return waves ? wavyLoops(grid, size, "#", strength * waves, false, planCenter) : cellLoops(grid, size, 1);
+    };
+
+    ctx.fillStyle = GROUND[biomes[0]].base;
+    ctx.fillRect(-width / 2, -height / 2, width, height);
+    for (let i = 0; i < biomes.length - 1; i++) {
+        ctx.fillStyle = GROUND[biomes[i + 1]].base;
+        ctx.fill(loopsPath(layerLoops((col, row) => biomes.indexOf(cellLayers.biome(col, row)) > i, 1, 1.25), width + 2 * size, height + 2 * size));
+    }
+    ctx.save();
+    ctx.fillStyle = "rgba(241, 78, 84, 0.2)";
+    ctx.beginPath();
+    ctx.arc(boss.x, boss.y, boss.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#f14e54";
+    ctx.lineWidth = Math.max(1.6, 2) / scale;
+    ctx.setLineDash([6 / scale, 4.5 / scale]);
+    ctx.stroke();
+    ctx.restore();
+
+    if (hasWater) {
+        for (const look of mapWaters(zoneId)) {
+            paintWaterMask((col, row) => GROUND[cellLayers.biome(col, row)].water === look, look.map);
+        }
+    }
+
+    const used = new Map<WallMaterial, number>();
+    for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
+        const m = cellLayers.wall(col, row);
+        used.set(m, (used.get(m) ?? 0) + 1);
+    }
+    const [, ...others] = [...used.keys()].filter((m) => !WALL[m].plants).sort((a, b) => used.get(b)! - used.get(a)!);
+    const matAround = 2;
+    const matW = width + 2 * matAround * size, matH = height + 2 * matAround * size;
+
+    ctx.save();
+    ctx.clip(wallPath);
+    ctx.fillStyle = wall;
+    ctx.fillRect(-width / 2, -height / 2, width, height);
+    for (const other of others) {
+        ctx.fillStyle = WALL[other].map;
+        ctx.fill(loopsPath(layerLoops((col, row) => cellLayers.wall(col, row) === other, matAround), matW, matH));
+    }
+    const bushPath = new Path2D();
+    for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < cols; col++) {
+            if (cellLayers.wall(col, row) === "bush") {
+                bushPath.rect(col * size - width / 2 - size * 0.5, row * size - height / 2 - size * 0.5, size * 2, size * 2);
+            }
+        }
+    }
+    ctx.fillStyle = WALL.bush.base;
+    ctx.fill(bushPath);
+    ctx.restore();
+
+    strokeLoopList(ctx, wallLoops, "#232930", Math.max(1.1, 1.45) / scale);
+
+    ctx.strokeStyle = wall;
+    ctx.lineWidth = 3 / scale;
+    ctx.strokeRect(-width / 2, -height / 2, width, height);
+    ctx.restore();
 }
 
 /** A whole layered map with `scale` pixels per unit, its top left corner at the origin. */

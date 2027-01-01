@@ -1,5 +1,5 @@
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
-import { parsePitMark, SCRATCH_MARK, WARN_INK, WARN_SKILL } from "./attackWarnings";
+import { parsePitMark, SCRATCH_MARK, WARN_SKILL_STROKE, warnStrokeWidth } from "./attackWarnings";
 import { addLine } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyColors, type BodyPart, type MobBody } from "./mobParts";
 
@@ -40,8 +40,7 @@ const EMBER_DIM = 0x8a3c1d;
 const ASH_LIGHT = 0xbeb7b1;
 const ASH_MID = 0x8c837c;
 
-const WARN = WARN_SKILL;
-const WARN_LINE = WARN_INK;
+const WARN_STROKE = WARN_SKILL_STROKE;
 const LIVE_OUT = "#d9602b";
 const LIVE_MID = "#ffa53a";
 const LIVE_CORE = "#ffe07a";
@@ -416,7 +415,8 @@ export function drawForgeHeartWarning(
     age: number,
     now: number,
     calm: boolean,
-    forge: boolean
+    forge: boolean,
+    scale = 0.38
 ): boolean {
     if (!parsePitMark(name, SCRATCH_MARK)) return false;
     const kind = SCRATCH_MARK.kind, width = SCRATCH_MARK.p3, state = SCRATCH_MARK.p4, w = SCRATCH_MARK.w;
@@ -510,37 +510,29 @@ export function drawForgeHeartWarning(
         ctx.lineCap = "butt";
 
         if (preview) {
+            const sw = Math.max(warnStrokeWidth(scale), 7 * k);
             const cur = length * t;
-            const post = 38 * k;
+            const post = 30 * k;
             for (const a of [0, PI]) {
                 if (cur > 2) {
                     ctx.beginPath();
                     ctx.arc(0, 0, cur, a + half, a + PI - half);
-                    ctx.strokeStyle = "rgba(241, 78, 84, 0.36)";
-                    ctx.lineWidth = 10 * k;
+                    ctx.strokeStyle = "rgba(230, 88, 93, 0.42)";
+                    ctx.lineWidth = sw;
                     ctx.stroke();
                 }
-                // Exact final danger arcs outside the two 70° gaps
+                // Single same-hue danger arcs outside the two 70° gaps
                 ctx.beginPath();
                 ctx.arc(0, 0, length, a + half, a + PI - half);
-                ctx.strokeStyle = WARN_LINE;
-                ctx.lineWidth = 24 * k;
-                ctx.stroke();
-                ctx.strokeStyle = WARN;
-                ctx.lineWidth = 13 * k;
+                ctx.strokeStyle = WARN_STROKE;
+                ctx.lineWidth = sw * 1.65;
                 ctx.stroke();
 
-                // High-contrast 70° safe-exit arcs + bold pillar posts (readable at Boss-arena fov ~0.2)
+                // Flat green 70° safe-exit arcs + radial posts
                 ctx.beginPath();
                 ctx.arc(0, 0, length, a - half, a + half);
-                ctx.strokeStyle = SAFE_DARK;
-                ctx.lineWidth = 34 * k;
-                ctx.stroke();
-                ctx.strokeStyle = SAFE_MID;
-                ctx.lineWidth = 21 * k;
-                ctx.stroke();
-                ctx.strokeStyle = SAFE_LIGHT;
-                ctx.lineWidth = 7 * k;
+                ctx.strokeStyle = "#4ec45c";
+                ctx.lineWidth = sw * 2.1;
                 ctx.stroke();
 
                 ctx.beginPath();
@@ -548,11 +540,8 @@ export function drawForgeHeartWarning(
                     ctx.moveTo((length - post) * Math.cos(edge), (length - post) * Math.sin(edge));
                     ctx.lineTo((length + post) * Math.cos(edge), (length + post) * Math.sin(edge));
                 }
-                ctx.strokeStyle = SAFE_DARK;
-                ctx.lineWidth = 18 * k;
-                ctx.stroke();
-                ctx.strokeStyle = SAFE_MID;
-                ctx.lineWidth = 9 * k;
+                ctx.strokeStyle = "#3f9f4b";
+                ctx.lineWidth = sw * 1.15;
                 ctx.stroke();
             }
         } else {

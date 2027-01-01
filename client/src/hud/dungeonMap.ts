@@ -1,5 +1,12 @@
 import { EFFECT_BIT_BY_ID, RARITIES, type Rarity } from "../../../shared/src";
 import { EXPEDITION, parentZone } from "../../../shared/src/catalog/expedition";
+import {
+    ENTRY_ROW as PYRAMID_ENTRY_ROW,
+    HALL_MAX as PYRAMID_HALL_MAX,
+    HALL_MIN as PYRAMID_HALL_MIN,
+    ROOMS as PYRAMID_ROOMS,
+    SIZE as PYRAMID_SIZE,
+} from "../../../shared/src/catalog/pyramidMap";
 import type { SquadUpdate } from "../../../shared/src/expedition";
 import { BIOMES, type Biome, type WallMaterial, type ZoneId } from "../../../shared/src/layeredMap";
 import { layoutOf, usualRarity, zoneMap } from "../../../shared/src/zoneMap";
@@ -20,15 +27,12 @@ const ENTRANCE_COLOR = "#00e16e";
 const DRAG_THRESHOLD_PX = 6;
 
 export const DUNGEON_UNEXPLORED_COLOR = "#161b22";
-export const PYRAMID_ROOMS = 13;
-export const PYRAMID_SIZE = 55;
+export { PYRAMID_ROOMS, PYRAMID_SIZE };
 export const PYRAMID_CELL = 500;
 export const PYRAMID_HALF = (PYRAMID_SIZE * PYRAMID_CELL) / 2;
-const PYRAMID_HALL_MIN = 5;
-const PYRAMID_HALL_MAX = 7;
-const PYRAMID_ENTRY_ROW = 12;
+const PYRAMID_CENTER = (PYRAMID_ROOMS - 1) / 2;
 
-export const PYRAMID_EXPLORE_STORAGE_KEY = "coretank:pyramidExplored";
+export const PYRAMID_EXPLORE_STORAGE_KEY = "coretank:pyramidExplored:v2";
 
 /** Fallback biome map colours matching docs/plan/38-dungeon-maps.md (used before land entries are merged). */
 export const DUNGEON_BIOME_COLORS: Readonly<Partial<Record<Biome, string>>> = {
@@ -236,11 +240,11 @@ export class PyramidExploration {
     }
 
     public isHallExplored(seed: number): boolean {
-        return this.hasRoom(seed, 6, 6);
+        return this.hasRoom(seed, PYRAMID_CENTER, PYRAMID_CENTER);
     }
 
     public isEntryExplored(seed: number): boolean {
-        return this.hasRoom(seed, 6, PYRAMID_ENTRY_ROW);
+        return this.hasRoom(seed, PYRAMID_CENTER, PYRAMID_ENTRY_ROW);
     }
 
     public isWorldPointExplored(seed: number, x: number, y: number): boolean {
@@ -322,7 +326,7 @@ export class PyramidExploration {
 
 export const pyramidExploration = new PyramidExploration();
 
-/** Computes the visible 55×55 tile mask (explored rooms + their 1-tile wall perimeter & open doorways). */
+/** Computes the visible tile mask (explored rooms + their 1-tile wall perimeter & open doorways). */
 export function buildPyramidVisibilityMask(explored: ReadonlySet<number>): Uint8Array {
     const mask = new Uint8Array(PYRAMID_SIZE * PYRAMID_SIZE);
     for (const id of explored) {
@@ -596,7 +600,7 @@ function paintPyramidCanvas(
     }
 
     // 2. Boss arena dashed red ring only after Pharaoh's Hall has been discovered
-    if (explored.has(pyramidRoomId(6, 6))) {
+    if (explored.has(pyramidRoomId(PYRAMID_CENTER, PYRAMID_CENTER))) {
         ctx.save();
         ctx.clip(floorClip);
         const bx = (boss.x + width * 0.5) * fit;

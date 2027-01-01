@@ -186,7 +186,7 @@ export class Colosseum extends Fields {
 
     protected override spawnCheckpoint() {
         const weights = this.map.checkpoints.map(({ x, y }) => {
-            let weight = 9000 ** 2;
+            let weight = 10050 ** 2;
             for (const tank of this.players.values()) {
                 if (!tank.hash || tank.deletionAnimation || tank.healthData.health <= 0) continue;
                 const p = tank.positionData.values;

@@ -21,7 +21,7 @@ const group = (cost:number, members:Mob[]): Group => {
     for (const mob of members) mob.group = made;
     return made;
 };
-/** A square of ground, a lake or an entire Ultra dead end. */
+/** A square of ground, a lake or part of an Ultra dead end. */
 interface Block {
     x:number; y:number; width:number; height:number; cells:Cell[];
     /** The part of the budget that its spawn areas allow. */
@@ -57,12 +57,23 @@ export class Population {
         // Keep blocks aligned to the original plan even where the padding is not a whole number of blocks.
         const [left, top] = this.map.fromPlan(0, 0);
         const start = (origin: number, span: number) => origin - Math.ceil((origin + span/2)/side) * side;
-        for (let y = start(top, this.map.height); y < this.map.height/2; y += side) {
-            for (let x = start(left, this.map.width); x < this.map.width/2; x += side) {
-                const cells = this.map.cells.filter(c => ground(c) && !fillsAtOnce(c.area) && c.x >= x && c.x < x+side && c.y >= y && c.y < y+side);
+        const startX = start(left, this.map.width), startY = start(top, this.map.height);
+        const cols = Math.ceil((this.map.width/2 - startX) / side), rows = Math.ceil((this.map.height/2 - startY) / side);
+        const buckets: (Cell[] | undefined)[] = new Array(rows * cols);
+        for (const c of this.map.cells) {
+            if (!ground(c) || fillsAtOnce(c.area)) continue;
+            const bx = Math.floor((c.x - startX) / side), by = Math.floor((c.y - startY) / side);
+            if (bx >= 0 && bx < cols && by >= 0 && by < rows) (buckets[by * cols + bx] ??= []).push(c);
+        }
+        for (let by = 0; by < rows; by++) {
+            const y = startY + by * side;
+            for (let bx = 0; bx < cols; bx++) {
+                const cells = buckets[by * cols + bx];
+                if (!cells) continue;
+                const x = startX + bx * side;
                 // The part of the budget its areas allow, and less where the ground is too small to hold it all
                 const share = cells.reduce((sum,c) => sum + c.area.density, 0) / Math.max(cells.length, rules.fullBlock);
-                if (cells.length) this.blocks.push({x,y,width:side,height:side,cells,share,groups:[],last:-Infinity,next:0});
+                this.blocks.push({x,y,width:side,height:side,cells,share,groups:[],last:-Infinity,next:0});
             }
         }
         const separate = (cells:Cell[], options:Pick<Block,'lake'|'pure'>) => {
@@ -71,10 +82,47 @@ export class Population {
             this.blocks.push({x,y,width:Math.max(...xs)+half-x,height:Math.max(...ys)+half-y,cells,share:1,
                 ...options,groups:[],last:-Infinity,next:0});
         };
+        // Split large Ultra areas on the ordinary block grid and fold tiny fragments into a neighbour of the same area.
+        const splitPure = (cells:Cell[]) => {
+            if (cells.length <= rules.pure.whole) return [cells];
+            const parts: Cell[][] = [], grid: (Cell[] | undefined)[] = new Array(rows * cols);
+            for (const c of cells) {
+                const bx = Math.floor((c.x - startX) / side), by = Math.floor((c.y - startY) / side);
+                if (bx >= 0 && bx < cols && by >= 0 && by < rows) (grid[by * cols + bx] ??= []).push(c);
+            }
+            for (let i = 0; i < grid.length; i++) if (grid[i]) parts.push(grid[i]!);
+            const center = (list:Cell[]) => ({
+                x: list.reduce((sum,c) => sum + c.x, 0) / list.length,
+                y: list.reduce((sum,c) => sum + c.y, 0) / list.length,
+            });
+            const shared = (a:Cell[], b:Cell[]) => {
+                let edges = 0;
+                for (const u of a) for (const v of b) if (Math.abs(u.col - v.col) + Math.abs(u.row - v.row) === 1) edges++;
+                return edges;
+            };
+            while (parts.length > 1) {
+                let small = -1;
+                for (let i = 0; i < parts.length; i++) {
+                    if (parts[i].length < rules.pure.scrap && (small < 0 || parts[i].length < parts[small].length)) small = i;
+                }
+                if (small < 0) break;
+                const scrap = parts.splice(small, 1)[0], from = center(scrap);
+                let best = 0, bestEdges = -1, bestDist = Infinity;
+                for (let i = 0; i < parts.length; i++) {
+                    const edges = shared(scrap, parts[i]);
+                    const to = center(parts[i]), dist = (to.x - from.x)**2 + (to.y - from.y)**2;
+                    if (edges > bestEdges || (edges === bestEdges && dist < bestDist)) {
+                        best = i; bestEdges = edges; bestDist = dist;
+                    }
+                }
+                parts[best].push(...scrap);
+            }
+            return parts;
+        };
         for (const {mob,most,cells} of this.map.lakes) separate(cells,{lake:{mob:mob as Species,most}});
         for (const area of zone.map.areas) if (fillsAtOnce(area)) {
             const cells = this.map.cells.filter(c => ground(c) && c.area === area);
-            if (cells.length) separate(cells,{pure:true});
+            if (cells.length) for (const part of splitPure(cells)) separate(part,{pure:true});
         }
     }
 
@@ -190,7 +238,7 @@ export class Population {
                 block.groups.push(group);
                 used += group.cost;
             }
-            block.next = tick + this.between(rules.refill);
+            block.next = tick + this.between(pure ? rules.pure.refill : rules.refill);
         }
     }
 

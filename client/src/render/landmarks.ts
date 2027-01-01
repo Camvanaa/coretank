@@ -1,5 +1,6 @@
 import { pyramidLamps } from "../../../shared/src/catalog/pyramidMap";
 import { layoutOf, zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
+import type { Dress } from "./dressing";
 import type { At, Landmark, LandmarkMakers } from "./landmarkShapes";
 import type { ZoneId } from "./zoneTheme";
 
@@ -16,6 +17,8 @@ export type LandmarkWays = (at: At, map: ZoneMap, extras?: LandmarkExtras) => La
 export interface ZoneLandmarkBundle {
     readonly makers: LandmarkMakers;
     readonly ways?: LandmarkWays;
+    /** What lies about where the others leave the ground empty. */
+    readonly dress?: Dress;
 }
 
 const registry = new Map<string, ZoneLandmarkBundle>();
@@ -66,4 +69,12 @@ export function landmarks(zoneId: ZoneId): Landmark[] {
     });
     const ways = bundle.ways?.(at, map, extras);
     return ways ? [ways, ...places] : places;
+}
+
+/** All that is painted flat on the ground of a zone: its landmarks, and first what lies about between them. */
+export function groundMarks(zoneId: ZoneId): Landmark[] {
+    const own = landmarks(zoneId), dress = registry.get(zoneId)?.dress;
+    if (!dress) return own;
+    const map = zoneMap(zoneId);
+    return [dress(map.fromPlan, map, own), ...own];
 }

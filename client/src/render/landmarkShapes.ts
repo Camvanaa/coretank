@@ -35,8 +35,21 @@ export const closed = (points: readonly Spot[]) => (path: Path2D): void => {
     path.closePath();
 };
 export interface Disc { readonly x: number; readonly y: number; readonly r: number }
-/** Keeps the litter off some round places. */
-export const inDiscs = (discs: readonly Disc[]) => (x: number, y: number, reach: number): boolean => discs.some((d) => (d.x - x) ** 2 + (d.y - y) ** 2 < (d.r + reach) ** 2);
+/** Keeps the litter off some round places. Many of them are sorted into blocks at the first question. */
+export const inDiscs = (discs: readonly Disc[]) => {
+    const blocks = new Map<number, Disc[]>(), block = (v: number): number => Math.floor(v / (4 * CELL)) + 1024;
+    return (x: number, y: number, reach: number): boolean => {
+        const hit = (d: Disc): boolean => (d.x - x) ** 2 + (d.y - y) ** 2 < (d.r + reach) ** 2;
+        if (discs.length < 12) return discs.some(hit);
+        if (!blocks.size) for (const d of discs) for (let i = block(d.x - d.r); i <= block(d.x + d.r); i++) for (let j = block(d.y - d.r); j <= block(d.y + d.r); j++) {
+            const key = i * 4096 + j, own = blocks.get(key);
+            if (own) own.push(d);
+            else blocks.set(key, [d]);
+        }
+        for (let i = block(x - reach); i <= block(x + reach); i++) for (let j = block(y - reach); j <= block(y + reach); j++) if (blocks.get(i * 4096 + j)?.some(hit)) return true;
+        return false;
+    };
+};
 
 export const smooth = (loop: readonly Point[], strength: number): Shape => new Shape([loop.map(({ x, y }) => wave(x, y, strength))]);
 
@@ -157,6 +170,12 @@ export class Drawing {
         }
     }
 }
+
+/** A place in units, in the cells in which a plan takes its places. */
+export const inCells = ({ at }: Plan, [x, y]: Spot): Spot => {
+    const [x0, y0] = at(0, 0);
+    return [(x - x0) / CELL, (y - y0) / CELL];
+};
 
 /** Left, top, right, bottom in cells. */
 export type Box = readonly [number, number, number, number];

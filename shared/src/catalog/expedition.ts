@@ -585,8 +585,9 @@ export const EXPEDITION = {
         enter: [2600, 1500], exit: [3300, 2200], retire: 300, safe: 1400, clearance: 600,
         chase: 2500, turnBack: 2000, home: 600, homeSpeed: 6, homeTicks: 1000, wallClearTicks: 25,
         initial: .6, refill: [7,25], respawn: [50,150], scatter: [250,400], attempts: 32,
-        // An Ultra dead end holds one group per so many cells and replaces them nearer to the players.
-        pure: { cells: 6, respawn: [13, 50], safe: 800 },
+        // An Ultra dead end holds one group per `cells` ground cells, refills faster and nearer to players,
+        // and splits on the block grid above `whole` cells, folding fragments under `scrap` into neighbours.
+        pure: { cells: 6, whole: 72, scrap: 12, refill: [3, 8], respawn: [5, 15], safe: 800 },
         walk: [25,100], pause: [13,75], spin: [.005,.03], offsets: [20,70,8,2], ultraChance: .03,
         // On a map with spawn areas: ground cells from which a block gets its whole budget, and steps over open ground
         // to where the common mobs are looked up, which mixes two biomes where they meet

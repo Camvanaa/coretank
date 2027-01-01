@@ -35,7 +35,7 @@ abstract class Cannon extends Move {
     protected lock() {
         const { speed,life,radius } = this.spec, from = this.edge(this.angle,radius);
         this.mob.positionData.angle = this.angle;
-        this.mark(`shot:${2*radius}`,from,this.mob.reach(speed*life,radius,from,this.angle),this.angle,-this.age);
+        this.mark(`shot:${2*radius}:full`,from,this.mob.reach(speed*life,radius,from,this.angle),this.angle,-this.age);
     }
     protected override run() {
         if (!room(this.target)) { this.postpone(aggression.retry); return true; }

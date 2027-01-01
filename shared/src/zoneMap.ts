@@ -5,7 +5,7 @@ import { DomeGrid, type Dome } from './domes';
 import { readLayers, type Area, type LayeredMap, type ZoneId } from './layeredMap';
 import { WallOutline } from './wallOutline';
 import { wavyOutline } from './wavyOutline';
-import { seamsOf } from './world';
+import { seamsOf, type SeamSide } from './world';
 
 export type Zone = typeof EXPEDITION.zones[number];
 /** A cell of ground: `E` entrance, `C` checkpoint, `B` Boss arena, `=` shortcut, `.` anything else. The lakes list `~`, water. `depth` is how far into the map it is: from 0 to 1 by difficulty, and 1 in the arena. */
@@ -22,6 +22,7 @@ export function setLayout(zone: ZoneId, seed: number): void {
     if (layoutOf(zone) === next) return;
     layouts.set(zone, next);
     maps.delete(zone);
+    overviews.delete(zone);
     checkpoints.delete(zone);
 }
 
@@ -55,7 +56,7 @@ function groundOf(zone: Zone, map: LayeredMap = mapOf(zone)) {
 const checkpoints = new Map<string, readonly Cell[]>();
 /** For a process that does not run this map: without its walls, which take far longer and much more memory. */
 export function checkpointsOf(id: Zone["id"]): readonly Cell[] {
-    let list = maps.get(id)?.checkpoints ?? checkpoints.get(id);
+    let list = maps.get(id)?.checkpoints ?? overviews.get(id)?.checkpoints ?? checkpoints.get(id);
     if (!list) checkpoints.set(id, list = groundOf(EXPEDITION.zones.find(zone => zone.id === id)!).checkpoints);
     return list;
 }
@@ -118,6 +119,55 @@ export function zoneMap(mode: string) {
     const id = mode.replace(/^expedition\//, '');
     if (!maps.has(id)) maps.set(id, parseZoneMap(EXPEDITION.zones.find(zone => zone.id === id)!));
     return maps.get(id)!;
+}
+
+export interface ZoneOverview {
+    readonly map: LayeredMap;
+    readonly tiles: readonly string[];
+    readonly layers: ReturnType<typeof readLayers>;
+    readonly waves: number;
+    readonly planCenter: { readonly x: number; readonly y: number };
+    readonly seams: readonly SeamSide[];
+    readonly size: number;
+    readonly width: number;
+    readonly height: number;
+    readonly cells: readonly Cell[];
+    readonly checkpoints: readonly Cell[];
+    readonly domes: readonly Dome[];
+    readonly portals: readonly { readonly to: ZoneId; readonly x: number; readonly y: number }[];
+    readonly boss: { readonly x: number; readonly y: number; readonly radius: number };
+}
+
+const overviews = new Map<string, ZoneOverview>();
+/** Map layers, cells, portals and boss metadata without building collision outlines (`walls`/`shores`/`mobWalls`/`banks`). */
+export function zoneOverview(mode: string): ZoneOverview {
+    const id = mode.replace(/^expedition\//, '');
+    const cached = overviews.get(id);
+    if (cached) return cached;
+    const full = maps.get(id);
+    if (full) {
+        const view: ZoneOverview = {
+            map: full.map, tiles: full.tiles, layers: full.layers, waves: full.waves, planCenter: full.planCenter,
+            seams: seamsOf(id as ZoneId, full.width), size: full.size, width: full.width, height: full.height,
+            cells: full.cells, checkpoints: full.checkpoints, domes: full.domes, portals: full.portals, boss: full.boss,
+        };
+        overviews.set(id, view);
+        return view;
+    }
+    const zone = EXPEDITION.zones.find(z => z.id === id)!;
+    const map: LayeredMap = mapOf(zone), { layers, cells, checkpoints } = groundOf(zone, map), { tiles } = layers;
+    const size = EXPEDITION.cellSize, cols = tiles[0].length;
+    const width = cols * size, height = tiles.length * size;
+    const { left, top, original } = map.pad ?? { left: 0, top: 0, original: cols };
+    const planCenter = { x: left * size - width / 2 + original * size / 2, y: top * size - height / 2 + original * size / 2 };
+    const domes: Dome[] = checkpoints.map(({ x, y }) => ({ x, y, kind: 'gate', ...DOMES.gate }));
+    if (map.stage) domes.push({ x: map.stage[0] * size - width / 2, y: map.stage[1] * size - height / 2, kind: 'stage', ...DOMES.stage });
+    const portals = map.portals.map(({ to, at: [col, row] }) => ({ to, x: (col + .5) * size - width / 2, y: (row + .5) * size - height / 2 }));
+    const boss = { x: map.boss.col * size - width / 2, y: map.boss.row * size - height / 2, radius: map.boss.radius };
+    const { waves = 1 } = map, seams = seamsOf(zone.id, width);
+    const view: ZoneOverview = { map, tiles, layers, waves, planCenter, seams, size, width, height, cells, checkpoints, domes, portals, boss };
+    overviews.set(id, view);
+    return view;
 }
 
 export function rarityOffset(random: () => number) {

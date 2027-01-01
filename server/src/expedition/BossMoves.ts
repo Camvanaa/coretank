@@ -216,7 +216,7 @@ class Barrage extends Move {
             if (d*side>=first && d*side<first+gap) continue;
             const p = offset(this.muzzle(angle),angle+Math.PI/2,d*spacing);
             if (!this.mob.clearPath(this.origin,p)) continue;
-            const line = this.lane(p,angle,speed*life,spacing,this.warn,"shot");
+            const line = this.lane(p,angle,speed*life,spacing,this.warn,"shot","full");
             if (line.length) this.paths.push(line);
         }
     }
@@ -233,7 +233,7 @@ class Surround extends Move {
         const { count,radius,gap } = guardian.surround, size = this.size("drone");
         for (const slot of ring(at(this.target),radius,Array(count).fill(size),gap,this.angle)) {
             if (!this.mob.clearPath(this.origin,slot.from) || this.blocked(slot.from,size,true)) continue;
-            const path = this.flightPath(slot.from,slot.angle,2*radius,size);
+            const path = this.flightPath(slot.from,slot.angle,2*radius,size,true);
             if (path) this.paths.push(path);
         }
     }
@@ -287,7 +287,7 @@ class Pincer extends Move {
             if (d*side>0 && d*side<=gap) continue;
             const angle = this.angle+side*Math.PI/2, start = offset(offset(p,angle,-away),this.angle,d*spacing);
             if (!this.mob.clearPath(this.origin,start)) continue;
-            const line = this.flightPath(start,angle,length,this.size("cube"));
+            const line = this.flightPath(start,angle,length,this.size("cube"),true);
             if (line) this.paths.push(line);
         }
     }
@@ -315,7 +315,7 @@ class Rotation extends Move {
         this.heading = this.angle;
         this.direction = this.zone.random()<.5 ? -1 : 1;
         const { arms,width } = summoner.rotation, length = this.reachFor(summoner.rotation.length);
-        for (let i=0;i<(this.mob.phase>=2 ? arms : 1);i++) this.lane(this.origin,this.heading+i*Math.PI,length,width,this.warn,"shot");
+        for (let i=0;i<(this.mob.phase>=2 ? arms : 1);i++) this.lane(this.origin,this.heading+i*Math.PI,length,width,this.warn,"shot","full");
     }
     protected override run(age: number) {
         const { lasts,interval,turn,arms,speed,life,hit } = summoner.rotation;
@@ -454,7 +454,7 @@ class Cannon extends Move {
                 aim.mark.positionData.angle = aim.angle;
                 aim.mark.physicsData.size = length;
             }
-            if (age===follow) aim.mark = this.mark(`shot:${2*radius}`,this.origin,length,aim.angle,warn);
+            if (age===follow) aim.mark = this.mark(`shot:${2*radius}:full`,this.origin,length,aim.angle,warn);
             if (age===this.warn && aim.mark) {
                 const shot = this.bullet(aim.angle,speed,hit,this.origin,catalog.ruins.life,radius);
                 if (shot) {
@@ -555,7 +555,7 @@ class Skewer extends Move {
         const slot = this.row[elapsed/interval], drone = slot?.drone;
         if (!drone || !alive(drone)) return;
         const prey = this.brain.nearest(1,drone)[0];
-        if (prey) slot.path = this.flightPath(at(drone),drone.positionData.angle = drone.aim(prey),length,drone.physicsData.size);
+        if (prey) slot.path = this.flightPath(at(drone),drone.positionData.angle = drone.aim(prey),length,drone.physicsData.size,true);
     }
     protected override warning(left: number) { this.aim(this.warn-left); }
     protected override run(age: number) {
@@ -873,7 +873,7 @@ class SpearThrow extends Jump {
     protected override begin() {
         const length = this.reachFor(champion.spear.length), angle = this.mob.positionData.angle = this.angle;
         const reach = this.mob.reach(length,this.mob.physicsData.size,this.origin,angle,true);
-        this.line = this.lane(this.origin,angle,reach,this.size("bolt")*2,this.warn,"shot");
+        this.line = this.lane(this.origin,angle,reach,this.size("bolt")*2,this.warn,"shot","full");
     }
     protected override strike() {
         const { speed,hit } = champion.spear;

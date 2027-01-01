@@ -1,9 +1,10 @@
+import { FIELDS_MAP } from "../../../shared/src/catalog/fieldsMap";
 import { CHAPTERS } from "../../../shared/src/catalog/story";
 import type { StorySteps } from "../../../shared/src/story";
 import { originOf } from "../../../shared/src/world";
 
 const WORLD_CELL = 500;
-const FIELDS_SIZE_CELLS = 112;
+const FIELDS_SIZE_CELLS = FIELDS_MAP.size;
 const [FIELDS_OX, FIELDS_OY] = originOf("fields")!;
 
 /** Number of Chapter 1 (Fields) steps required to unlock Deep Spiral. */
@@ -18,9 +19,9 @@ export function isSpiralUnlocked(steps?: StorySteps): boolean {
 }
 
 export interface SpiralMapPoint {
-    /** Cell column inside Fields (0..112). */
+    /** Cell column inside Fields (0..FIELDS_SIZE_CELLS). */
     readonly col: number;
-    /** Cell row inside Fields (0..112). */
+    /** Cell row inside Fields (0..FIELDS_SIZE_CELLS). */
     readonly row: number;
     /** Shared world-plane X coordinate (units). */
     readonly wx: number;
@@ -38,16 +39,16 @@ function fieldsCell(col: number, row: number): SpiralMapPoint {
 }
 
 /**
- * Single source of truth for the Fields eastern pier, curved sea route, and offshore Spiral Island.
- * Positioned in the open southeast sea of Fields so it fits cleanly inside both the 112x112 Fields
- * minimap and the unified world map with zero collision against Fields land, checkpoints, or Wastes.
+ * Single source of truth for the Fields southeastern pier, curved sea route, and offshore Spiral Island.
+ * Positioned in the open southeast sea corner of Fields so it fits cleanly inside both the Fields minimap
+ * and the unified world map with zero collision against Fields land, checkpoints, or Wastes.
  */
 export const SPIRAL_MAP = {
-    dockRoot: fieldsCell(89.8, 82.0),
-    dockHead: fieldsCell(95.8, 83.2),
-    routeControl: fieldsCell(103.8, 89.6),
-    islandJetty: fieldsCell(102.0, 99.0),
-    islandCenter: fieldsCell(105.0, 104.0),
+    dockRoot: fieldsCell(FIELDS_SIZE_CELLS - 28.5, FIELDS_SIZE_CELLS - 10.2),
+    dockHead: fieldsCell(FIELDS_SIZE_CELLS - 23.0, FIELDS_SIZE_CELLS - 5.2),
+    routeControl: fieldsCell(FIELDS_SIZE_CELLS - 18.0, FIELDS_SIZE_CELLS - 2.6),
+    islandJetty: fieldsCell(FIELDS_SIZE_CELLS - 13.7, FIELDS_SIZE_CELLS - 5.4),
+    islandCenter: fieldsCell(FIELDS_SIZE_CELLS - 7.0, FIELDS_SIZE_CELLS - 7.0),
     /** Island landmass radius in cells (~2900 world units, true to the 6000x6000 Spiral battleground). */
     islandRadiusCells: 5.8,
     islandRadiusUnits: 5.8 * WORLD_CELL,
@@ -194,9 +195,9 @@ export function drawSpiralWorldFeature(
 
     // 1. Coastal sea shelves around the offshore island (matches world.png ocean bands)
     ctx.fillStyle = SEA_MID;
-    ctx.fill(islandContourPath(islandCenter.wx, islandCenter.wy, islandRadiusUnits * 1.92, 28));
+    ctx.fill(islandContourPath(islandCenter.wx, islandCenter.wy, islandRadiusUnits * 1.52, 28));
     ctx.fillStyle = SEA_SHALLOW;
-    ctx.fill(islandContourPath(islandCenter.wx, islandCenter.wy, islandRadiusUnits * 1.44, 28));
+    ctx.fill(islandContourPath(islandCenter.wx, islandCenter.wy, islandRadiusUnits * 1.28, 28));
 
     // 2. Curved dashed sea route between Fields Dock and Spiral Island jetty
     ctx.save();
@@ -285,39 +286,40 @@ export function drawSpiralMinimapFeature(
     height: number,
     unlocked: boolean
 ): void {
-    const sx = (col: number) => (col / FIELDS_SIZE_CELLS) * width;
-    const sy = (row: number) => (row / FIELDS_SIZE_CELLS) * height;
+    const S = FIELDS_SIZE_CELLS;
+    const sx = (col: number) => (col / S) * width;
+    const sy = (row: number) => (row / S) * height;
     const { dockRoot, dockHead, routeControl, islandJetty, islandCenter, islandRadiusCells } = SPIRAL_MAP;
 
     ctx.save();
 
-    // 1. SE coastal sea cove strictly outside Fields' walkable landmass (col >= 91, row >= 79)
+    // 1. SE coastal sea cove strictly outside Fields' walkable landmass
     ctx.beginPath();
-    ctx.moveTo(sx(112), sy(74));
-    ctx.quadraticCurveTo(sx(94.5), sy(78), sx(93.8), sy(88));
-    ctx.quadraticCurveTo(sx(92.5), sy(100), sx(86.5), sy(106));
-    ctx.quadraticCurveTo(sx(80.5), sy(110.5), sx(72), sy(112));
-    ctx.lineTo(sx(112), sy(112));
+    ctx.moveTo(sx(S), sy(S - 28));
+    ctx.quadraticCurveTo(sx(S - 8.5), sy(S - 20.5), sx(S - 13.5), sy(S - 14.5));
+    ctx.quadraticCurveTo(sx(S - 18.5), sy(S - 9.5), sx(S - 26.5), sy(S - 8));
+    ctx.quadraticCurveTo(sx(S - 35), sy(S - 6.5), sx(S - 44), sy(S));
+    ctx.lineTo(sx(S), sy(S));
     ctx.closePath();
     ctx.fillStyle = SEA_SHALLOW;
     ctx.fill();
 
     // Outer deeper sea band in the far SE corner
     ctx.beginPath();
-    ctx.moveTo(sx(112), sy(82));
-    ctx.quadraticCurveTo(sx(98.5), sy(87), sx(96.5), sy(96));
-    ctx.quadraticCurveTo(sx(94.5), sy(106), sx(84), sy(112));
-    ctx.lineTo(sx(112), sy(112));
+    ctx.moveTo(sx(S), sy(S - 20));
+    ctx.quadraticCurveTo(sx(S - 9), sy(S - 14.5), sx(S - 14.5), sy(S - 9.5));
+    ctx.quadraticCurveTo(sx(S - 20), sy(S - 4.5), sx(S - 30), sy(S));
+    ctx.lineTo(sx(S), sy(S));
     ctx.closePath();
     ctx.fillStyle = SEA_MID;
     ctx.fill();
 
     // Crisp coastline separating Fields land from the SE sea cove
     ctx.beginPath();
-    ctx.moveTo(sx(112), sy(74));
-    ctx.quadraticCurveTo(sx(94.5), sy(78), sx(93.8), sy(88));
-    ctx.quadraticCurveTo(sx(92.5), sy(100), sx(86.5), sy(106));
-    ctx.quadraticCurveTo(sx(80.5), sy(110.5), sx(72), sy(112));
+    ctx.moveTo(sx(S), sy(S - 28));
+    ctx.quadraticCurveTo(sx(S - 8.5), sy(S - 20.5), sx(S - 13.5), sy(S - 14.5));
+    ctx.quadraticCurveTo(sx(S - 18.5), sy(S - 9.5), sx(S - 26.5), sy(S - 8));
+    ctx.quadraticCurveTo(sx(S - 35), sy(S - 6.5), sx(S - 44), sy(S));
     ctx.strokeStyle = COAST_STROKE;
     ctx.lineWidth = Math.max(1.4, width * 0.011);
     ctx.stroke();

@@ -157,11 +157,11 @@ class Triple extends Burst {
     protected override begin() { this.prepareNext(); }
     protected override prepareNext() {
         const a = this.mob.positionData.angle = this.heading(), r = this.size("bolt"), from = this.edge(a,r);
-        this.flightPath(from,a,ballista.length,r);
+        this.flightPath(from,a,ballista.length,r,true);
     }
     protected override delayedShot() {
         const a = this.mob.positionData.angle, radius = this.size("bolt"), from = this.edge(a,radius);
-        this.mark(`shot:${2*radius}`,from,this.mob.reach(ballista.length,radius,from,a),a,catalog.aggression.retry);
+        this.mark(`shot:${2*radius}:full`,from,this.mob.reach(ballista.length,radius,from,a),a,catalog.aggression.retry);
     }
     protected override releaseShot() {
         const a = this.mob.positionData.angle, { speed,hit } = this.spec, from = this.edge(a,this.size("bolt"));

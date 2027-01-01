@@ -246,7 +246,7 @@ class RailShot extends Move {
         this.mob.positionData.angle = this.angle;
         this.from = this.edge(this.angle,radius);
         this.length = this.mob.reach(range,radius,this.from,this.angle);
-        this.mark(`shot:${2*radius}`,this.from,this.length,this.angle,this.warn+(this.epic ? gap : 0));
+        this.mark(`shot:${2*radius}:full`,this.from,this.length,this.angle,this.warn+(this.epic ? gap : 0));
     }
     protected override run(age: number) {
         const { radius,shot:speed,hit,gap } = rules.railgunner;
@@ -270,7 +270,7 @@ class Rails extends SuperSkill {
             if (this.blocked(p,radius,true) || !this.mob.clearPath(this.origin,p)) return;
             const length = this.mob.reach(range,radius,p,a);
             if (!length) return;
-            this.mark(`shot:${2*radius}`,p,length,a,this.warn+i*this.spec.gap);
+            this.mark(`shot:${2*radius}:full`,p,length,a,this.warn+i*this.spec.gap);
             return {from:p,angle:a,length,width:2*radius};
         });
     }

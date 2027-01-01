@@ -1,11 +1,12 @@
 import { RARITIES } from "../../../shared/src";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { originOf, SEAMS } from "../../../shared/src/world";
-import { usualRarity, zoneMap } from "../../../shared/src/zoneMap";
+import { usualRarity, zoneOverview } from "../../../shared/src/zoneMap";
 import { safeBiomeMapColor, safeZoneTheme } from "../hud/dungeonMap";
 import { WORLD_CELL, WORLD_ZONES, worldBounds, zoneWorldRect } from "../hud/worldMapMath";
+import { isTouch } from "../ui/arena/dom";
 import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
-import { DIFFICULTY_WALL_COLOR, paintLayeredMap } from "./layeredGround";
+import { DIFFICULTY_WALL_COLOR, paintWorldZoneMap } from "./layeredGround";
 import { SEAM_WEATHER_STYLES } from "./seamWeather";
 import { knowsShortcut } from "./shortcutMemory";
 import { drawSpiralWorldFeature } from "./spiralMap";
@@ -13,12 +14,13 @@ import { drawSpiralWorldFeature } from "./spiralMap";
 export type WorldMapViewMode = "biome" | "difficulty";
 
 /**
- * Fixed per-region cached canvas sizes for the unified world map (phone-safe memory budget):
- * - 7 co-op regions at 512×512 px each = 7.00 MiB
- * - 1 solo 68×68 region (Colosseum) at 256×256 px = 0.25 MiB
- * Total active cache = 7.25 MiB (switching biome/difficulty drops the previous view's canvases).
+ * Fixed per-region cached canvas sizes for the unified world map:
+ * - Desktop co-op regions at 768×768 px for sharp 176×176 grids (~15.75 MiB across 7 regions)
+ * - Touch co-op regions stay at 512×512 px (~7.00 MiB across 7 regions)
+ * - Solo 68×68 region (Colosseum) at 256×256 px (0.25 MiB)
+ * Switching biome/difficulty drops the previous view's canvases.
  */
-export const WORLD_REGION_CANVAS_PX = { coop: 512, solo: 256 } as const;
+export const WORLD_REGION_CANVAS_PX = { coop: 768, coopTouch: 512, solo: 256 } as const;
 
 const SEA_DEEP = "#2d4a66";
 const SEA_MID = "#375978";
@@ -35,7 +37,7 @@ interface WorldLandData {
     /** Deterministic flat wave dashes scattered in open sea (world coordinates). */
     readonly waves: readonly { readonly x: number; readonly y: number; readonly len: number }[];
     /** Per-zone owned cell indices (`r * n + c`) so bounding-box walls never overwrite a neighbouring region. */
-    readonly ownedCells: ReadonlyMap<ZoneId, Uint16Array>;
+    readonly ownedCells: ReadonlyMap<ZoneId, Uint32Array>;
 }
 
 let cachedLand: WorldLandData | null = null;
@@ -116,7 +118,7 @@ function contourPath(
             if (!firstList || firstList.length === 0) break;
             const loop: [number, number][] = [];
             let cur = start;
-            for (let guard = 0; guard < 16000; guard++) {
+            for (let guard = 0; guard < 64000; guard++) {
                 const hx = cur % stride;
                 const hy = (cur - hx) / stride;
                 loop.push([cellToWorldX(hx), cellToWorldY(hy)]);
@@ -165,7 +167,7 @@ function getWorldLandData(): WorldLandData {
         const origin = originOf(id);
         if (!origin) continue;
         const [ox, oy] = origin;
-        const map = zoneMap(id);
+        const map = zoneOverview(id);
         const n = map.tiles.length;
         for (let r = 0; r < n; r++) {
             const line = map.tiles[r];
@@ -197,26 +199,6 @@ function getWorldLandData(): WorldLandData {
         if (cy < rows - 2 && dist[cur + cols] > nd) { dist[cur + cols] = nd; owner[cur + cols] = own; queue[qt++] = cur + cols; }
     }
 
-    // Collect Voronoi-owned cells for each zone (within 8 cells of walkable land, comfortably beyond the coast)
-    const ownedCells = new Map<ZoneId, Uint16Array>();
-    for (let zi = 0; zi < WORLD_ZONES.length; zi++) {
-        const id = WORLD_ZONES[zi];
-        const origin = originOf(id);
-        if (!origin) continue;
-        const [ox, oy] = origin;
-        const n = zoneMap(id).tiles.length;
-        const list: number[] = [];
-        for (let r = 0; r < n; r++) {
-            const gy = oy + r - originRow;
-            const rowOff = gy * cols;
-            for (let c = 0; c < n; c++) {
-                const idx = rowOff + (ox + c - originCol);
-                if (owner[idx] === zi && dist[idx] <= 8) list.push(r * n + c);
-            }
-        }
-        ownedCells.set(id, Uint16Array.from(list));
-    }
-
     // Subsample at step=2 cells for smooth marching-squares organic contours matching world.png
     const step = 2;
     const sCols = Math.floor(cols / step);
@@ -224,9 +206,53 @@ function getWorldLandData(): WorldLandData {
     const sampleDist = (sc: number, sr: number) => dist[sr * step * cols + sc * step];
     const wobble = (sc: number, sr: number) => coastNoise(originCol + sc * step, originRow + sr * step);
 
+    // Rock too wide for the coast to reach across is land as well, not a lake: gaps that lie within a single region are filled
+    const isLand = (c: number, r: number): boolean => sampleDist(c, r) + wobble(c, r) * 1.1 <= 5.2;
+    const filled = new Uint8Array(sCols * sRows), seen = new Uint8Array(sCols * sRows);
+    for (let start = 0; start < seen.length; start++) {
+        if (seen[start] || isLand(start % sCols, Math.floor(start / sCols))) continue;
+        const gap = [start], zi = owner[Math.floor(start / sCols) * step * cols + (start % sCols) * step];
+        const [ox, oy] = zi < 0 ? [0, 0] : originOf(WORLD_ZONES[zi])!, n = zi < 0 ? 0 : zoneOverview(WORLD_ZONES[zi]).tiles.length;
+        let inside = true;
+        seen[start] = 1;
+        for (const at of gap) {
+            const c = at % sCols, r = (at - c) / sCols, col = originCol + c * step - ox, row = originRow + r * step - oy;
+            if (col < 0 || row < 0 || col >= n || row >= n) inside = false;
+            for (const [nc, nr] of [[c + 1, r], [c - 1, r], [c, r + 1], [c, r - 1]]) {
+                const next = nr * sCols + nc;
+                if (nc < 0 || nr < 0 || nc >= sCols || nr >= sRows || seen[next] || isLand(nc, nr)) continue;
+                seen[next] = 1;
+                gap.push(next);
+            }
+        }
+        if (inside) for (const at of gap) filled[at] = 1;
+    }
+
+    // Collect Voronoi-owned cells for each zone (within 8 cells of walkable land, comfortably beyond the coast, and in filled gaps)
+    const ownedCells = new Map<ZoneId, Uint32Array>();
+    for (let zi = 0; zi < WORLD_ZONES.length; zi++) {
+        const id = WORLD_ZONES[zi];
+        const origin = originOf(id);
+        if (!origin) continue;
+        const [ox, oy] = origin;
+        const n = zoneOverview(id).tiles.length;
+        const list: number[] = [];
+        for (let r = 0; r < n; r++) {
+            const gy = oy + r - originRow;
+            const rowOff = gy * cols;
+            for (let c = 0; c < n; c++) {
+                const idx = rowOff + (ox + c - originCol);
+                if (owner[idx] !== zi) continue;
+                const sample = Math.floor(gy / step) * sCols + Math.floor((ox + c - originCol) / step);
+                if (dist[idx] <= 8 || filled[sample]) list.push(r * n + c);
+            }
+        }
+        ownedCells.set(id, Uint32Array.from(list));
+    }
+
     const midSea = contourPath(sCols, sRows, originCol, originRow, step, (c, r) => sampleDist(c, r) + wobble(c, r) * 1.7 <= 20.0);
     const shallowSea = contourPath(sCols, sRows, originCol, originRow, step, (c, r) => sampleDist(c, r) + wobble(c, r) * 1.4 <= 11.5);
-    const land = contourPath(sCols, sRows, originCol, originRow, step, (c, r) => sampleDist(c, r) + wobble(c, r) * 1.1 <= 5.2);
+    const land = contourPath(sCols, sRows, originCol, originRow, step, (c, r) => isLand(c, r) || filled[r * sCols + c] === 1);
 
     // Calm flat wave dashes scattered in open sea (strictly beyond midSea)
     const waves: { x: number; y: number; len: number }[] = [];
@@ -260,21 +286,24 @@ export function getWorldRegionCanvas(zoneId: ZoneId, view: WorldMapViewMode): HT
         cachedView = view;
         cachedRegionEpoch = ep;
     }
-    const key = `${view}:${knowsShortcut(zoneId) ? 1 : 0}`;
+    const px = zoneId === "colosseum"
+        ? WORLD_REGION_CANVAS_PX.solo
+        : isTouch() ? WORLD_REGION_CANVAS_PX.coopTouch : WORLD_REGION_CANVAS_PX.coop;
+    const key = `${view}:${knowsShortcut(zoneId) ? 1 : 0}:${px}`;
     const existing = regionCanvasCache.get(zoneId);
     if (existing && existing.key === key) return existing.canvas;
+    if (existing) releaseCanvasBacking(existing.canvas);
 
     const landData = getWorldLandData();
-    const px = zoneId === "colosseum" ? WORLD_REGION_CANVAS_PX.solo : WORLD_REGION_CANVAS_PX.coop;
     const canvas = createTrackedCanvas(px, px);
     const ctx = canvas.getContext("2d")!;
 
-    const map = zoneMap(zoneId);
+    const map = zoneOverview(zoneId);
     const theme = safeZoneTheme(zoneId);
     const fit = px / map.width;
     ctx.fillStyle = view === "difficulty" ? DIFFICULTY_WALL_COLOR : theme.mapWall;
     ctx.fillRect(0, 0, px, px);
-    paintLayeredMap(ctx, zoneId, fit, theme.mapWall, view);
+    paintWorldZoneMap(ctx, zoneId, fit, theme.mapWall, view);
 
     // Clear the thin outer rectangle stroke across connected seam openings so roads merge seamlessly.
     const origin = originOf(zoneId);

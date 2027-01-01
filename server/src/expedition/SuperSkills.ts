@@ -145,10 +145,15 @@ export abstract class Attack {
     }
 
     /** A moving disc sweeps a capsule. Unlike a charging body it can pass over water. */
-    protected flightPath(from: Point, angle: number, range: number, radius: number): Lane | undefined {
+    protected flightPath(from: Point, angle: number, range: number, radius: number, full = false): Lane | undefined {
         const length = this.mob.reach(range,radius,from,angle), width = radius*2;
         if (!length) return;
-        this.mark(`shot:${width}`,from,length,angle,this.warn);
+        if (full) {
+            this.mark(`shot:${width}:full`,from,length,angle,this.warn);
+        } else {
+            const hidden = Math.max(0,this.mob.physicsData.size - distance(from,at(this.mob)));
+            if (length > hidden) this.mark(`shot:${width}`,offset(from,angle,hidden),length - hidden,angle,this.warn);
+        }
         return {from,angle,length,width};
     }
 
@@ -1976,7 +1981,7 @@ class Ember extends SuperSkill {
             for (let i=0;i<n;i++) {
                 const from = across(radius+i*(span-2*radius)/(n-1));
                 if (!this.mob.clearPath(at(this.mob),from)) continue;
-                const path = this.flightPath(from,this.angle,lasts*speed,radius);
+                const path = this.flightPath(from,this.angle,lasts*speed,radius,true);
                 if (path) this.sites.push({from,lasts:path.length/speed});
             }
             edge += span+gap;
@@ -2074,7 +2079,7 @@ class Summoner extends SuperSkill {
         for (const side of [-1,1]) for (let i=0;i<half;i++) {
             const p = offset(centre,across,side*(inner+(outer-inner)*i/(half-1)));
             if (!this.open(p,radius) || !this.mob.clearPath(at(this.mob),p)) continue;
-            const path = this.flightPath(p,angle,distance,radius);
+            const path = this.flightPath(p,angle,distance,radius,true);
             if (path) this.paths.push(path);
         }
     }
@@ -2152,7 +2157,7 @@ class FallenOverlord extends SuperSkill {
         this.slots(radius).forEach(({from,size},i)=>{
             if (!this.mob.clearPath(at(this.mob),from) || !this.open(from,size)) return;
             const to = ends[i].from, angle = Math.atan2(to.y-from.y,to.x-from.x);
-            if (this.flightPath(from,angle,distance(from,to),size)) this.starts.set(i,from);
+            if (this.flightPath(from,angle,distance(from,to),size,true)) this.starts.set(i,from);
         });
     }
     protected override strike() {
@@ -2405,7 +2410,7 @@ class Ballista extends PitSkill {
         const {count,length,width,step} = this.spec;
         this.lines = Array.from({length:count},(_,i)=>{
             const a = angle+(i-(count-1)/2)*step;
-            return this.lane(this.edge(a,width/2),a,length,width,ticks,"shot");
+            return this.lane(this.edge(a,width/2),a,length,width,ticks,"shot","full");
         });
     }
     protected begin(target: LivingEntity) {

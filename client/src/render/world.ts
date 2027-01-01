@@ -2540,6 +2540,14 @@ export class WorldRenderer {
                     EXPEDITION.charge.speed * EXPEDITION.charge.ticks;
                 const halfW = Math.max(10 / scale, e.renderSize + 4 / scale);
                 const segEnd = len > halfW ? len - halfW : halfW;
+                let age = -1;
+                if (action === "charge") {
+                    const warnTicks =
+                        kind === "wraith" ? EXPEDITION.wraith.warn :
+                        selfEnt ? Math.max(EXPEDITION.charge.warn, Math.floor((e.renderSize + selfEnt.renderSize + EXPEDITION.contact.gap) / EXPEDITION.mobMoves.dodgeSpeed) + 1) :
+                        EXPEDITION.charge.warn;
+                    age = clamp01((now - e.nameChangedMs) / (warnTicks * 40));
+                }
                 this.warningBatch.addActionWarning(
                     WARN_CAT_CHARGE,
                     WARN_SHAPE_DASH,
@@ -2553,17 +2561,19 @@ export class WorldRenderer {
                     halfW,
                     segEnd,
                     false,
-                    null
+                    null,
+                    age
                 );
             } else if (action === "port" || action === "starboard") {
                 const broadside = action === "port" ? -1 : 1;
-                const { guns, life } = EXPEDITION.gunboat;
+                const { guns, life, warn } = EXPEDITION.gunboat;
                 const shellRadius = mobRadius("shell", mob.rarity);
                 const heading = e.worldAngle;
                 const fireAngle = heading + broadside * (Math.PI * 0.5);
                 const cosF = Math.cos(fireAngle), sinF = Math.sin(fireAngle);
                 const cosH = Math.cos(heading), sinH = Math.sin(heading);
                 const shotLen = EXPEDITION.ruins.shellSpeed * life + shellRadius;
+                const age = clamp01((now - e.nameChangedMs) / (warn * 40));
                 for (let g = 0; g < guns.length; g++) {
                     const gun = guns[g];
                     const sx = e.worldX + e.renderSize * (cosF + gun * cosH);
@@ -2581,7 +2591,8 @@ export class WorldRenderer {
                         0,
                         shotLen,
                         false,
-                        null
+                        null,
+                        age
                     );
                 }
             }
@@ -2601,7 +2612,7 @@ export class WorldRenderer {
             this.telPyramid = isPyramid;
             const originX = (viewW * 0.5 - this.drawCamX * scale) * dpr;
             const originY = (viewH * 0.5 - this.drawCamY * scale) * dpr;
-            this.warningBatch.render(ctx, scale, originX, originY, dpr, now, this.telCalm, this.drawSpecialWarning);
+            this.warningBatch.render(ctx, scale, originX, originY, dpr, this.drawSpecialWarning);
             this.telCtx = null;
         }
         ctx.restore();

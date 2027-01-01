@@ -1,4 +1,4 @@
-import { zoneMap, type ZoneMap } from "../../../shared/src/zoneMap";
+import { zoneMap, type Cell, type ZoneMap } from "../../../shared/src/zoneMap";
 import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking } from "./canvasGuard";
 import { CellLayer } from "./cellLayer";
 import { GROUND, type Cover } from "./groundLooks";
@@ -320,12 +320,17 @@ function paintCrowns(ctx: CanvasRenderingContext2D, crowns: readonly Crown[]): v
 const touching = (crowns: readonly Crown[], { l, t, r, b }: WorldRect): readonly Crown[] =>
     crowns.filter((c) => c.x + c.reach + 20 > l && c.x - c.reach - 20 < r && c.y + c.reach + 20 > t && c.y - c.reach - 20 < b);
 
-const covers = new Map<ZoneId, { readonly map: ZoneMap; readonly crowns: readonly Crown[] }>();
+interface CoverCache {
+    readonly map: ZoneMap;
+    readonly crowns: readonly Crown[];
+    readonly hidden: readonly Cell[];
+}
+const covers = new Map<ZoneId, CoverCache>();
 
-function coverOf(zoneId: ZoneId): readonly Crown[] {
+function coverOf(zoneId: ZoneId): CoverCache {
     const map = zoneMap(zoneId);
     const cached = covers.get(zoneId);
-    if (cached && cached.map === map) return cached.crowns;
+    if (cached && cached.map === map) return cached;
     const { cells, at, inShortcut } = map, found: Crown[] = [], hidden = cells.filter((c) => c.tile === "=");
     if (hidden.length) {
         const xs = hidden.map((c) => c.x), ys = hidden.map((c) => c.y);
@@ -339,8 +344,9 @@ function coverOf(zoneId: ZoneId): readonly Crown[] {
         // Row by row they would look like scales
         found.sort((a, b) => a.order - b.order);
     }
-    covers.set(zoneId, { map, crowns: found });
-    return found;
+    const entry: CoverCache = { map, crowns: found, hidden };
+    covers.set(zoneId, entry);
+    return entry;
 }
 
 class ShortcutCoverRenderer implements ShortcutCoverImpl {
@@ -353,18 +359,18 @@ class ShortcutCoverRenderer implements ShortcutCoverImpl {
     public draw(ctx: CanvasRenderingContext2D, zoneId: ZoneId, view: WorldRect, scale: number, targetScale: number, tank: { x: number; y: number } | null): void {
         const { l, t, r, b } = view;
         const map = zoneMap(zoneId);
-        const all = coverOf(zoneId), crowns = touching(all, view);
+        const { crowns: all, hidden } = coverOf(zoneId), crowns = touching(all, view);
         // Nothing is kept of them while they are out of sight, or after a layout seed swap
         if (this.zoneId !== zoneId || this.zoneMapRef !== map || !crowns.length) this.cells = null;
         this.zoneId = zoneId;
         this.zoneMapRef = map;
         if (!crowns.length) return;
-        const { size, inShortcut, cells } = map;
+        const { size, inShortcut } = map;
         let open = 0;
         if (tank && inShortcut(tank.x, tank.y)) open = 1;
         else if (tank) {
             let nearest = Infinity;
-            for (const c of cells) if (c.tile === "=") {
+            for (const c of hidden) {
                 const dx = Math.max(0, Math.abs(tank.x - c.x) - size / 2), dy = Math.max(0, Math.abs(tank.y - c.y) - size / 2);
                 nearest = Math.min(nearest, Math.hypot(dx, dy));
             }

@@ -92,7 +92,10 @@ export class Shape {
 /** The loop moved to its right by `distance`, which has to be less than its bends are wide. */
 export function inset(loop: readonly Point[], distance: number): Point[] {
     return loop.map((p, i) => {
-        const a = loop[(i || loop.length) - 1], b = loop[(i + 1) % loop.length], length = Math.hypot(b.x - a.x, b.y - a.y);
+        let a = loop[(i || loop.length) - 1], b = loop[(i + 1) % loop.length];
+        // Where several points of an outline were pushed to the same spot, those further on tell its direction
+        for (let k = 2; k < 5 && Math.hypot(b.x - a.x, b.y - a.y) < 1; k++) [a, b] = [loop[(i - k + loop.length) % loop.length], loop[(i + k) % loop.length]];
+        const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
         return { x: p.x - (b.y - a.y) / length * distance, y: p.y + (b.x - a.x) / length * distance };
     });
 }

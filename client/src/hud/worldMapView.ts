@@ -4,7 +4,7 @@ import type { SquadUpdate } from "../../../shared/src/expedition";
 import { BIOMES, type ZoneId } from "../../../shared/src/layeredMap";
 import { originOf, SEAMS } from "../../../shared/src/world";
 import { zoneOpen, type StorySteps } from "../../../shared/src/story";
-import { checkpointsOf, usualRarity, zoneMap } from "../../../shared/src/zoneMap";
+import { checkpointsOf, layoutOf, usualRarity, zoneOverview } from "../../../shared/src/zoneMap";
 import { localizeText, t, type MessageKey } from "../i18n";
 import { st } from "../i18n/spiral";
 import { drawMapBeaconMark } from "../render/beacon";
@@ -16,13 +16,11 @@ import { STORY_TARGET_COLOR, TRACKED_TEXT_COLOR, drawStoryTargetMarker } from ".
 import { CANVAS_FONT } from "../render/textCache";
 import { drawWorldLandmass, type WorldMapViewMode } from "../render/worldMap";
 import { seamArrow } from "../render/seamWeather";
-import { drawSuperMarker, getZonePlaceLabels } from "../render/zoneTheme";
+import { drawSuperMarker, type ZonePlaceLabel } from "../render/zoneTheme";
 import { el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import { isSoloZone } from "./colosseum";
 import {
     DUNGEON_ENTRANCES,
-    dungeonEntranceLocalPos,
-    dungeonEntranceWorldPos,
     safeBiomeMapColor,
     safeZoneTheme,
     type DungeonEntranceMeta,
@@ -120,12 +118,90 @@ const PYRAMID_ENTRY_SVG =
 
 const zoneCenterCache = new Map<ZoneId, { readonly wx: number; readonly wy: number }>();
 const zoneRaritiesCache = new Map<ZoneId, readonly Rarity[]>();
+const placeLabelCache = new Map<string, readonly ZonePlaceLabel[]>();
+
+function entranceLocalPos(zone: ZoneId): { readonly x: number; readonly y: number } | null {
+    const parent = parentZone(zone);
+    if (!parent) return null;
+    const portal = zoneOverview(parent).portals.find((p) => p.to === zone);
+    return portal ? { x: portal.x, y: portal.y } : null;
+}
+
+function entranceWorldPos(zone: ZoneId): { readonly wx: number; readonly wy: number } | null {
+    const parent = parentZone(zone);
+    if (!parent) return null;
+    const portal = zoneOverview(parent).portals.find((p) => p.to === zone);
+    return portal ? localToWorld(parent, portal.x, portal.y) : null;
+}
+
+/** Cached local coordinates of every named place in a zone, read from `zoneOverview` without collision outlines. */
+function worldZonePlaceLabels(zoneId: ZoneId): readonly ZonePlaceLabel[] {
+    const cacheKey = `${zoneId}:${layoutOf(zoneId)}`;
+    const cached = placeLabelCache.get(cacheKey);
+    if (cached) return cached;
+    const map = zoneOverview(zoneId);
+    const lmap = map.map;
+    const labels: ZonePlaceLabel[] = [];
+    const bossArea = lmap.areas[lmap.boss.area];
+    const [ec, er] = lmap.entrance;
+    const entranceArea = map.layers.area(ec, er);
+    const sums = new Map<typeof bossArea, { sx: number; sy: number; n: number; cells: { x: number; y: number }[] }>();
+    for (let row = 0; row < map.tiles.length; row++) {
+        const line = map.tiles[row];
+        for (let col = 0; col < line.length; col++) {
+            if (line[col] === "#" || line[col] === "=") continue;
+            const area = map.layers.area(col, row);
+            if (!area.name) continue;
+            let acc = sums.get(area);
+            if (!acc) sums.set(area, (acc = { sx: 0, sy: 0, n: 0, cells: [] }));
+            const x = (col + 0.5) * map.size - map.width / 2;
+            const y = (row + 0.5) * map.size - map.height / 2;
+            acc.sx += x;
+            acc.sy += y;
+            acc.n++;
+            acc.cells.push({ x, y });
+        }
+    }
+    for (const area of lmap.areas) {
+        if (!area.name) continue;
+        if (area === bossArea) {
+            labels.push({ name: area.name, x: map.boss.x, y: map.boss.y });
+            continue;
+        }
+        if (area === entranceArea) {
+            const cp = map.checkpoints[0];
+            labels.push({ name: area.name, x: cp.x, y: cp.y - map.size * 3.6 });
+            continue;
+        }
+        const acc = sums.get(area);
+        if (acc && acc.n > 0) {
+            const cx = acc.sx / acc.n;
+            const cy = acc.sy / acc.n;
+            const cCol = Math.floor((cx + map.width / 2) / map.size);
+            const cRow = Math.floor((cy + map.height / 2) / map.size);
+            if (map.layers.area(cCol, cRow) === area) {
+                labels.push({ name: area.name, x: cx, y: cy });
+            } else {
+                const band = acc.cells.filter((c) => Math.abs(c.x - cx) <= map.size * 1.5 && c.y < cy);
+                const pick = band.length > 0 ? band : acc.cells;
+                labels.push({
+                    name: area.name,
+                    x: pick.reduce((s, c) => s + c.x, 0) / pick.length,
+                    y: pick.reduce((s, c) => s + c.y, 0) / pick.length,
+                });
+            }
+        }
+    }
+    if (placeLabelCache.size >= 32) placeLabelCache.clear();
+    placeLabelCache.set(cacheKey, labels);
+    return labels;
+}
 
 /** Walkable centroid of `zoneId` in world coordinates so region names sit solidly over land. */
 function zoneLandAnchor(zoneId: ZoneId): { readonly wx: number; readonly wy: number } {
     const cached = zoneCenterCache.get(zoneId);
     if (cached) return cached;
-    const map = zoneMap(zoneId);
+    const map = zoneOverview(zoneId);
     let sx = 0, sy = 0, count = 0;
     for (const cell of map.cells) {
         sx += cell.x;
@@ -146,7 +222,7 @@ function raritiesInZones(zones: readonly ZoneId[]): readonly Rarity[] {
     }
     const seen = new Set<number>();
     for (const zoneId of zones) {
-        for (const cell of zoneMap(zoneId).cells) seen.add(usualRarity(cell));
+        for (const cell of zoneOverview(zoneId).cells) seen.add(usualRarity(cell));
     }
     const list = [...seen].sort((a, b) => a - b) as Rarity[];
     if (zones.length === 1) zoneRaritiesCache.set(zones[0], list);
@@ -235,7 +311,7 @@ export class WorldMapView {
         const h = this.cssH || this.root.clientHeight || 560;
         const parent = parentZone(zoneId);
         if (parent) {
-            this.camera = focusZoneCamera(parent, w, h, dungeonEntranceLocalPos(zoneId) ?? undefined);
+            this.camera = focusZoneCamera(parent, w, h, entranceLocalPos(zoneId) ?? undefined);
         } else {
             this.camera = focusZoneCamera(zoneId, w, h, localPoint);
         }
@@ -427,7 +503,7 @@ export class WorldMapView {
 
         // Interactive non-teleporting dungeon entrance markers on Fields (Ant Nest) and Wastes (Pyramid)
         for (const meta of DUNGEON_ENTRANCES) {
-            const pos = dungeonEntranceWorldPos(meta.zone);
+            const pos = entranceWorldPos(meta.zone);
             if (!pos) continue;
             const dot = el("span", `dg-entry-dot is-${meta.zone}`, { "aria-hidden": "true" });
             dot.innerHTML = meta.zone === "pyramid" ? PYRAMID_ENTRY_SVG : ANTHILL_ENTRY_SVG;
@@ -617,7 +693,7 @@ export class WorldMapView {
         const cpR = Math.max(4.5, Math.min(7, cam.scale * 1100)) * dpr;
 
         // 1. Colosseum stage ring, and its gates for those inside: elsewhere green would promise a way there
-        const colMap = zoneMap("colosseum");
+        const colMap = zoneOverview("colosseum");
         for (const cp of data.currentZone === "colosseum" ? colMap.checkpoints : []) {
             const { wx, wy } = localToWorld("colosseum", cp.x, cp.y);
             const cx = toSX(wx), cy = toSY(wy);
@@ -649,7 +725,7 @@ export class WorldMapView {
 
         // 2. Portals across all existing regions (inside-only dungeon entrances have dedicated info markers)
         for (const zoneId of WORLD_ZONES) {
-            const map = zoneMap(zoneId);
+            const map = zoneOverview(zoneId);
             for (const { to, x, y } of map.portals) {
                 if (parentZone(to)) continue;
                 const { wx, wy } = localToWorld(zoneId, x, y);
@@ -961,7 +1037,7 @@ export class WorldMapView {
             const spPos = drawOutlined(
                 st("spiral.name"),
                 toSX(SPIRAL_MAP.islandCenter.wx),
-                toSY(SPIRAL_MAP.islandCenter.wy + SPIRAL_MAP.islandRadiusUnits + 1500),
+                toSY(SPIRAL_MAP.islandCenter.wy + SPIRAL_MAP.islandRadiusUnits) + Math.max(12 * dpr, 1500 * devScale),
                 regionFont * 0.88,
                 spiralUnlocked ? "#dceeff" : "#aeb7c2"
             );
@@ -989,7 +1065,7 @@ export class WorldMapView {
                     const anchor = zoneLandAnchor(zoneId);
                     drawOutlined(`${t(`mode.${zoneId}` as MessageKey)} · ${t("book.loreLocked")}`, toSX(anchor.wx), toSY(anchor.wy), placeFont, "#aeb7c2");
                 }
-                const places = getZonePlaceLabels(zoneId);
+                const places = worldZonePlaceLabels(zoneId);
                 for (const place of places) {
                     const { wx, wy } = localToWorld(zoneId, place.x, place.y);
                     drawOutlined(localizeText(place.name), toSX(wx), toSY(wy), placeFont);
@@ -1001,7 +1077,7 @@ export class WorldMapView {
                     if (pos) drawOutlined(t("map.solo"), pos.x, pos.y + placeFont * 0.95, smallFont, "#ffe869");
                 }
                 // Portal destination labels (inside-only dungeons get dedicated entrance labels below)
-                for (const { to, x, y } of zoneMap(zoneId).portals) {
+                for (const { to, x, y } of zoneOverview(zoneId).portals) {
                     if (parentZone(to)) continue;
                     const { wx, wy } = localToWorld(zoneId, x, y);
                     drawOutlined(`→ ${t(`mode.${to}` as MessageKey)}`, toSX(wx), toSY(wy) - (cpR * 2 + smallFont * 0.65), smallFont);
@@ -1019,15 +1095,15 @@ export class WorldMapView {
             const spiralUnlocked = isSpiralUnlocked(data.steps);
             drawOutlined(
                 st("spiral.dock"),
-                toSX(SPIRAL_MAP.dockHead.wx + 400),
-                toSY(SPIRAL_MAP.dockHead.wy + 2300),
+                toSX(SPIRAL_MAP.dockHead.wx - 800),
+                toSY(SPIRAL_MAP.dockHead.wy) + Math.max(18 * dpr, 2300 * devScale),
                 smallFont,
                 spiralUnlocked ? "#dceeff" : "#aeb7c2"
             );
             const spIslandPos = drawOutlined(
                 st("spiral.name"),
                 toSX(SPIRAL_MAP.islandCenter.wx),
-                toSY(SPIRAL_MAP.islandCenter.wy + SPIRAL_MAP.islandRadiusUnits + 1100),
+                toSY(SPIRAL_MAP.islandCenter.wy + SPIRAL_MAP.islandRadiusUnits) + Math.max(12 * dpr, 1400 * devScale),
                 placeFont * 0.96,
                 spiralUnlocked ? "#dceeff" : "#aeb7c2"
             );
@@ -1265,7 +1341,7 @@ export function buildWorldMapLegend(
             addChip(safeZoneTheme(id).accent, t(`mode.${id}` as MessageKey));
         }
     } else {
-        const map = zoneMap(focusedZone);
+        const map = zoneOverview(focusedZone);
         const solo = isSoloZone(focusedZone);
         const waters = mapWaters(focusedZone);
         for (const b of map.layers.biomes) {

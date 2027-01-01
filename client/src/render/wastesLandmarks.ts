@@ -1,13 +1,17 @@
 import type { Point } from "../../../shared/src/wallOutline";
 import { hash, noise, wave } from "../../../shared/src/wavyOutline";
 import type { ZoneMap } from "../../../shared/src/zoneMap";
-import { addCurve, addEllipse, addLine, addLoop, addPebble, addPolygon, addStrip, paintFacets, scatter, Shape, type WorldRect } from "./groundShapes";
-import { along, bent, blob, CELL, closed, Drawing, fill, frame, inDiscs, lane, nearTo, patch, PI2, smooth, stroke, trodden, type At, type Disc, type Landmark, type LandmarkMakers, type Spot } from "./landmarkShapes";
+import { dressing, type Prop } from "./dressing";
+import { driftwood, fallenTrunk, finds, ripples, scree, tideLine, woodRoots } from "./fieldsLandmarks";
+import { caughtAir, frostFlowers, frozenHole, hairCracks, iceSplinters, pressureRidge, snowDrift } from "./frozenseaLandmarks";
+import { addBlade, addCurve, addEllipse, addLine, addLoop, addPebble, addPolygon, addStrip, paintFacets, scatter, Shape, type WorldRect } from "./groundShapes";
+import { along, bent, blob, CELL, closed, Drawing, fill, frame, inDiscs, nearTo, patch, PI2, smooth, stroke, trodden, type Disc, type Landmark, type LandmarkMakers, type Spot } from "./landmarkShapes";
 
 const SAND = "#e6cd92";
 
 /** The points on both sides of the first coordinate, once around. */
 const mirrored = (half: readonly Spot[]): Spot[] => [...half, ...half.filter(([, v]) => v !== 0).map(([u, v]): Spot => [u, -v]).reverse()];
+const quad = (own: (u: number, v: number) => Spot, l: number, t: number, r: number, b: number) => closed([own(l, t), own(r, t), own(r, b), own(l, b)]);
 const rounded = (points: readonly Spot[]) => (path: Path2D): void => addLoop(path, points.map(([x, y]) => ({ x, y })));
 const mound = ([x, y]: Spot, radius: number, seed: number) => (path: Path2D): void => addLoop(path, blob(x, y, radius, seed));
 /** Sand that was blown over something: drifts in the direction of the dunes, each with a light crest. */
@@ -23,11 +27,21 @@ function drift(drawing: Drawing, spot: Spot, length: number, seed: number): void
 }
 const outside = ({ l, t, r, b }: WorldRect, x: number, y: number, reach: number): boolean => x - reach > r || x + reach < l || y - reach > b || y + reach < t;
 
+/** The walls that stand free around `(x, y)`, up to `reach` away: the middle and half the width of each. */
+function freeWalls(x: number, y: number, reach: number, { walls }: ZoneMap): Disc[] {
+    return walls.loops.flatMap((loop) => {
+        const xs = loop.map((p) => p.x), ys = loop.map((p) => p.y), l = Math.min(...xs), t = Math.min(...ys), w = Math.max(...xs) - l, h = Math.max(...ys) - t;
+        const disc = { x: l + w / 2, y: t + h / 2, r: Math.max(w, h) / 2 };
+        return disc.r < 4 * CELL && Math.hypot(disc.x - x, disc.y - y) < reach ? [disc] : [];
+    });
+}
+
 /** The camp of a caravan: awnings and rugs around a fire, and the ruts of its carts that lead out into the sand. */
-function camp(start: Point, at: At): Landmark {
+function camp(start: Point): Landmark {
     const { x, y } = start, drawing = new Drawing();
-    const track = bent(along([[x, y], at(16, 50.6), at(22, 50.2), at(28, 49.6), at(33, 50.4)], 90), 24).map((p) => wave(p.x, p.y, .8));
-    const soil = trodden([track.slice(0, 74)], [{ x, y, r: 700 }], 150, { base: "#d8ba7c", dark: "#cbac6e", light: "#e5cb92" });
+    const rel = (dc: number, dr: number): Spot => [x + dc * CELL, y + dr * CELL];
+    const track = bent(along([[x, y], rel(5.5, .3), rel(11.5, -.2), rel(17, -.5), rel(21.5, .3)], 90), 24).map((p) => wave(p.x, p.y, .8));
+    const soil = trodden([track.slice(0, Math.round(track.length * .72))], [{ x, y, r: 750 }], 155, { base: "#d8ba7c", dark: "#cbac6e", light: "#e5cb92" });
     // Two ruts and the prints of the animals between them
     for (let i = 0; i + 8 < track.length; i += 8) {
         const piece = track.slice(i, i + 9), [mx, my]: Spot = [piece[4].x, piece[4].y];
@@ -43,8 +57,8 @@ function camp(start: Point, at: At): Landmark {
             }
         });
     }
-    const rug = (col: number, row: number, angle: number, w: number, h: number, base: string, band: string, sign: string): void => {
-        const middle = at(col, row), place = frame(middle, angle), reach = Math.hypot(w, h) + 40;
+    const rug = (dc: number, dr: number, angle: number, w: number, h: number, base: string, band: string, sign: string): void => {
+        const middle = rel(dc, dr), place = frame(middle, angle), reach = Math.hypot(w, h) + 40;
         const box = (u: number, v: number) => closed([place(-u, -v), place(u, -v), place(u, v), place(-u, v)]);
         drawing.add("#efe2c2", middle, reach, (path) => {
             for (let v = -h + 12; v <= h - 10; v += 26) for (const side of [-1, 1]) addLine(path, [place(side * w, v), place(side * (w + 30), v)]);
@@ -60,13 +74,13 @@ function camp(start: Point, at: At): Landmark {
             for (const u of [-1, 0, 1]) closed([place(u * w * .42 - w * .07, 0), place(u * w * .42, -h * .26), place(u * w * .42 + w * .07, 0), place(u * w * .42, h * .26)])(path);
         });
     };
-    rug(9.2, 51.8, .28, 235, 135, "#b9694f", "#e0bd72", "#ecd9ab");
-    rug(12.6, 48.7, -.3, 215, 120, "#6f8f92", "#e4d3a8", "#dcb968");
-    rug(11.7, 53.1, .08, 250, 130, "#c9974c", "#a5603f", "#efdcae");
-    rug(6.7, 50.4, 1.35, 200, 115, "#8a6a86", "#e0c487", "#d9b7a4");
+    rug(-2.8, 1.8, .28, 250, 145, "#b9694f", "#e0bd72", "#ecd9ab");
+    rug(1.8, -2.5, -.3, 230, 130, "#6f8f92", "#e4d3a8", "#dcb968");
+    rug(.8, 3.4, .08, 265, 140, "#c9974c", "#a5603f", "#efdcae");
+    rug(-5.6, .2, 1.35, 215, 125, "#8a6a86", "#e0c487", "#d9b7a4");
     /** An awning from above: pieces of cloth in two colours around a pole, with a scalloped hem. */
-    const awning = (col: number, row: number, r: number, turn: number, light: string, dark: string): void => {
-        const middle = at(col, row), n = 12;
+    const awning = (dc: number, dr: number, r: number, turn: number, light: string, dark: string): void => {
+        const middle = rel(dc, dr), n = 12;
         for (const [color, odd] of [[light, 0], [dark, 1]] as const) drawing.add(color, middle, r * 1.1, (path) => {
             for (let k = odd; k < n; k += 2) {
                 const a = turn + k * PI2 / n, b = a + PI2 / n, m = (a + b) / 2;
@@ -78,10 +92,11 @@ function camp(start: Point, at: At): Landmark {
         });
         drawing.add("#8f6b42", middle, r, (path) => addEllipse(path, ...middle, 17, 17));
     };
-    awning(8.7, 49.1, 330, .1, "#f0e5c8", "#d5ab5e");
-    awning(14.6, 48.8, 290, .3, "#f0e5c8", "#8fa9a0");
-    awning(8.2, 54, 300, .2, "#f0e5c8", "#ad8d9f");
-    const fire = at(13.8, 52.2), logs = frame(fire, .4);
+    awning(-3.6, -2.2, 360, .1, "#f0e5c8", "#d5ab5e");
+    awning(4.4, -2.6, 320, .3, "#f0e5c8", "#8fa9a0");
+    awning(-4, 4.4, 330, .2, "#f0e5c8", "#ad8d9f");
+    awning(4.6, 4.2, 300, .45, "#f0e5c8", "#c98967");
+    const fire = rel(3.4, 2.2), logs = frame(fire, .4);
     drawing.add("#b59a6c", fire, 160, mound(fire, 132, 182));
     drawing.add("#8d7b62", fire, 100, mound(fire, 78, 183));
     drawing.add("#5f4936", fire, 100, (path) => {
@@ -92,8 +107,8 @@ function camp(start: Point, at: At): Landmark {
         for (let k = 0; k < 11; k++) addPebble(path, fire[0] + 118 * Math.cos(k * PI2 / 11), fire[1] + 118 * Math.sin(k * PI2 / 11), 22 + 6 * hash(k, 1, 184), (i) => hash(k, i, 185));
     });
     // A wheel that came off, half in the sand
-    for (const [col, row, turn] of [[16.9, 49.4, .3], [10.9, 47.4, 1.4]]) {
-        const wheel = at(col, row);
+    for (const [dc, dr, turn] of [[7.2, -1.6, .3], [-.8, -4.4, 1.4]]) {
+        const wheel = rel(dc, dr);
         drawing.add("#a67c4c", wheel, 110, (path) => {
             path.moveTo(wheel[0] + 92 * Math.cos(turn), wheel[1] + 92 * Math.sin(turn));
             path.arc(...wheel, 92, turn, turn + 4.6);
@@ -101,11 +116,11 @@ function camp(start: Point, at: At): Landmark {
         }, 14);
         drawing.add("#8a6238", wheel, 30, (path) => addEllipse(path, ...wheel, 20, 20));
     }
-    const discs = [[9.2, 51.8, 280], [12.6, 48.7, 260], [11.7, 53.1, 290], [6.7, 50.4, 240], [8.7, 49.1, 350], [14.6, 48.8, 310], [8.2, 54, 320], [13.8, 52.2, 160], [16.9, 49.4, 110], [10.9, 47.4, 110]]
-        .map(([col, row, r]) => ({ x: at(col, row)[0], y: at(col, row)[1], r }));
+    const discs = [[-2.8, 1.8, 295], [1.8, -2.5, 275], [.8, 3.4, 305], [-5.6, .2, 255], [-3.6, -2.2, 380], [4.4, -2.6, 340], [-4, 4.4, 350], [4.6, 4.2, 320], [3.4, 2.2, 160], [7.2, -1.6, 110], [-.8, -4.4, 110]]
+        .map(([dc, dr, r]) => ({ x: rel(dc, dr)[0], y: rel(dc, dr)[1], r }));
     const onDiscs = inDiscs(discs), onRoad = nearTo(track);
     return {
-        x: at(20, 50)[0], y: at(20, 50)[1], reach: 8000,
+        x: x + 8 * CELL, y, reach: 8200,
         covers: (px, py, reach) => soil.covers(px, py, reach) || onDiscs(px, py, reach) || onRoad(px, py, Math.min(CELL, 100 + reach)),
         paintUnder: soil.paint,
         paint: (ctx, area) => drawing.paint(ctx, area),
@@ -195,20 +210,33 @@ function wreck(drawing: Drawing, middle: Spot, angle: number): Disc[] {
     return [[-1000, 0, 600], [-400, 0, 640], [250, 100, 700], [850, 0, 520], [450, 560, 420]].map(([u, v, r]) => ({ x: place(u, v)[0], y: place(u, v)[1], r }));
 }
 
-/** Skeletons and a wreck between the mesas. */
-function sandSea(at: At): Landmark {
+/** Skeletons and wrecks between the crescent dunes of the Great Basin. */
+function sandSea(x: number, y: number): Landmark {
+    const ax = Math.round(x / CELL) * CELL, ay = Math.round(y / CELL) * CELL;
+    const rel = (dc: number, dr: number): Spot => [ax + dc * CELL, ay + dr * CELL];
     const drawing = new Drawing();
     const discs = [
-        ...skeleton(drawing, at(44.4, 47.5), 2.72, 1, 3), ...wreck(drawing, at(49.6, 51.4), -.5),
-        ...skeleton(drawing, at(39.4, 58.4), -.5, .62, 5), ...skeleton(drawing, at(52.6, 43.3), .3, .55, 8),
+        ...skeleton(drawing, rel(-1.5, 6.5), -1.55, .65, 5),
+        ...wreck(drawing, rel(17.5, -1), -.55),
+        ...skeleton(drawing, rel(21, -18.5), .25, 1.05, 3),
+        ...skeleton(drawing, rel(38.5, 5.5), -1.35, .95, 8),
+        ...wreck(drawing, rel(58.5, -1), .4),
+        ...skeleton(drawing, rel(39, 20.5), -.25, .72, 11),
+        ...skeleton(drawing, rel(49, -12.5), -1.55, .72, 14),
+        ...skeleton(drawing, rel(19.5, 19), -1.5, .75, 17),
     ];
-    return { x: at(46, 50)[0], y: at(46, 50)[1], reach: 7600, covers: inDiscs(discs), paint: (ctx, area) => drawing.paint(ctx, area) };
+    return { x: ax + 29 * CELL, y: ay + .5 * CELL, reach: 18000, covers: inDiscs(discs), paint: (ctx, area) => drawing.paint(ctx, area) };
 }
 
 /** Funnels in the sand, with the jaws of what waits at the bottom. */
-function antlionPits(at: At): Landmark {
-    const pits = ([[52.2, 68.8, 1180], [57.4, 72.4, 930], [50.6, 74.6, 800], [55.6, 77, 520], [58, 66.2, 560], [53.4, 63.4, 430], [48.4, 70.8, 380]] as const)
-        .map(([col, row, r], n) => ({ x: at(col, row)[0], y: at(col, row)[1], r, n }));
+function antlionPits(x: number, y: number): Landmark {
+    const ax = Math.round(x / CELL) * CELL, ay = Math.round(y / CELL) * CELL;
+    const rel = (dc: number, dr: number): Spot => [ax + dc * CELL, ay + dr * CELL];
+    const pits = ([
+        [-14.5, -9.8, 880], [-14.5, -5.6, 880], [-8.8, -3.8, 620], [-20.8, 0, 620], [-14.5, 5.2, 740],
+        [-3, 1, 820], [6.5, -2.4, 1120], [1.6, 3.5, 580], [11.2, 3.6, 620], [16, .5, 950],
+        [24.2, -3.8, 900], [25.6, 4.5, 560], [28.6, .5, 540],
+    ] as const).map(([dc, dr, r], n) => ({ x: rel(dc, dr)[0], y: rel(dc, dr)[1], r, n }));
     const drawing = new Drawing();
     for (const { x, y, r, n } of pits) {
         const ring = (share: number, color: string): void => { drawing.add(color, [x, y], r * share * 1.25, mound([x, y], r * share, 211 + n)); };
@@ -235,57 +263,48 @@ function antlionPits(at: At): Landmark {
         });
     }
     return {
-        x: at(53, 70)[0], y: at(53, 70)[1], reach: 5600,
+        x: ax + 4 * CELL, y: ay - CELL, reach: 13800,
         covers: inDiscs(pits.map(({ x, y, r }) => ({ x, y, r: r * 1.12 }))), paint: (ctx, area) => drawing.paint(ctx, area),
     };
 }
 
 /** Red rock that the wind has ground down to needles, all pointing the same way. */
-function windCanyon(at: At, { walls }: ZoneMap): Landmark {
-    const line = bent(along([at(64.6, 41), at(67.4, 37), at(70.6, 34.2), at(75, 33), at(79.4, 31.6), at(84.5, 30)], 120), 20);
-    const half = (p: Point, i: number): number => 2000 * (1 + .2 * noise(p.x, p.y, 700, 241)) * Math.min(1, (i + 3) / 14, (line.length - i + 2) / 14);
-    const floor = new Shape([lane(line, half)]);
-    /** The nearest point of the line. */
-    const nearest = (x: number, y: number): { i: number; d: number } => {
-        let i = 0, square = Infinity;
-        line.forEach((p, k) => {
-            const own = (p.x - x) ** 2 + (p.y - y) ** 2;
-            if (own < square) [i, square] = [k, own];
-        });
-        return { i, d: Math.sqrt(square) };
-    };
-    /** Whether a place lies on the red floor, at least `margin` from its edge. */
-    const onFloor = (x: number, y: number, margin: number): boolean => {
-        const { i, d } = nearest(x, y);
-        return i > 0 && i < line.length - 1 && d < half(line[i], i) - margin;
-    };
-    /** Where the wind blows: along the canyon. */
-    const wind = (x: number, y: number): number => {
-        const { i } = nearest(x, y), a = line[Math.max(0, i - 3)], b = line[Math.min(line.length - 1, i + 3)];
-        return Math.atan2(b.y - a.y, b.x - a.x);
-    };
-    const [cx, cy] = at(74.5, 34.5), drawing = new Drawing(), groups: Disc[] = [];
+function windCanyon(x: number, y: number, { walls, at: cellAt, checkpoints }: ZoneMap): Landmark {
+    const cx = Math.round(x / CELL) * CELL, cy = Math.round(y / CELL) * CELL;
+    const rel = (dc: number, dr: number): Spot => [cx + dc * CELL, cy + dr * CELL];
+    const own = (px: number, py: number): boolean => cellAt(px, py)?.area?.name?.en === "Wind Canyon";
+    const onFloor = (px: number, py: number, margin: number): boolean =>
+        own(px, py) && own(px + margin, py) && own(px - margin, py) && own(px, py + margin) && own(px, py - margin);
+    const floor = smooth(along([
+        rel(-26, -12), rel(-15, -16), rel(18, -15), rel(23, -10), rel(22, -4),
+        rel(14, 10), rel(9, 18), rel(1, 18), rel(-14, 10), rel(-26, 2),
+    ], 160, true), 1.6);
+    /** Where the wind blows: along the carved ribs of the canyon (~20 degrees). */
+    const wind = (px: number, py: number): number => .33 + .09 * noise(px, py, 2400, 242);
+    const drawing = new Drawing(), groups: Disc[] = [];
     // Groups of needles that lean with the wind, banded like the walls
-    scatter({ l: cx - 5600, r: cx + 5600, t: cy - 3600, b: cy + 3600 }, 640, 243, 0, (x, y, random) => {
+    scatter({ l: cx - 13500, r: cx + 13500, t: cy - 8500, b: cy + 10500 }, 780, 243, 0, (px, py, random) => {
         const size = .7 + .5 * random(0) ** 1.5, r = 270 * size;
-        if (random(1) < .2 || !onFloor(x, y, 100) || walls.isWall(x, y) || walls.near(x, y, r + 60) || groups.some((g) => Math.hypot(g.x - x, g.y - y) < g.r + r + 170)) return;
-        groups.push({ x, y, r });
-        const n = 2 + Math.floor(random(2) * 2.6), foot = y + 170 * size;
+        if (random(1) < .22 || !onFloor(px, py, 100) || walls.isWall(px, py) || walls.near(px, py, r + 60)) return;
+        if (checkpoints.some((c) => Math.hypot(c.x - px, c.y - py) < r + 520)) return;
+        if (groups.some((g) => Math.hypot(g.x - px, g.y - py) < g.r + r + 180)) return;
+        groups.push({ x: px, y: py, r });
+        const n = 2 + Math.floor(random(2) * 2.6), foot = py + 170 * size;
         const spires = Array.from({ length: n }, (_, k) => ({ k, off: ((k + .5) / n - .5) * 330 * size + 40 * (random(10 + k) - .5), height: (k === Math.floor(random(3) * n) ? 560 : 260 + 190 * random(20 + k)) * size }));
         for (const { k, off, height } of spires.sort((p, q) => q.height - p.height)) {
-            const wide = (38 + 18 * random(30 + k)) * size, lean = .02 + .1 * random(40 + k), px = x + off, py = foot + 34 * size * (random(50 + k) - .5);
+            const wide = (38 + 18 * random(30 + k)) * size, lean = .02 + .1 * random(40 + k), sx = px + off, sy = foot + 34 * size * (random(50 + k) - .5);
             const cut = (i: number): number => .82 + .36 * random(60 + 10 * k + i);
             /** Both sides from the foot to the tip: thin at the waist, where the wind carries the most sand. */
             const profile = [[0, 1.6], [.08, 1.1], [.22, .78], [.4, 1], [.56, .74], [.74, .66], [.9, .4]] as const;
             const edge = (side: number, i: number): Spot => {
                 const [h, w] = profile[i];
-                return [px + h * height * lean + side * wide * w * cut(side > 0 ? i : i + 7), py - h * height];
+                return [sx + h * height * lean + side * wide * w * cut(side > 0 ? i : i + 7), sy - h * height];
             };
-            const tip: Spot = [px + height * lean + 8, py - height], left = profile.map((_, i) => edge(-1, i)), right = profile.map((_, i) => edge(1, i));
+            const tip: Spot = [sx + height * lean + 8, sy - height], left = profile.map((_, i) => edge(-1, i)), right = profile.map((_, i) => edge(1, i));
             const [body, band] = k % 2 ? ["#cf9763", "#bd8352"] : ["#c78d59", "#b57a4a"];
-            drawing.add(body, [x, y], r * 2.4, closed([...left, tip, ...right.reverse()]));
+            drawing.add(body, [px, py], r * 2.4, closed([...left, tip, ...right.reverse()]));
             right.reverse();
-            drawing.add(band, [x, y], r * 2.4, (path) => {
+            drawing.add(band, [px, py], r * 2.4, (path) => {
                 for (const [i, share] of [[1, .8], [3, .7], [5, .8]] as const) {
                     const mix = (p: Spot, q: Spot): Spot => [p[0] + (q[0] - p[0]) * share, p[1] + (q[1] - p[1]) * share];
                     closed([left[i], mix(left[i], left[i + 1]), mix(right[i], right[i + 1]), right[i]])(path);
@@ -293,31 +312,31 @@ function windCanyon(at: At, { walls }: ZoneMap): Landmark {
             });
         }
         // Sand and rubble at their feet, blown away to one side
-        drawing.add("#e8c492", [x, y], r * 2.4, rounded([
-            [x - 240 * size, foot + 22 * size], [x - 150 * size, foot - 12 * size], [x, foot + 6 * size], [x + 170 * size, foot - 16 * size], [x + 560 * size, foot - 116 * size], [x + 300 * size, foot + 20 * size], [x + 90 * size, foot + 56 * size], [x - 150 * size, foot + 58 * size],
+        drawing.add("#e8c492", [px, py], r * 2.4, rounded([
+            [px - 240 * size, foot + 22 * size], [px - 150 * size, foot - 12 * size], [px, foot + 6 * size], [px + 170 * size, foot - 16 * size], [px + 560 * size, foot - 116 * size], [px + 300 * size, foot + 20 * size], [px + 90 * size, foot + 56 * size], [px - 150 * size, foot + 58 * size],
         ]));
-        drawing.add("#c78d59", [x, y], r * 2, (path) => {
-            for (let k = 0; k < 5; k++) addPolygon(path, x + (random(80 + k) - .45) * 460 * size, foot + (10 + 46 * random(85 + k)) * size, 4 + k % 2, random(90 + k) * PI2, (9 + 13 * random(95 + k)) * size);
+        drawing.add("#c78d59", [px, py], r * 2, (path) => {
+            for (let k = 0; k < 5; k++) addPolygon(path, px + (random(80 + k) - .45) * 460 * size, foot + (10 + 46 * random(85 + k)) * size, 4 + k % 2, random(90 + k) * PI2, (9 + 13 * random(95 + k)) * size);
         });
     });
     const onNeedles = inDiscs(groups);
     return {
-        x: cx, y: cy, reach: 7800,
+        x: cx, y: cy, reach: 15500,
         // Everything else belongs to the sand
-        covers: (x, y, reach) => onFloor(x, y, -reach - 40) || onNeedles(x, y, reach),
+        covers: (px, py, reach) => own(px, py) || onNeedles(px, py, reach),
         paintUnder(ctx, area) { patch(ctx, floor.part(area), "#dfb985", 40); },
         paint(ctx, area) {
             const light = new Path2D(), dark = new Path2D();
-            scatter(area, 330, 247, 420, (x, y, random) => {
-                const place = frame([x, y], wind(x, y)), length = 150 + 260 * random(0);
-                if (random(1) < .25 || onNeedles(x, y, 30) || walls.isWall(x, y) || walls.near(x, y, 60)) return;
+            scatter(area, 330, 247, 420, (px, py, random) => {
+                const place = frame([px, py], wind(px, py)), length = 150 + 260 * random(0);
+                if (random(1) < .25 || onNeedles(px, py, 30) || walls.isWall(px, py) || walls.near(px, py, 60)) return;
                 if (!onFloor(...place(-length, 0), 60) || !onFloor(...place(length, 0), 60)) return;
                 addStrip(random(2) < .5 ? light : dark, [place(-length, 0), place(-length * .3, 16 * (random(3) - .5)), place(length * .4, 20 * (random(4) - .5)), place(length, 0)], (t) => 9 * Math.sin(Math.PI * (.12 + .85 * t)));
             });
-            scatter(area, 300, 250, 60, (x, y, random) => {
-                if (random(0) > .6 || !onFloor(x, y, 90) || onNeedles(x, y, 40) || walls.isWall(x, y) || walls.near(x, y, 70)) return;
+            scatter(area, 300, 250, 60, (px, py, random) => {
+                if (random(0) > .6 || !onFloor(px, py, 90) || onNeedles(px, py, 40) || walls.isWall(px, py) || walls.near(px, py, 70)) return;
                 for (let k = 0; k < 1 + 3 * random(1); k++) {
-                    addPolygon(random(2 + k) < .6 ? dark : light, x + 90 * (random(5 + k) - .5), y + 90 * (random(8 + k) - .5), 4 + Math.floor(2 * random(11 + k)), random(14 + k) * PI2, 7 + 15 * random(17 + k) ** 2);
+                    addPolygon(random(2 + k) < .6 ? dark : light, px + 90 * (random(5 + k) - .5), py + 90 * (random(8 + k) - .5), 4 + Math.floor(2 * random(11 + k)), random(14 + k) * PI2, 7 + 15 * random(17 + k) ** 2);
                 }
             });
             fill(ctx, light, "#eac898");
@@ -328,18 +347,20 @@ function windCanyon(at: At, { walls }: ZoneMap): Landmark {
 }
 
 /** A sheet of ice polished by skates, with boats that never got out again. */
-function frozenLake(at: At, { shores }: ZoneMap): Landmark {
-    const [cx, cy] = at(44.8, 16.4), drawing = new Drawing();
-    const sheet = new Shape([Array.from({ length: 110 }, (_, i) => {
-        const a = i * PI2 / 110;
-        return wave(cx + 4550 * Math.cos(a), cy + 3950 * Math.sin(a), 2.1);
+function frozenLake(x: number, y: number, { shores }: ZoneMap): Landmark {
+    const cx = Math.round(x / CELL) * CELL + 7 * CELL, cy = Math.round(y / CELL) * CELL + .5 * CELL;
+    const rel = (dc: number, dr: number): Spot => [cx + dc * CELL, cy + dr * CELL];
+    const RX = 10250, RY = 5250, drawing = new Drawing();
+    const sheet = new Shape([Array.from({ length: 140 }, (_, i) => {
+        const a = i * PI2 / 140;
+        return wave(cx + (RX + 50) * Math.cos(a), cy + (RY + 50) * Math.sin(a), 2.1);
     })]);
-    const inside = (x: number, y: number, reach: number): boolean => ((x - cx) / (4500 + reach)) ** 2 + ((y - cy) / (3900 + reach)) ** 2 < 1;
-    const wet = (points: readonly Spot[], reach: number): boolean => points.some(([x, y]) => shores.isWall(x, y) || shores.near(x, y, reach));
+    const inside = (px: number, py: number, reach: number): boolean => ((px - cx) / (RX + reach)) ** 2 + ((py - cy) / (RY + reach)) ** 2 < 1;
+    const wet = (points: readonly Spot[], reach: number): boolean => points.some(([px, py]) => shores.isWall(px, py) || shores.near(px, py, reach));
     // What skates leave: long bows, loops and eights, always two lines
-    for (let k = 0; k < 60; k++) {
+    for (let k = 0; k < 150; k++) {
         const random = (n: number): number => hash(k, n, 251), a = random(0) * PI2, d = Math.sqrt(random(1));
-        const start: Spot = [cx + d * 3700 * Math.cos(a), cy + d * 3100 * Math.sin(a)], place = frame(start, random(2) * PI2), kind = random(3), size = 260 + 330 * random(4);
+        const start: Spot = [cx + d * (RX - 650) * Math.cos(a), cy + d * (RY - 650) * Math.sin(a)], place = frame(start, random(2) * PI2), kind = random(3), size = 260 + 330 * random(4);
         const trace = (offset: number): Spot[] => Array.from({ length: 33 }, (_, i): Spot => {
             const t = i / 32;
             if (kind < .3) return place((size + offset) * Math.sin(t * PI2), (size * .52 + offset) * Math.sin(2 * t * PI2));
@@ -347,12 +368,15 @@ function frozenLake(at: At, { shores }: ZoneMap): Landmark {
             return place(size * 3.6 * (t - .5), size * .62 * Math.sin((t - .5) * 4.4) + offset);
         });
         const lines = [trace(-15), trace(15)];
-        if (wet(lines[0], 90) || !lines[0].every(([x, y]) => inside(x, y, -260))) continue;
+        if (wet(lines[0], 90) || !lines[0].every(([px, py]) => inside(px, py, -260))) continue;
         for (const points of lines) drawing.add("#e4eff5", start, size * 2.6, (path) => addCurve(path, points), 8);
     }
     const boats: Disc[] = [];
-    for (const [n, [col, row, angle, size]] of ([[44.9, 17.5, .45, 1.05], [46.6, 11.3, -.4, 1], [52.3, 14.7, 2.2, .95], [38.2, 20.9, 1.2, 1], [45.9, 22.8, 2.9, .9]] as const).entries()) {
-        const middle = at(col, row), local = frame(middle, angle), place = (u: number, v: number): Spot => local(u * size, v * size);
+    for (const [n, [dc, dr, angle, size]] of ([
+        [-15.5, -3, .45, 1.05], [-16.5, 4, 1.15, 1], [-5.5, -7.7, -.3, 1.05], [6.5, -7.9, .25, .95],
+        [17.5, -2, 1.85, 1], [15.5, 5, 2.55, .95], [3, 7.3, 3.05, 1], [-7.5, 7.5, -2.75, .95],
+    ] as const).entries()) {
+        const middle = rel(dc, dr), local = frame(middle, angle), place = (u: number, v: number): Spot => local(u * size, v * size);
         const hull = (s: number, bow: number): Spot[] => mirrored([[bow, 0], [bow * .62, -s * .74], [bow * .1, -s], [-bow * .6, -s * .86], [-bow * .92, -s * .5]]).map(([u, v]) => place(u, v));
         // The ice around it has cracked
         drawing.add("#9fbfd0", middle, 760 * size, (path) => {
@@ -361,7 +385,7 @@ function frozenLake(at: At, { shores }: ZoneMap): Landmark {
                 addLine(path, [out(200, 0), out(r * .7, 34 * (hash(n, k, 257) - .5)), out(r, 90 * (hash(n, k, 258) - .5))]);
             }
         }, 8);
-        drawing.add("#edf4f8", middle, 420 * size, (path) => addLoop(path, hull(178, 372).map(([x, y]) => wave(x, y, .25))));
+        drawing.add("#edf4f8", middle, 420 * size, (path) => addLoop(path, hull(178, 372).map(([px, py]) => wave(px, py, .25))));
         drawing.add("#7d6a58", middle, 340 * size, rounded(hull(128, 310)));
         drawing.add("#a08b75", middle, 300 * size, rounded(hull(100, 268)));
         drawing.add("#7d6a58", middle, 300 * size, (path) => {
@@ -377,9 +401,9 @@ function frozenLake(at: At, { shores }: ZoneMap): Landmark {
     }
     const onBoats = inDiscs(boats);
     return {
-        x: cx, y: cy, reach: 5400,
+        x: cx, y: cy, reach: 11500,
         // The ice of the lake is swept clean but for its own cracks
-        covers: (x, y, reach) => onBoats(x, y, reach) || inside(x, y, 0) && hash(Math.round(x), Math.round(y), 254) < .72,
+        covers: (px, py, reach) => onBoats(px, py, reach) || inside(px, py, 0) && hash(Math.round(px), Math.round(py), 254) < .72,
         paint(ctx, area) {
             const part = sheet.part(area);
             if (part && !part.full) stroke(ctx, part.path, "#edf4f8", 130);
@@ -389,18 +413,22 @@ function frozenLake(at: At, { shores }: ZoneMap): Landmark {
     };
 }
 
+const FACES = [["#a9b6e4", "#bfcaee", "#dbe2f8"], ["#bba9e0", "#cfc0ea", "#e6dcf6"], ["#9ccbe2", "#b7dceb", "#d9eef6"]];
 /** Violet ice with crystals growing out of the ground. */
-function crystalHollow(x: number, y: number, { walls, at: cellAt }: ZoneMap): Landmark {
+function crystalHollow(x: number, y: number, { walls, at: cellAt, checkpoints }: ZoneMap): Landmark {
+    const cx = Math.round(x / CELL) * CELL + CELL, cy = Math.round(y / CELL) * CELL - 1.5 * CELL;
     const own = (px: number, py: number): boolean => cellAt(px, py)?.area?.name?.en === "Crystal Hollow";
-    const floor = new Shape([Array.from({ length: 90 }, (_, i) => {
-        const a = i * PI2 / 90;
-        return wave(x + 4700 * Math.cos(a), y + 4300 * Math.sin(a), 2.3);
+    const RX = 11750, RY = 6750;
+    const floor = new Shape([Array.from({ length: 130 }, (_, i) => {
+        const a = i * PI2 / 130;
+        return wave(cx + RX * Math.cos(a), cy + RY * Math.sin(a), 2.3);
     })]);
     const drawing = new Drawing(), clusters: Disc[] = [];
-    const FACES = [["#a9b6e4", "#bfcaee", "#dbe2f8"], ["#bba9e0", "#cfc0ea", "#e6dcf6"], ["#9ccbe2", "#b7dceb", "#d9eef6"]];
-    scatter({ l: x - 4600, r: x + 4600, t: y - 4200, b: y + 4200 }, 1020, 261, 0, (px, py, random) => {
+    scatter({ l: cx - RX, r: cx + RX, t: cy - RY, b: cy + RY }, 1050, 261, 0, (px, py, random) => {
         const size = .7 + .75 * random(0), r = 340 * size;
-        if (!own(px, py) || walls.isWall(px, py) || walls.near(px, py, r + 60) || clusters.some((c) => Math.hypot(c.x - px, c.y - py) < c.r + r + 60)) return;
+        if (!own(px, py) || walls.isWall(px, py) || walls.near(px, py, r + 60)) return;
+        if (checkpoints.some((c) => Math.hypot(c.x - px, c.y - py) < r + 520)) return;
+        if (clusters.some((c) => Math.hypot(c.x - px, c.y - py) < c.r + r + 60)) return;
         clusters.push({ x: px, y: py, r });
         const n = 4 + Math.floor(random(1) * 3), up = -Math.PI / 2 + 1.1 * (random(2) - .5), foot = frame([px, py + 90 * size], up);
         const shards = Array.from({ length: n }, (_, k) => {
@@ -424,7 +452,7 @@ function crystalHollow(x: number, y: number, { walls, at: cellAt }: ZoneMap): La
     });
     const onClusters = inDiscs(clusters);
     return {
-        x, y, reach: 5600,
+        x: cx, y: cy, reach: 12800,
         covers: (px, py, reach) => own(px, py) || onClusters(px, py, reach),
         paint(ctx, area) {
             const part = floor.part(area);
@@ -439,61 +467,68 @@ function crystalHollow(x: number, y: number, { walls, at: cellAt }: ZoneMap): La
     };
 }
 
+const CAPS = [
+    { gills: "#8f6b7f", folds: "#a07c8f", cap: "#b18a9c", spot: "#d6bcc5" },
+    { gills: "#a27a55", folds: "#b28a64", cap: "#c49c74", spot: "#e3cba8" },
+];
 /** Mushrooms so large that one sees little but their caps, and the threads they grow from. */
-function sporeWood(at: At, { shores }: ZoneMap): Landmark {
-    const caps = ([
-        [46.3, 83.2, 430], [48.1, 84.6, 330], [45, 85.4, 290], [51.6, 86.4, 460], [53.4, 84.4, 340], [50.2, 88.7, 320], [47.4, 88.6, 370], [52.9, 89.4, 260],
-        [49.8, 80.6, 300], [46.4, 80, 250], [55.6, 87.4, 270], [39.4, 86.6, 330], [37.6, 87.8, 240], [34.4, 86.6, 270],
-    ] as const).map(([col, row, r], n) => ({ x: at(col, row)[0], y: at(col, row)[1], r, n })).filter(({ x, y, r }) => !shores.isWall(x, y) && !shores.near(x, y, r + 50));
-    const COLORS = [
-        { gills: "#8f6b7f", folds: "#a07c8f", cap: "#b18a9c", spot: "#d6bcc5" },
-        { gills: "#a27a55", folds: "#b28a64", cap: "#c49c74", spot: "#e3cba8" },
-    ];
+function sporeWood(x: number, y: number, { shores, at: cellAt, checkpoints }: ZoneMap): Landmark {
+    const cx = Math.round(x / CELL) * CELL, cy = Math.round(y / CELL) * CELL;
+    const own = (px: number, py: number): boolean => cellAt(px, py)?.area?.name?.en === "Spore Wood";
+    const caps: { x: number; y: number; r: number; n: number }[] = [];
+    // Leave clear room around the southern notice stone (80, 164)
+    const noteX = cx + 3.5 * CELL, noteY = cy + 8.5 * CELL;
+    scatter({ l: cx - 12500, r: cx + 10000, t: cy - 7000, b: cy + 5800 }, 1150, 270, 0, (px, py, random) => {
+        const r = 250 + 220 * random(0);
+        if (!own(px, py) || shores.isWall(px, py) || shores.near(px, py, r + 70)) return;
+        if (Math.hypot(px - noteX, py - noteY) < r + 520 || checkpoints.some((c) => Math.hypot(c.x - px, c.y - py) < r + 520)) return;
+        if (caps.some((c) => Math.hypot(c.x - px, c.y - py) < c.r + r + 140)) return;
+        caps.push({ x: px, y: py, r, n: caps.length });
+    });
     const drawing = new Drawing();
     // Threads from cap to cap
     for (const a of caps) for (const b of caps) {
         const d = Math.hypot(a.x - b.x, a.y - b.y);
-        if (b.n <= a.n || d > 1500) continue;
+        if (b.n <= a.n || d > 1800) continue;
         for (let k = 0; k < 3; k++) {
             const bend = (hash(a.n, b.n, 271 + k) - .5) * 480, middle: Spot = [(a.x + b.x) / 2, (a.y + b.y) / 2], nx = (b.y - a.y) / d, ny = (a.x - b.x) / d;
             drawing.add("#b9bd86", middle, d / 2 + 260, (path) => addCurve(path, [[a.x, a.y], [a.x + (b.x - a.x) * .3 + nx * bend, a.y + (b.y - a.y) * .3 + ny * bend], [a.x + (b.x - a.x) * .7 - nx * bend * .5, a.y + (b.y - a.y) * .7 - ny * bend * .5], [b.x, b.y]]), k ? 7 : 12);
         }
     }
-    for (const { x, y, r, n } of caps) drawing.add("#b9bd86", [x, y], r * 1.8, (path) => {
+    for (const { x: mx, y: my, r, n } of caps) drawing.add("#b9bd86", [mx, my], r * 1.8, (path) => {
         for (let k = 0; k < 11; k++) {
             const a = (k + .7 * hash(n, k, 275)) * PI2 / 11, d = r * (1.25 + .4 * hash(n, k, 276)), off = (hash(n, k, 277) - .5) * .5;
-            addCurve(path, [[x, y], [x + r * 1.05 * Math.cos(a), y + r * 1.05 * Math.sin(a)], [x + d * Math.cos(a + off), y + d * Math.sin(a + off)]]);
+            addCurve(path, [[mx, my], [mx + r * 1.05 * Math.cos(a), my + r * 1.05 * Math.sin(a)], [mx + d * Math.cos(a + off), my + d * Math.sin(a + off)]]);
         }
     }, 8);
-    for (const { x, y, r, n } of caps) {
-        const { gills, folds, cap, spot } = COLORS[hash(n, 1, 278) < .68 ? 0 : 1];
+    for (const { x: mx, y: my, r, n } of caps) {
+        const { gills, folds, cap, spot } = CAPS[hash(n, 1, 278) < .68 ? 0 : 1];
         const rim = (share: number, seed: number) => (path: Path2D): void => addLoop(path, Array.from({ length: 36 }, (_, i) => {
             const a = i * PI2 / 36, d = r * share * (1 + .05 * Math.sin(3 * a + n) + .035 * Math.sin(7 * a + 2 * n + seed));
-            return { x: x + d * Math.cos(a), y: y + d * Math.sin(a) };
+            return { x: mx + d * Math.cos(a), y: my + d * Math.sin(a) };
         }));
-        drawing.add(gills, [x, y], r * 1.12, rim(1, 0));
-        drawing.add(folds, [x, y], r * 1.1, (path) => {
-            for (let k = 0; k < 40; k++) addLine(path, [[x + r * .8 * Math.cos(k * PI2 / 40), y + r * .8 * Math.sin(k * PI2 / 40)], [x + r * .93 * Math.cos(k * PI2 / 40), y + r * .93 * Math.sin(k * PI2 / 40)]]);
+        drawing.add(gills, [mx, my], r * 1.12, rim(1, 0));
+        drawing.add(folds, [mx, my], r * 1.1, (path) => {
+            for (let k = 0; k < 40; k++) addLine(path, [[mx + r * .8 * Math.cos(k * PI2 / 40), my + r * .8 * Math.sin(k * PI2 / 40)], [mx + r * .93 * Math.cos(k * PI2 / 40), my + r * .93 * Math.sin(k * PI2 / 40)]]);
         }, 12);
-        drawing.add(cap, [x, y], r, rim(.84, .5));
-        drawing.add(spot, [x, y], r, (path) => {
+        drawing.add(cap, [mx, my], r, rim(.84, .5));
+        drawing.add(spot, [mx, my], r, (path) => {
             for (let k = 0; k < 11; k++) {
                 const a = k * 2.4 + n, d = r * .7 * Math.sqrt((k + .4) / 11), size = r * (.115 - .055 * k / 11) * (.75 + .5 * hash(n, k, 279));
-                addPebble(path, x + d * Math.cos(a), y + d * Math.sin(a), size, (i) => hash(n * 20 + k, i, 280));
+                addPebble(path, mx + d * Math.cos(a), my + d * Math.sin(a), size, (i) => hash(n * 20 + k, i, 280));
             }
         });
     }
-    const onCaps = inDiscs(caps.map(({ x, y, r }) => ({ x, y, r: r * 1.15 })));
-    const [mx, my] = at(46, 85);
+    const onCaps = inDiscs(caps.map(({ x: mx, y: my, r }) => ({ x: mx, y: my, r: r * 1.15 })));
     return {
-        x: mx, y: my, reach: 7000, covers: onCaps,
+        x: cx, y: cy, reach: 13800, covers: onCaps,
         paint(ctx, area) {
             drawing.paint(ctx, area);
             // Spores that have settled around them
             const spores = new Path2D();
-            scatter(area, 95, 281, 20, (x, y, random) => {
-                const near = Math.min(...caps.map((c) => Math.hypot(c.x - x, c.y - y) - c.r));
-                if (near > 25 && random(0) < .55 - near / 900) addEllipse(spores, x, y, 5 + 6 * random(1), 5 + 6 * random(1));
+            scatter(area, 95, 281, 20, (px, py, random) => {
+                const near = Math.min(...caps.map((c) => Math.hypot(c.x - px, c.y - py) - c.r));
+                if (near > 25 && random(0) < .55 - near / 900) addEllipse(spores, px, py, 5 + 6 * random(1), 5 + 6 * random(1));
             });
             fill(ctx, spores, "#d3c3a0");
         },
@@ -501,24 +536,31 @@ function sporeWood(at: At, { shores }: ZoneMap): Landmark {
 }
 
 /** Three gates across the narrow way to the Boss, all of them broken open, and the paved road through them. */
-function strait(at: At, { walls }: ZoneMap): Landmark {
-    const road = bent(along([at(62.6, 52.6), at(66, 52), at(70.6, 51.4), at(75, 51.8), at(78.4, 51.2)], 100), 14), drawing = new Drawing(), discs: Disc[] = [];
+function strait(x: number, y: number, { walls, checkpoints }: ZoneMap): Landmark {
+    const cx = Math.round(x / CELL) * CELL, cy = Math.round(y / CELL) * CELL;
+    const rel = (dc: number, dr: number): Spot => [cx + dc * CELL, cy + dr * CELL];
+    const road = bent(along([rel(-7, -.8), rel(-2.5, -1), rel(2, -1.4), rel(8.5, -1.6), rel(15, -1.2)], 100), 14), drawing = new Drawing(), discs: Disc[] = [];
     const STONE = ["#cdb58a", "#bfa679"], WOOD = ["#a87b4b", "#96693d"], IRON = "#6f665c";
-    const free = ([x, y]: Spot, reach: number): boolean => !walls.isWall(x, y) && !walls.near(x, y, reach);
+    const note = rel(-.5, -3.5);
+    const clear = ([px, py]: Spot, reach: number): boolean =>
+        !walls.isWall(px, py) && !walls.near(px, py, reach)
+        && Math.hypot(px - note[0], py - note[1]) > reach + 320
+        && checkpoints.every((c) => Math.hypot(c.x - px, c.y - py) > reach + 360);
     // Slabs of the road, more of them near the gates
     for (let i = 1; i < road.length - 1; i += 2) for (let row = -2; row <= 2; row++) {
         const a = Math.atan2(road[i + 1].y - road[i - 1].y, road[i + 1].x - road[i - 1].x), place = frame([road[i].x, road[i].y], a + .06 * (hash(i, row, 291) - .5));
         if (hash(i, row, 292) < .24 + .16 * Math.abs(row)) continue;
         const u = row % 2 ? 50 : 0, v = row * 126, w = 91 - 8 * hash(i, row, 293), middle = place(u, v);
+        if (!clear(middle, 90)) continue;
         drawing.add(STONE[hash(i, row, 294) < .5 ? 0 : 1], middle, 130, closed([place(u - w, v - 55), place(u + w - 6, v - 52), place(u + w, v + 53), place(u - w + 5, v + 56)]));
         discs.push({ x: middle[0], y: middle[1], r: 100 });
     }
-    for (const [n, [col, row, lean]] of ([[66.6, 51.9, .12], [70.8, 51.4, -.06], [75.2, 51.8, .1]] as const).entries()) {
-        const middle = at(col, row), place = frame(middle, lean);
+    for (const [n, [dc, dr, lean]] of ([[1.8, -1.5, .08], [8.8, -1.5, -.06], [13.2, -1.5, .08]] as const).entries()) {
+        const middle = rel(dc, dr), place = frame(middle, lean);
         // From wall to wall
         const reach = (side: number): number => {
             let v = 0;
-            while (v < 3000 && !walls.isWall(...place(0, side * v))) v += 20;
+            while (v < 3200 && !walls.isWall(...place(0, side * v))) v += 20;
             return v;
         };
         const [top, bottom] = [-reach(-1), reach(1)], length = bottom - top, count = Math.round(length / 170);
@@ -535,7 +577,7 @@ function strait(at: At, { walls }: ZoneMap): Landmark {
             drawing.add("#8a7049", place(0, v), 120, closed([place(-62, v - 55), place(64, v - 58), place(60, v + 57), place(-60, v + 55)]));
         }
         // One leaf lies where it fell, of the other only planks are left
-        const flip = n % 2 ? -1 : 1, leaf = frame(place(420, flip * 470), lean + flip * (.35 + .25 * hash(n, 1, 297)));
+        const flip = n % 2 ? 1 : -1, leaf = frame(place(420, flip * 470), lean + flip * (.35 + .25 * hash(n, 1, 297)));
         for (let k = 0; k < 5; k++) {
             const v = (k - 2) * 92, cut = hash(n, k, 298) * 150;
             drawing.add(WOOD[k % 2], leaf(0, 0), 520, closed([leaf(-330, v - 42), leaf(330 - cut, v - 42), leaf(300 - cut, v - 8), leaf(345 - cut, v + 42), leaf(-330, v + 42)]));
@@ -546,7 +588,7 @@ function strait(at: At, { walls }: ZoneMap): Landmark {
         discs.push(...[-200, 200].map((u) => ({ x: leaf(u, 0)[0], y: leaf(u, 0)[1], r: 290 })));
         for (let k = 0; k < 6; k++) {
             const spot = place(260 + 640 * hash(n, k, 299), -flip * (260 + 560 * hash(n, k, 300))), plank = frame(spot, hash(n, k, 301) * PI2), half = 110 + 130 * hash(n, k, 302);
-            if (!free(spot, half + 50)) continue;
+            if (!clear(spot, half + 50)) continue;
             drawing.add(WOOD[k % 2], spot, half + 40, closed([plank(-half, -30), plank(half - 40, -30), plank(half - 10, -6), plank(half - 30, 8), plank(half, 30), plank(-half + 20, 30), plank(-half - 14, 4)]));
             discs.push({ x: spot[0], y: spot[1], r: half });
         }
@@ -554,7 +596,8 @@ function strait(at: At, { walls }: ZoneMap): Landmark {
         // Sand has covered some of it
         for (const [k, v] of [top + 300, bottom - 380].entries()) drift(drawing, place(-60 + 120 * k, v), 330, 303 + 2 * n + k);
     }
-    return { x: at(70.6, 51.6)[0], y: at(70.6, 51.6)[1], reach: 5200, covers: inDiscs(discs), paint: (ctx, area) => drawing.paint(ctx, area) };
+    const [mx, my] = rel(4.5, -1.4);
+    return { x: mx, y: my, reach: 6800, covers: inDiscs(discs), paint: (ctx, area) => drawing.paint(ctx, area) };
 }
 
 /** A pyramid that has sunk into the sand: square rings of stone, one inside the other, around the sign of the Boss. */
@@ -618,15 +661,446 @@ function sunkenPyramid(x: number, y: number, radius: number, map: ZoneMap): Land
     };
 }
 
+/** Dark mire rings and radiating mycelium veins around the toxic pool at the heart of the bog. */
+function rottenHeart(x: number, y: number, { shores, at: cellAt }: ZoneMap): Landmark {
+    const cx = Math.round(x / CELL) * CELL, cy = Math.round(y / CELL) * CELL + .5 * CELL;
+    const own = (px: number, py: number): boolean => cellAt(px, py)?.area?.name?.en === "Rotten Heart";
+    const ring = (r: number, seed: number): Shape => smooth(blob(cx, cy, r, seed), .6);
+    const outer = ring(3950, 321), inner = ring(3150, 322);
+    const drawing = new Drawing(), blotches: Disc[] = [];
+    // Radiating bog veins reaching outward from the pool across the ground ring
+    for (let k = 0; k < 22; k++) {
+        const a = (k + .65 * hash(k, 1, 323)) * PI2 / 22, len = 1400 + 1850 * hash(k, 2, 324);
+        const bend = (hash(k, 3, 325) - .5) * .32;
+        const pt = (f: number): Spot => {
+            const d = 2450 + len * f, ang = a + bend * Math.sin(f * Math.PI);
+            return [cx + d * Math.cos(ang), cy + d * Math.sin(ang)];
+        };
+        const mid = pt(.5);
+        drawing.add(k % 3 ? "#b9bd86" : "#7a8c62", mid, len * .65 + 220, (path) => addCurve(path, [pt(0), pt(.35), pt(.7), pt(1)]), k % 3 ? 11 : 20);
+    }
+    // Flat dark mire puddles and pale spore patches around the outer ring
+    scatter({ l: cx - 7200, r: cx + 7200, t: cy - 6200, b: cy + 6200 }, 1180, 326, 0, (px, py, random) => {
+        const d = Math.hypot(px - cx, py - cy), r = 210 + 210 * random(0);
+        if (d < 3050 || !own(px, py) || shores.isWall(px, py) || shores.near(px, py, r + 60)) return;
+        if (blotches.some((b) => Math.hypot(b.x - px, b.y - py) < b.r + r + 150)) return;
+        blotches.push({ x: px, y: py, r });
+        const tone = random(1) < .55 ? "#7a8c62" : "#8f6b7f";
+        drawing.add(tone, [px, py], r * 1.25, mound([px, py], r, 330 + blotches.length));
+        drawing.add("#b9bd86", [px, py], r * .7, mound([px, py], r * .46, 360 + blotches.length));
+    });
+    const onBlotches = inDiscs(blotches);
+    return {
+        x: cx, y: cy, reach: 8200,
+        covers: (px, py, reach) => own(px, py) || onBlotches(px, py, reach),
+        paint(ctx, area) {
+            patch(ctx, outer.part(area), "#8b9870", 36);
+            patch(ctx, inner.part(area), "#7a8a60", 0);
+            drawing.paint(ctx, area);
+            const spores = new Path2D();
+            scatter(area, 120, 329, 20, (px, py, random) => {
+                const d = Math.hypot(px - cx, py - cy);
+                if (d > 2600 && d < 5400 && own(px, py) && !shores.isWall(px, py) && random(0) < .38) addEllipse(spores, px, py, 5 + 5 * random(1), 5 + 5 * random(1));
+            });
+            fill(ctx, spores, "#d3c3a0");
+        },
+    };
+}
+
+/** Deep glacial ice fractured around the three diamond crystals of the abyss. */
+function deepFrost(x: number, y: number, map: ZoneMap): Landmark {
+    const cx = Math.round(x / CELL) * CELL, cy = Math.round(y / CELL) * CELL;
+    const { walls, at: cellAt } = map;
+    const own = (px: number, py: number): boolean => cellAt(px, py)?.area?.name?.en === "Deep Frost";
+    const RX = 9750, RY = 4350;
+    const floor = new Shape([Array.from({ length: 120 }, (_, i) => {
+        const a = i * PI2 / 120;
+        return wave(cx + RX * Math.cos(a), cy + RY * Math.sin(a), 2.1);
+    })]);
+    const pillars = freeWalls(cx, cy, 19 * CELL, map).sort((a, b) => a.x - b.x);
+    const drawing = new Drawing();
+    for (const [n, p] of pillars.entries()) {
+        drawing.add("#dceaf4", [p.x, p.y], p.r + 480, mound([p.x, p.y], p.r + 310, 341 + n));
+        for (let k = 0; k < 9; k++) {
+            const a = (k + .6 * hash(n, k, 344)) * PI2 / 9, len = 700 + 820 * hash(n, k, 345);
+            const pt = (f: number, off: number): Spot => {
+                const d = p.r + 120 + len * f;
+                return [p.x + d * Math.cos(a) - off * Math.sin(a), p.y + d * Math.sin(a) + off * Math.cos(a)];
+            };
+            const end = pt(1, 70 * (hash(n, k, 346) - .5));
+            if (walls.isWall(...end)) continue;
+            const pts: Spot[] = [pt(0, 0), pt(.55, 42 * (hash(n, k, 347) - .5)), end];
+            drawing.add("#8eb1c7", pt(.5, 0), len * .7 + 200, (path) => addLine(path, pts), 12);
+            drawing.add("#e4eff5", pt(.5, 0), len * .7 + 200, (path) => addLine(path, pts.map(([qx, qy]): Spot => [qx + 10, qy - 10])), 6);
+        }
+    }
+    // Long stress fractures linking the crystals along the spine of the abyss
+    for (let i = 0; i + 1 < pillars.length; i++) {
+        const a = pillars[i], b = pillars[i + 1], mid: Spot = [(a.x + b.x) / 2, (a.y + b.y) / 2];
+        const pts: Spot[] = [[a.x, a.y], [mid[0] - 320, mid[1] + 190], [mid[0] + 340, mid[1] - 160], [b.x, b.y]];
+        drawing.add("#8eb1c7", mid, Math.hypot(b.x - a.x, b.y - a.y) * .6 + 200, (path) => addLine(path, pts), 13);
+        drawing.add("#e4eff5", mid, Math.hypot(b.x - a.x, b.y - a.y) * .6 + 200, (path) => addLine(path, pts.map(([qx, qy]): Spot => [qx, qy - 12])), 6);
+    }
+    return {
+        x: cx, y: cy, reach: 10800,
+        covers: (px, py) => own(px, py),
+        paint(ctx, area) {
+            const part = floor.part(area);
+            if (!part) return;
+            patch(ctx, part, "#b5d1e2", 40);
+            ctx.save();
+            if (!part.full) ctx.clip(part.path);
+            paintFacets(ctx, area, 410, 349, ["#acc8db", "#bdd7e7", "#b2cde0"]);
+            ctx.restore();
+            drawing.paint(ctx, area);
+        },
+    };
+}
+
+/** Swirling quicksand currents, two sunken funnels, and half-buried riveted plates of the old cooling basin. */
+function sunkenSands(x: number, y: number, { walls, at: cellAt }: ZoneMap): Landmark {
+    const cx = Math.round(x / CELL) * CELL, cy = Math.round(y / CELL) * CELL;
+    const rel = (dc: number, dr: number): Spot => [cx + dc * CELL, cy + dr * CELL];
+    const own = (px: number, py: number): boolean => cellAt(px, py)?.area?.name?.en === "Sunken Sands";
+    const drawing = new Drawing(), discs: Disc[] = [];
+    // Spiral quicksand flow lines sweeping inward from the east entry around the south to the inner throat
+    const spine = bent(along([
+        rel(12.5, -6), rel(11.8, -1.5), rel(10.5, 3), rel(5, 6.2), rel(-2.5, 6.5),
+        rel(-10, 5), rel(-12.5, .5), rel(-12, -5.5), rel(-9.5, -9.5), rel(-6.5, -11.2),
+    ], 110), 22);
+    for (let i = 1; i + 4 < spine.length; i += 2) {
+        const p = spine[i], q = spine[i + 2], ang = Math.atan2(q.y - p.y, q.x - p.x), place = frame([p.x, p.y], ang);
+        for (const side of [-1, 0, 1]) {
+            const v = side * (220 + 180 * hash(i, side, 361)), len = 260 + 220 * hash(i, side, 362);
+            const pts: Spot[] = [place(-len * .5, v), place(0, v + 35 * (hash(i, side, 363) - .5)), place(len * .5, v)];
+            if (pts.some(([px, py]) => walls.isWall(px, py) || walls.near(px, py, 90))) continue;
+            drawing.add(hash(i, side, 364) < .5 ? "#d8ba7c" : "#efdba6", pts[1], len * .65 + 40, (path) => addStrip(path, pts, (t) => 18 * Math.sin(Math.PI * t)), 0);
+        }
+    }
+    // Two stepped quicksand sinkholes: a broad basin in the south arm and a tighter vortex at the inner throat
+    for (const [n, [dc, dr, r]] of ([[-2.5, 6.5, 1400], [-6.5, -11.2, 840]] as const).entries()) {
+        const [sx, sy] = rel(dc, dr);
+        for (const [share, color] of [[1.08, "#efdba6"], [1, "#d9bd80"], [.74, "#c9a868"], [.48, "#b48f50"], [.25, "#94703a"]] as const) {
+            drawing.add(color, [sx, sy], r * share * 1.25, mound([sx, sy], r * share, 371 + n));
+        }
+        drawing.add("#a88347", [sx, sy], r * 1.2, (path) => {
+            for (let k = 0; k < 14; k++) {
+                const a0 = k * PI2 / 14 + n * .4, a1 = a0 + .65, d0 = r * .92, d1 = r * .32;
+                addCurve(path, [[sx + d0 * Math.cos(a0), sy + d0 * Math.sin(a0)], [sx + (d0 + d1) * .52 * Math.cos((a0 + a1) / 2), sy + (d0 + d1) * .52 * Math.sin((a0 + a1) / 2)], [sx + d1 * Math.cos(a1), sy + d1 * Math.sin(a1)]]);
+            }
+        }, 12);
+        discs.push({ x: sx, y: sy, r: r * 1.12 });
+    }
+    // Weathered iron plates with rivets from the old crater cooling basin, half-buried in drifting sand
+    for (const [n, [dc, dr, angle, w, h]] of ([[11.5, -2.5, 1.35, 310, 185], [9.5, 3.8, .55, 290, 175], [-12, 3.5, -.4, 240, 150], [-.5, 7.6, -.2, 260, 160]] as const).entries()) {
+        const middle = rel(dc, dr), place = frame(middle, angle), reach = Math.hypot(w, h) + 80;
+        drawing.add("#7b7265", middle, reach, closed([place(-w, -h), place(w, -h + 14), place(w - 16, h), place(-w + 10, h - 12)]));
+        drawing.add("#665e53", middle, reach, (path) => {
+            addLine(path, [place(-w + 26, 0), place(w - 26, 0)]);
+            addLine(path, [place(0, -h + 24), place(0, h - 24)]);
+        }, 14);
+        drawing.add("#9d917e", middle, reach, (path) => {
+            for (const u of [-w + 36, -w * .36, w * .36, w - 36]) for (const v of [-h + 32, h - 32]) addEllipse(path, ...place(u, v), 14, 14);
+        });
+        drift(drawing, place(w * .45, -h * .4), 340, 381 + n);
+        discs.push({ x: middle[0], y: middle[1], r: reach });
+    }
+    const onParts = inDiscs(discs);
+    return {
+        x: cx, y: cy, reach: 10200,
+        covers: (px, py, reach) => own(px, py) || onParts(px, py, reach),
+        paint: (ctx, area) => drawing.paint(ctx, area),
+    };
+}
+
 /** By the names of the spawn areas. */
 export const WASTES_LANDMARKS: LandmarkMakers = {
-    "Camp": (_, at, { checkpoints: [start] }) => camp(start, at),
-    "Great Basin": (_, at) => sandSea(at),
-    "Antlion Pits": (_, at) => antlionPits(at),
-    "Wind Canyon": (_, at, map) => windCanyon(at, map),
-    "Frozen Lake": (_, at, map) => frozenLake(at, map),
+    "Camp": (_, _at, { checkpoints: [start] }) => camp(start),
+    "Great Basin": ([x, y]) => sandSea(x, y),
+    "Antlion Pits": ([x, y]) => antlionPits(x, y),
+    "Wind Canyon": ([x, y], _at, map) => windCanyon(x, y, map),
+    "Frozen Lake": ([x, y], _at, map) => frozenLake(x, y, map),
     "Crystal Hollow": ([x, y], _, map) => crystalHollow(x, y, map),
-    "Spore Wood": (_, at, map) => sporeWood(at, map),
-    "The Strait": (_, at, map) => strait(at, map),
+    "Spore Wood": ([x, y], _at, map) => sporeWood(x, y, map),
+    "Rotten Heart": ([x, y], _at, map) => rottenHeart(x, y, map),
+    "The Strait": ([x, y], _at, map) => strait(x, y, map),
+    "Deep Frost": ([x, y], _at, map) => deepFrost(x, y, map),
+    "Sunken Sands": ([x, y], _at, map) => sunkenSands(x, y, map),
     "Boss Arena": (_, _at, map) => sunkenPyramid(map.boss.x, map.boss.y, map.boss.radius, map),
 };
+
+// What lies along the ways between the places
+
+/** The bones of an animal that did not make it to the water. */
+const bones: Prop = {
+    w: 850, h: 390, often: .9,
+    draw(plan, spot, angle, random) {
+        const size = .32 + .06 * random(0);
+        skeleton(plan, frame(spot, angle)(-1520 * size, 0), angle, size, 3 + Math.floor(30 * random(1)));
+    },
+};
+/** Ribs that stick out of the sand. */
+const loneRibs: Prop = {
+    w: 330, h: 190,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle);
+        plan.add(HOLLOW, spot, 360, rounded([own(-310, 10), own(-180, -130), own(60, -160), own(270, -90), own(320, 30), own(200, 140), own(-60, 170), own(-240, 110)]));
+        for (let k = 0; k < 5; k++) for (const side of [-1, 1]) {
+            if (random(2 * k + side + 1) < .25) continue;
+            const u = -190 + 88 * k, far = (105 + 30 * Math.sin(k * .9)) * (random(20 + 2 * k + side) < .25 ? .55 : 1);
+            plan.add(BONE, own(u, side * 60), 200, (path) => addStrip(path, [own(u, side * 14), own(u + 14, side * far * .6), own(u + 52, side * far)], (t) => 14 - 9 * t));
+        }
+        for (let k = 0; k < 6; k++) if (random(40 + k) > .2) plan.add(k % 2 ? BONE : "#f1e6cb", own(-220 + 80 * k, 0), 40, (path) => addEllipse(path, ...own(-220 + 80 * k, 0), 30, 15, angle));
+        drift(plan, own(170, 110), 170, 900 + Math.floor(50 * random(50)));
+    },
+};
+/** Dunes no higher than a hand, one behind the other. */
+export const smallDunes: Prop = {
+    w: 800, h: 330,
+    draw(plan, spot, angle, random) {
+        // All of them lie with the wind, whatever way the group is turned
+        for (let k = 0; k < 4; k++) drift(plan, frame(spot, angle)(-500 + 330 * k, 170 * (random(k) - .5)), 250 + 110 * random(k + 5), 700 + Math.floor(90 * random(k + 9)));
+    },
+};
+/** Wheels and boards of a cart, half below the sand. */
+export const lostCart: Prop = {
+    w: 420, h: 260, often: .9,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle), wheel = (u: number, v: number, r: number): void => {
+            const middle = own(u, v), [x, y] = middle;
+            plan.add("#8d6a42", middle, r + 20, (path) => {
+                for (let k = 0; k < 8; k++) if (random(k + r) > .15) addLine(path, [[x + r * .2 * Math.cos(k * PI2 / 8), y + r * .2 * Math.sin(k * PI2 / 8)], [x + r * Math.cos(k * PI2 / 8), y + r * Math.sin(k * PI2 / 8)]]);
+            }, 13);
+            plan.add("#8d6a42", middle, r + 20, (path) => addEllipse(path, x, y, r, r), 24);
+            plan.add("#ac8352", middle, r + 20, (path) => addEllipse(path, x, y, r, r), 9);
+            plan.add("#ac8352", middle, r, (path) => addEllipse(path, x, y, r * .24, r * .24));
+        };
+        plan.add(HOLLOW, spot, 440, rounded([own(-400, 0), own(-250, -190), own(60, -230), own(330, -130), own(400, 40), own(250, 190), own(-40, 230), own(-300, 160)]));
+        for (let k = 0; k < 5; k++) {
+            const half = 190 - 70 * random(k), v = -96 + 48 * k;
+            plan.add(k % 2 ? "#ac8352" : "#9a7347", own(90, v), 220, closed([own(90 - half, v - 19), own(90 + half, v - 21), own(78 + half, v), own(94 + half, v + 20), own(90 - half, v + 19)]));
+        }
+        plan.add("#8d6a42", spot, 330, (path) => { for (const u of [0, 180]) addLine(path, [own(u, -112), own(u, 118)]); }, 17);
+        wheel(-230, -30, 118);
+        if (random(40) < .6) wheel(-90, 140, 96);
+        drift(plan, own(200, 120), 240, 820 + Math.floor(50 * random(41)));
+    },
+};
+/** The ruts of a caravan, filled up at both ends. */
+const caravanRuts: Prop = {
+    w: 950, h: 180, often: 1.1,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle), bend = 110 * (random(0) - .5), way = (u: number): number => bend * Math.sin(u / 330);
+        for (const side of [-68, 68]) plan.add("#c9aa6a", spot, 960, (path) => {
+            for (let k = 0; k < 6; k++) if (k % 5 || random(k + side + 90) > .4) addCurve(path, [0, 1, 2, 3].map((i): Spot => own(-900 + 300 * k + 92 * i, side + way(-900 + 300 * k + 92 * i))));
+        }, 18);
+        plan.add("#c9aa6a", spot, 900, (path) => {
+            for (let k = 0; k < 24; k++) for (const side of [-1, 1]) if (random(k + 30 * side + 200) > .2) addEllipse(path, ...own(-800 + 70 * k + 20 * side, way(-800 + 70 * k) + side * (18 + 9 * random(k + 300))), 9, 6, angle);
+        });
+    },
+};
+/** A funnel that nothing lives in any more. */
+const oldFunnel: Prop = {
+    w: 250, h: 250,
+    draw(plan, spot, angle, random) {
+        const [x, y] = spot, r = 170 + 50 * random(0), seed = 740 + Math.floor(40 * random(1));
+        for (const [share, color] of [[1.1, "#efdba6"], [1, "#d9bd80"], [.7, "#c9a868"], [.38, "#b48f50"]] as const) plan.add(color, spot, r * 1.4, mound(spot, r * share, seed));
+        plan.add("#ba9654", spot, r, (path) => {
+            for (let k = 0; k < 8; k++) {
+                const a = angle + (k + .7 * random(k + 4)) * PI2 / 8;
+                addStrip(path, [[x + r * .88 * Math.cos(a), y + r * .88 * Math.sin(a)], [x + r * .7 * Math.cos(a + .06), y + r * .7 * Math.sin(a + .06)], [x + r * .5 * Math.cos(a + .14), y + r * .5 * Math.sin(a + .14)]], (t) => 9 * (1 - .7 * t));
+            }
+        });
+    },
+};
+/** One slab of a floor is gone. */
+export const missingSlab = (bed: string, shade: string): Prop => ({
+    w: 130, h: 80, square: true, often: .9,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle);
+        plan.add(bed, spot, 150, quad(own, -117, -66, 117, 66));
+        plan.add(shade, spot, 150, quad(own, -117, -66, 117, -50));
+        plan.add(shade, spot, 140, (path) => { for (let k = 0; k < 5; k++) addEllipse(path, ...own(190 * (random(k) - .5), 80 * (random(k + 6) - .4)), 8, 6); });
+    },
+});
+/** Pieces of a jar. */
+export const potsherds: Prop = {
+    w: 180, h: 120, often: .45,
+    draw(plan, spot, angle, random) {
+        for (let k = 0; k < 5; k++) {
+            const middle = frame(spot, angle)(300 * (random(k) - .5), 180 * (random(k + 9) - .5)), own = frame(middle, random(k + 18) * PI2), r = 32 + 26 * random(k + 27);
+            const shard = (share: number) => (path: Path2D): void => {
+                path.moveTo(...own(-r * share, r * .3 * share));
+                path.quadraticCurveTo(...own(0, -r * .75 * share), ...own(r * share, r * .3 * share));
+                path.lineTo(...own(r * .3 * share, r * .7 * share));
+                path.closePath();
+            };
+            plan.add("#9c6a48", middle, r * 1.3, shard(1));
+            plan.add(k % 2 ? "#c58a60" : "#b87c55", middle, r * 1.2, shard(.78));
+        }
+    },
+};
+
+/** A branch the wind has carried here. */
+const dryTwig: Prop = {
+    w: 190, h: 90,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle), bend = 40 * (random(0) - .5);
+        plan.add("#ab8a58", spot, 220, (path) => {
+            addStrip(path, [own(-180, 10), own(-60, bend), own(60, -bend), own(180, 0)], (t) => 10 * (1 - .7 * t));
+            for (let k = 0; k < 4; k++) {
+                const u = -110 + 70 * k, side = k % 2 ? 1 : -1;
+                addStrip(path, [own(u, 0), own(u + 44, side * 34), own(u + 60 + 20 * random(k + 1), side * 74)], (t) => 6 * (1 - .7 * t));
+            }
+        });
+    },
+};
+/** Stones that the sand has not quite covered. */
+const halfStones: Prop = {
+    w: 170, h: 130, often: 1.2,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle);
+        for (const [k, [u, v, r]] of ([[-70, 0, 62], [56, -34, 44], [70, 46, 28]] as const).entries()) {
+            const middle = own(u, v), turn = random(k) * 6, loop = (share: number) => (path: Path2D): void => addPolygon(path, ...middle, 7, turn, (i) => r * share * (.8 + .36 * random(8 * k + i + 5)));
+            plan.add("#b8925a", middle, r * 1.3, loop(1.1));
+            plan.add(k % 2 ? "#d5b27a" : "#cca768", middle, r * 1.2, loop(.86));
+        }
+        drift(plan, own(0, 66), 105, 940 + Math.floor(40 * random(40)));
+    },
+};
+/** Something small has walked here. */
+const smallTracks: Prop = {
+    w: 220, h: 80,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle), bend = 60 * (random(0) - .5);
+        plan.add("#c4a463", spot, 240, (path) => {
+            for (let k = 0; k < 15; k++) for (const side of [-1, 1]) addEllipse(path, ...own(-200 + 28 * k + 9 * side, bend * Math.sin(k / 4) + side * 17), 8, 5, angle);
+        });
+    },
+};
+
+/** A walk of planks across the soft ground. The bog has taken some of them. */
+const boardwalk: Prop = {
+    w: 930, h: 170,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle), bend = 70 * (random(0) - .5), way = (u: number): number => bend * Math.sin(u / 360);
+        plan.add("#55502c", spot, 930, (path) => { for (const v of [-74, 74]) addCurve(path, [0, 1, 2, 3, 4, 5, 6].map((i): Spot => own(-860 + 287 * i, v + way(-860 + 287 * i)))); }, 22);
+        for (let k = 0; k < 24; k++) {
+            if (random(k + 1) < .2) continue;
+            const u = -830 + 72 * k, board = frame(own(u, way(u)), angle + .22 * (random(k + 30) - .5) ** 3 * 4), cut = random(k + 60) < .2 ? 60 : 0;
+            plan.add(k % 3 ? "#8b7246" : "#7a633c", own(u, way(u)), 150, quad(board, -25, -116 + cut, 25, 116));
+            if (random(k + 90) < .22) plan.add("#93a94e", own(u, way(u)), 130, (path) => addEllipse(path, ...board(4, 60 * (random(k + 120) - .5)), 27, 19, angle));
+        }
+    },
+};
+/** A pool between the cushions of moss, with pads on it. */
+const bogPool: Prop = {
+    w: 430, h: 290,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle), seed = 760 + Math.floor(40 * random(0)), loop = (share: number): Point[] => blob(0, 0, 300, seed).map(({ x, y }) => {
+            const [px, py] = own(x * share * 1.1, y * share * .74);
+            return { x: px, y: py };
+        });
+        for (const [color, share] of [["#7d8f48", 1.08], ["#5f7d5a", 1], ["#6b8a63", .78]] as const) plan.add(color, spot, 430, (path) => addLoop(path, loop(share)));
+        for (let k = 0; k < 6; k++) {
+            const a = random(k + 1) * PI2, d = 190 * Math.sqrt(random(k + 11)), [x, y] = own(1.1 * d * Math.cos(a), .74 * d * Math.sin(a)), r = 20 + 16 * random(k + 21), turn = random(k + 31) * PI2;
+            plan.add("#93a94e", [x, y], 50, (path) => {
+                path.moveTo(x, y);
+                path.arc(x, y, r, turn + .3, turn + PI2 - .3);
+                path.closePath();
+            });
+        }
+        plan.add("#8aa27a", spot, 400, (path) => { for (let k = 0; k < 7; k++) addEllipse(path, ...own(360 * (random(k + 41) - .5), 220 * (random(k + 51) - .5)), 9, 9); }, 5);
+    },
+};
+/** Young caps, still small, with the threads they grow from. */
+const youngCaps: Prop = {
+    w: 300, h: 260, often: 1.2,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle), n = 3 + Math.floor(2 * random(0));
+        const caps = Array.from({ length: n }, (_, k) => {
+            const a = k * PI2 / n + random(k + 1), d = k ? 130 + 40 * random(k + 9) : 20;
+            return { spot: own(d * Math.cos(a), .8 * d * Math.sin(a)), r: 46 + 50 * random(k + 17) };
+        });
+        plan.add("#b9bd86", spot, 330, (path) => {
+            for (const { spot: [x, y] } of caps) for (let k = 0; k < 5; k++) {
+                const a = random(k + x) * PI2, d = 120 + 60 * random(k + y);
+                addCurve(path, [[x, y], [x + d * .6 * Math.cos(a), y + d * .6 * Math.sin(a)], [x + d * Math.cos(a + .4), y + d * Math.sin(a + .4)]]);
+            }
+        }, 7);
+        caps.forEach(({ spot: [x, y], r }, k) => {
+            const { gills, cap, spot: dots } = CAPS[random(k + 40) < .66 ? 0 : 1];
+            plan.add(gills, [x, y], r + 4, (path) => addEllipse(path, x, y, r, r * .96));
+            plan.add(cap, [x, y], r, (path) => addEllipse(path, x, y, r * .82, r * .78));
+            plan.add(dots, [x, y], r, (path) => { for (let i = 0; i < 6; i++) addEllipse(path, x + r * .5 * Math.cos(i * 1.9 + k) * (i % 2 ? 1 : .5), y + r * .5 * Math.sin(i * 1.9 + k) * (i % 2 ? 1 : .5), r * .1, r * .09); });
+        });
+    },
+};
+/** Reeds around a wet spot. */
+const reedTuft: Prop = {
+    w: 170, h: 150, often: 1.2,
+    draw(plan, spot, _, random) {
+        const [x, y] = spot, tips: Spot[] = [];
+        for (const [n, color] of ["#5d6e30", "#a9b565"].entries()) plan.add(color, spot, 230, (path) => {
+            for (let k = 0; k < 7; k++) {
+                const a = -Math.PI / 2 + .17 * (k - 3) + .2 * (random(k + 9 * n) - .5), long = 120 + 70 * random(k + 20 + 9 * n), fx = x - 84 + 28 * k + 12 * n, fy = y + 76 - 22 * n;
+                addBlade(path, fx, fy, a, long, 11, 24 * (random(k + 40) - .5));
+                if (n && k % 2) tips.push([fx + long * .86 * Math.cos(a), fy + long * .86 * Math.sin(a)]);
+            }
+        });
+        plan.add("#7b5b35", spot, 230, (path) => { for (const tip of tips) addEllipse(path, ...tip, 7, 21); });
+    },
+};
+
+/** Bows that skates have left. */
+const skateMarks: Prop = {
+    w: 430, h: 260, often: 1.2,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle), flip = random(0) < .5 ? 1 : -1;
+        for (const off of [-13, 13]) plan.add("#eef6fa", spot, 450, (path) => {
+            addCurve(path, Array.from({ length: 25 }, (_, i): Spot => own((390 + off) * Math.sin(i / 24 * PI2 * .9), flip * (200 + off) * Math.sin(2 * i / 24 * PI2 * .9))));
+        }, 8);
+    },
+};
+/** A few crystals that grew away from the others. */
+const frostCrystals: Prop = {
+    w: 260, h: 230,
+    draw(plan, spot, _, random) {
+        const [x, y] = spot, size = .46 + .2 * random(0), faces = FACES[Math.floor(3 * random(1))], n = 4;
+        plan.add("#dfe6f4", spot, 280, (path) => {
+            for (let k = 0; k < 7; k++) addPolygon(path, x + 420 * size * ((k + .5) / 7 - .5), y + 92 * size + 50 * size * (random(k + 30) - .5), 5, k, (30 + 24 * random(k + 40)) * size);
+        });
+        for (let k = 0; k < n; k++) {
+            const lean = ((k + .5) / n - .5) * 1.7, long = (400 - 170 * Math.abs(lean) + 60 * random(k + 10)) * size, a = -Math.PI / 2 + lean + .3 * (random(2) - .5), own = frame([x + lean * 92 * size, y + 92 * size], a), half = long * .15;
+            const [left, right, tip] = faces;
+            plan.add(left, spot, 330, closed([own(0, -half * .8), own(long * .74, -half), own(long, 0), own(long * .7, half * .2), own(0, half * .2)]));
+            plan.add(right, spot, 330, closed([own(0, half * .2), own(long * .7, half * .2), own(long, 0), own(long * .78, half), own(0, half * .8)]));
+            plan.add(tip, spot, 330, closed([own(long * .74, -half), own(long, 0), own(long * .7, half * .2)]));
+        }
+    },
+};
+/** Slabs of an older floor below the sand. */
+const buriedSlabs: Prop = {
+    w: 420, h: 250, often: .9,
+    draw(plan, spot, angle, random) {
+        const own = frame(spot, angle);
+        for (let k = 0; k < 9; k++) {
+            if (random(k) < .3) continue;
+            const u = (k % 3 - 1) * 236 + 50 * (Math.floor(k / 3) % 2), v = (Math.floor(k / 3) - 1) * 138;
+            plan.add(random(k + 10) < .5 ? "#cdb58a" : "#bfa679", own(u, v), 150, closed([own(u - 108, v - 60), own(u + 106, v - 58), own(u + 108, v + 59), own(u - 105, v + 61)]));
+        }
+        drift(plan, own(-190, 110), 230, 860 + Math.floor(40 * random(40)));
+    },
+};
+
+export const SANDSTONE = scree("#b57a4a", "#cf9763", "#c78d59");
+const SMALL = [potsherds, dryTwig, halfStones, smallTracks];
+/** What lies about between the places, by the ground. */
+export const wastesDress = dressing("wastes", {
+    desert: [bones, smallDunes, caravanRuts, loneRibs, lostCart, oldFunnel, buriedSlabs, SANDSTONE, ...SMALL],
+    "The Strait": [bones, smallDunes, lostCart, buriedSlabs, SANDSTONE, ...SMALL],
+    bog: [boardwalk, fallenTrunk("#6f8040", "#5a4b2f", "#74623d", "#93a94e"), bogPool, woodRoots("#6f8040", "#55502c", "#77713f"), youngCaps, reedTuft],
+    ice: [pressureRidge("#f0f6fa", "#dcebf3", "#9fbfd0"), snowDrift, skateMarks, frostCrystals, frozenHole("#eef5f9", "#a9cadb", "#86aec4"), iceSplinters("#f0f6fa", "#9fbfd0"), frostFlowers("#f3f9fc"), caughtAir("#a4c4d4"), hairCracks("#8fb3c6")],
+    shore: [tideLine, driftwood, ripples("#d3bf8a", "#f1e3b8"), finds, dryTwig, smallTracks],
+    tombway: [buriedSlabs, smallDunes, potsherds, halfStones, missingSlab("#b99c6a", "#a98c5d"), scree("#a98c5d", "#d9c294", "#b99c6a")],
+}, { desert: 1.1, "The Strait": 1.6, shore: 1.9, tombway: 1.7 });

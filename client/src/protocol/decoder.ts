@@ -411,9 +411,14 @@ function decodeUpdate(r: PacketReader, ent: ClientEntity, tick: number, now: num
             case 47:
                 ent.levelbarMax = r.float();
                 break;
-            case 48:
-                ent.name = r.stringNT();
+            case 48: {
+                const nextName = r.stringNT();
+                if (nextName !== ent.name) {
+                    ent.name = nextName;
+                    ent.nameChangedMs = now;
+                }
                 break;
+            }
             case 49:
                 ent.ownerKey = r.entid();
                 break;

@@ -59,13 +59,9 @@ function rounded(loop: readonly Point[], step: number, sharp: Set<Point>): Point
     return points;
 }
 
-/**
- * The outline of the cells whose symbol is in `solid` as a natural edge: round corners and waves instead of straight
- * lines. What is drawn and what is collided with is this same line. With `passable` it leaves room for the largest core
- * on the way from any open cell to the next; without, it is only good for drawing.
- */
-export function wavyOutline(tiles: readonly string[], cellSize: number, solid: string, strength = 1, passable = true,
-    origin: Point = { x: 0, y: 0 }, seams: readonly SeamSide[] = []): WallOutline {
+/** The loops of `wavyOutline`, without the grid that collisions need. */
+export function wavyLoops(tiles: readonly string[], cellSize: number, solid: string, strength = 1, passable = true,
+    origin: Point = { x: 0, y: 0 }, seams: readonly SeamSide[] = []): Point[][] {
     const rows = tiles.length, cols = tiles[0].length, width = cols * cellSize, height = rows * cellSize;
     const stride = cols + 4, open = new Uint8Array(stride * (rows + 4));
     for (const [row, line] of tiles.entries()) for (let col = 0; col < cols; col++) open[(row + 2) * stride + col + 2] = Number(!solid.includes(line[col]));
@@ -115,7 +111,7 @@ export function wavyOutline(tiles: readonly string[], cellSize: number, solid: s
         const p = wave(x - origin.x, y - origin.y, scale);
         return { x: p.x + origin.x, y: p.y + origin.y };
     };
-    const loops = slantedLoops(tiles, cellSize, solid).map(loop => {
+    return slantedLoops(tiles, cellSize, solid).map(loop => {
         let points = rounded(seams.length ? loop.flatMap(corner) : loop, passable ? STEP : 1.5 * STEP, sharp).map(ripple);
         // The waves stretch some pieces, and a long piece would cut across what its ends keep free.
         for (let pass = 0; passable && pass < 3; pass++) {
@@ -129,5 +125,15 @@ export function wavyOutline(tiles: readonly string[], cellSize: number, solid: s
         }
         return points;
     });
-    return new WallOutline(loops, width, height);
+}
+
+/**
+ * The outline of the cells whose symbol is in `solid` as a natural edge: round corners and waves instead of straight
+ * lines. What is drawn and what is collided with is this same line. With `passable` it leaves room for the largest core
+ * on the way from any open cell to the next; without, it is only good for drawing.
+ */
+export function wavyOutline(tiles: readonly string[], cellSize: number, solid: string, strength = 1, passable = true,
+    origin: Point = { x: 0, y: 0 }, seams: readonly SeamSide[] = []): WallOutline {
+    const loops = wavyLoops(tiles, cellSize, solid, strength, passable, origin, seams);
+    return new WallOutline(loops, tiles[0].length * cellSize, tiles.length * cellSize);
 }

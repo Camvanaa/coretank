@@ -1,18 +1,17 @@
-import { parsePitMark, SCRATCH_MARK, WARN_INK, WARN_SKILL, WARN_SKILL_HI } from "./attackWarnings";
+import { parsePitMark, SCRATCH_MARK, WARN_SKILL, WARN_SKILL_STROKE, warnStrokeWidth } from "./attackWarnings";
 
 const PI = Math.PI;
 const PI2 = PI * 2;
 
 const WARN = WARN_SKILL;
-const WARN_LINE = WARN_INK;
-const WARN_HI = WARN_SKILL_HI;
+const WARN_STROKE = WARN_SKILL_STROKE;
+const LIVE_WAVE_DARK = "#5e1c1f";
 const TWO_SIDES = [0, PI] as const;
 const HOLE_CLODS = [[-2.3, 0.18], [2.3, 0.18], [PI, 0.2]] as const;
 const TIDE_LANES = [-0.54, 0, 0.54] as const;
 const WAVE_CHEV_OFFS = [-0.55, 0, 0.55] as const;
 const SAFE_DARK = "#092b16";
 const SAFE_MID = "#3df574";
-const SAFE_LIGHT = "#f0fff4";
 
 const ACID_DARK = "#0a4240";
 const ACID_MID = "#1cc4b4";
@@ -81,7 +80,8 @@ export function drawAnthillWarning(
     age: number,
     now: number,
     calm: boolean,
-    _anthill: boolean
+    _anthill: boolean,
+    scale = 0.38
 ): boolean {
     if (!parsePitMark(name, SCRATCH_MARK)) return false;
     const kind = SCRATCH_MARK.kind, width = SCRATCH_MARK.p3, state = SCRATCH_MARK.p4, w = SCRATCH_MARK.w;
@@ -107,7 +107,7 @@ export function drawAnthillWarning(
         return true;
     }
     if (kind === "circle" && width === "hole") {
-        drawTideHole(ctx, length, age);
+        drawTideHole(ctx, length, age, scale);
         return true;
     }
     if (kind === "lane" && state === "tide" && w > 0) {
@@ -115,7 +115,7 @@ export function drawAnthillWarning(
         return true;
     }
     if (kind === "wave" && w === 60) {
-        drawQueenWave(ctx, length, age, state === "warn", state === "in");
+        drawQueenWave(ctx, length, age, state === "warn", state === "in", scale);
         return true;
     }
 
@@ -379,21 +379,22 @@ function drawNestPulse(ctx: CanvasRenderingContext2D, radius: number, age: numbe
     ctx.restore();
 }
 
-function drawTideHole(ctx: CanvasRenderingContext2D, radius: number, age: number): void {
+function drawTideHole(ctx: CanvasRenderingContext2D, radius: number, age: number, scale: number): void {
     if (radius <= 1) return;
     const t = clamp01(age);
     const fade = t > 0.85 ? clamp01((1 - t) / 0.15) : 1;
+    const sw = warnStrokeWidth(scale);
 
     ctx.save();
     ctx.globalAlpha *= 0.25 + 0.75 * fade;
 
-    // Packed-earth burrow collar framing the danger lane mouth (oriented +x)
+    // Packed-earth burrow collar framing the danger lane mouth (oriented +x, no arrow)
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, PI2);
     ctx.fillStyle = HOLE_RIM;
     ctx.fill();
-    ctx.strokeStyle = HOLE_DARK;
-    ctx.lineWidth = 7;
+    ctx.strokeStyle = "#50311a";
+    ctx.lineWidth = sw * 1.25;
     ctx.stroke();
 
     // Small rear earth clods anchoring the burrow edge
@@ -403,36 +404,27 @@ function drawTideHole(ctx: CanvasRenderingContext2D, radius: number, age: number
         ctx.beginPath();
         ctx.arc(radius * 0.76 * Math.cos(a), radius * 0.76 * Math.sin(a), radius * rr, 0, PI2);
         ctx.fill();
-        ctx.strokeStyle = HOLE_DARK;
-        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = "#a3632c";
+        ctx.lineWidth = sw * 0.75;
         ctx.stroke();
     }
 
-    // Deep pitch-dark tunnel mouth shifted toward +x
+    // Deep tunnel mouth shifted toward +x
     ctx.beginPath();
     ctx.ellipse(radius * 0.14, 0, radius * 0.6, radius * 0.7, 0, 0, PI2);
     ctx.fillStyle = HOLE_VOID;
     ctx.fill();
     ctx.strokeStyle = HOLE_DARK;
-    ctx.lineWidth = 5;
+    ctx.lineWidth = sw;
     ctx.stroke();
 
-    // High-contrast crimson danger lip along the +x eruption mouth
+    // Single same-hue crimson eruption lip along +x
     ctx.beginPath();
-    ctx.arc(0, 0, radius - 4, -PI * 0.44, PI * 0.44);
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 12;
+    ctx.arc(0, 0, radius - sw * 0.6, -PI * 0.44, PI * 0.44);
+    ctx.strokeStyle = WARN_STROKE;
+    ctx.lineWidth = sw * 1.5;
     ctx.lineCap = "round";
     ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 6;
-    ctx.stroke();
-
-    // Bold compact forward chevron cleanly centered inside the dark mouth pointing right (+x)
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    const shift = t > 0.35 ? radius * 0.12 * clamp01((t - 0.35) / 0.4) : 0;
-    drawChevron(ctx, radius * 0.14 + shift, 0, 1, 0, radius * 0.24, radius * 0.2, WARN_LINE, 11, WARN_HI, 4.8);
     ctx.restore();
 }
 
@@ -494,7 +486,7 @@ function drawTideSweep(ctx: CanvasRenderingContext2D, length: number, width: num
     ctx.fillRect(headX - 8, -half + 12, 8, width - 24);
 
     // Exact top & bottom danger borders clipped strictly inside lane width 160
-    ctx.fillStyle = WARN_LINE;
+    ctx.fillStyle = TIDE_INK;
     ctx.fillRect(tailX, -half, span, 11);
     ctx.fillRect(tailX, half - 11, span, 11);
     ctx.fillStyle = WARN;
@@ -503,7 +495,7 @@ function drawTideSweep(ctx: CanvasRenderingContext2D, length: number, width: num
     ctx.restore();
 }
 
-function drawQueenWave(ctx: CanvasRenderingContext2D, length: number, age: number, preview: boolean, inward: boolean): void {
+function drawQueenWave(ctx: CanvasRenderingContext2D, length: number, age: number, preview: boolean, inward: boolean, scale: number): void {
     const half = (60 * PI) / 360; // ±30° = 60° opposite safe openings at 0 and π
     const t = clamp01(age);
     const k = Math.max(0.85, Math.min(1.45, length / 920));
@@ -512,52 +504,40 @@ function drawQueenWave(ctx: CanvasRenderingContext2D, length: number, age: numbe
     ctx.lineCap = "butt";
 
     if (preview) {
+        const sw = Math.max(warnStrokeWidth(scale), 8 * k);
         const cur = length * t;
-        const post = 52 * k;
+        const post = 34 * k;
         for (let si = 0; si < TWO_SIDES.length; si++) {
             const a = TWO_SIDES[si];
             if (cur > 2) {
                 ctx.beginPath();
                 ctx.arc(0, 0, cur, a + half, a + PI - half);
-                ctx.strokeStyle = "rgba(241, 78, 84, 0.36)";
-                ctx.lineWidth = 14 * k;
+                ctx.strokeStyle = "rgba(230, 88, 93, 0.42)";
+                ctx.lineWidth = sw;
                 ctx.stroke();
             }
-            // Bold dark-outlined red danger arcs outside the two 60° openings
+            // Single same-hue red danger arcs outside the two 60° openings
             ctx.beginPath();
             ctx.arc(0, 0, length, a + half, a + PI - half);
-            ctx.strokeStyle = WARN_LINE;
-            ctx.lineWidth = 36 * k;
-            ctx.stroke();
-            ctx.strokeStyle = WARN;
-            ctx.lineWidth = 20 * k;
+            ctx.strokeStyle = WARN_STROKE;
+            ctx.lineWidth = sw * 1.65;
             ctx.stroke();
 
-            // Ultra-clear 60° safe openings with thick dark forest framing (pops on green fungus AND golden royal!)
+            // Flat green 60° safe openings + radial gate posts
             ctx.beginPath();
             ctx.arc(0, 0, length, a - half, a + half);
-            ctx.strokeStyle = SAFE_DARK;
-            ctx.lineWidth = 52 * k;
-            ctx.stroke();
-            ctx.strokeStyle = SAFE_MID;
-            ctx.lineWidth = 32 * k;
-            ctx.stroke();
-            ctx.strokeStyle = SAFE_LIGHT;
-            ctx.lineWidth = 11 * k;
+            ctx.strokeStyle = "#4ec45c";
+            ctx.lineWidth = sw * 2.1;
             ctx.stroke();
 
-            // Chunky perpendicular gate posts marking the exact safe gap edges
             ctx.beginPath();
             for (let ei = -1; ei <= 1; ei += 2) {
                 const edge = a + ei * half;
                 ctx.moveTo((length - post) * Math.cos(edge), (length - post) * Math.sin(edge));
                 ctx.lineTo((length + post) * Math.cos(edge), (length + post) * Math.sin(edge));
             }
-            ctx.strokeStyle = SAFE_DARK;
-            ctx.lineWidth = 26 * k;
-            ctx.stroke();
-            ctx.strokeStyle = SAFE_MID;
-            ctx.lineWidth = 13 * k;
+            ctx.strokeStyle = "#3f9f4b";
+            ctx.lineWidth = sw * 1.15;
             ctx.stroke();
         }
         ctx.restore();
@@ -590,7 +570,7 @@ function drawQueenWave(ctx: CanvasRenderingContext2D, length: number, age: numbe
             // Bold four-layer crimson wave wall (distinct from Forge orange & Frozen cyan)
             ctx.beginPath();
             ctx.arc(0, 0, cur, a + half, a + PI - half);
-            ctx.strokeStyle = WARN_LINE;
+            ctx.strokeStyle = LIVE_WAVE_DARK;
             ctx.lineWidth = 54 * k;
             ctx.stroke();
             ctx.strokeStyle = "#e63542";
@@ -634,7 +614,7 @@ function drawQueenWave(ctx: CanvasRenderingContext2D, length: number, age: numbe
             for (let oi = 0; oi < WAVE_CHEV_OFFS.length; oi++) {
                 const ca = a + PI / 2 + WAVE_CHEV_OFFS[oi];
                 const c = Math.cos(ca), s = Math.sin(ca);
-                drawChevron(ctx, cur * c, cur * s, c * dir, s * dir, 32 * k, 30 * k, WARN_LINE, 18 * k, TIDE_HI, 8 * k);
+                drawChevron(ctx, cur * c, cur * s, c * dir, s * dir, 32 * k, 30 * k, LIVE_WAVE_DARK, 18 * k, TIDE_HI, 8 * k);
             }
             ctx.lineCap = "butt";
         }

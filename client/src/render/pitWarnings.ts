@@ -1,6 +1,14 @@
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { drawAnthillWarning } from "./anthillWarnings";
-import { drawSingleAttackWarning, parsePitMark, SCRATCH_MARK, WARN_CONTROL, WARN_INK, WARN_SKILL, WARN_SKILL_HI } from "./attackWarnings";
+import {
+    drawSingleAttackWarning,
+    parsePitMark,
+    SCRATCH_MARK,
+    WARN_CONTROL_STROKE,
+    WARN_SKILL,
+    WARN_SKILL_STROKE,
+    warnStrokeWidth,
+} from "./attackWarnings";
 import { drawForgeWarning } from "./forgeWarnings";
 import { drawForgeHeartWarning } from "./forgeHeart";
 import { drawPyramidWarning } from "./pyramidWarnings";
@@ -27,16 +35,16 @@ export function drawPitWarning(
     pyramid = false,
     scale = 0.38
 ) {
-    if (drawAnthillWarning(ctx, name, length, age, now, calm, anthill)) return;
-    if (drawForgeHeartWarning(ctx, name, length, age, now, calm, forge)) return;
+    if (drawAnthillWarning(ctx, name, length, age, now, calm, anthill, scale)) return;
+    if (drawForgeHeartWarning(ctx, name, length, age, now, calm, forge, scale)) return;
     if (!parsePitMark(name, SCRATCH_MARK)) return;
     const kind = SCRATCH_MARK.kind, width = SCRATCH_MARK.p3, state = SCRATCH_MARK.p4, w = SCRATCH_MARK.w;
 
-    if (drawForgeWarning(ctx, kind, width || undefined, state || undefined, length, age, now, calm, forge)) return;
-    if (drawPyramidWarning(ctx, name, length, age, now, calm, pyramid)) return;
+    if (drawForgeWarning(ctx, kind, width || undefined, state || undefined, length, age, now, calm, forge, scale)) return;
+    if (drawPyramidWarning(ctx, name, length, age, now, calm, pyramid, scale)) return;
 
     // Unified six-category attack warnings (shot, dash/curve, skill AoE, drop, control, spawn, neutral ring)
-    if (drawSingleAttackWarning(ctx, name, length, age, now, calm, scale)) return;
+    if (drawSingleAttackWarning(ctx, name, length, age, scale)) return;
 
     // Stormheights-exclusive live / wire / status / residual / drum marks (old zone marks fall through untouched).
     if (kind === "sector" && state === "live") {
@@ -124,27 +132,18 @@ export function drawPitWarning(
 
     if (kind === "lane" && state === "wire") {
         const half = w / 2;
+        const sw = warnStrokeWidth(scale);
         ctx.save();
-        ctx.fillStyle = "rgba(241, 78, 84, 0.20)";
+        ctx.fillStyle = "rgba(230, 88, 93, 0.18)";
         ctx.fillRect(0, -half, length, w);
-        ctx.fillStyle = "rgba(241, 78, 84, 0.26)";
-        ctx.fillRect(0, -half, length * Math.max(0, Math.min(1, age)), w);
-        // Center bright conductor line (linear skill warning, no arrows)
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(length, 0);
-        ctx.strokeStyle = WARN_INK;
-        ctx.lineWidth = Math.min(w * 0.24, 6);
-        ctx.stroke();
-        ctx.strokeStyle = WARN_SKILL_HI;
-        ctx.lineWidth = Math.min(w * 0.12, 2.8);
-        ctx.stroke();
-        // Dark-outlined solid red outer border & end caps
-        ctx.strokeStyle = WARN_INK;
-        ctx.lineWidth = Math.min(w * 0.3, 6.5);
-        ctx.strokeRect(0, -half, length, w);
-        ctx.strokeStyle = WARN_SKILL;
-        ctx.lineWidth = Math.min(w * 0.15, 3.2);
+        const prog = Math.max(0, Math.min(1, age));
+        if (prog > 0.01) {
+            ctx.fillStyle = "rgba(230, 88, 93, 0.26)";
+            ctx.fillRect(0, -half, length * prog, w);
+        }
+        ctx.strokeStyle = WARN_SKILL_STROKE;
+        ctx.lineJoin = "miter";
+        ctx.lineWidth = Math.min(sw, Math.max(1.5 / Math.max(0.12, scale), w * 0.28));
         ctx.strokeRect(0, -half, length, w);
         ctx.restore();
         return;
@@ -181,26 +180,35 @@ export function drawPitWarning(
             ctx.lineWidth = 3.5;
             ctx.stroke();
         } else {
-            // Jammer / silence warning -> Control blue dashed rim + light fill
+            // Jammer / silence warning -> Control blue double solid ring (no dashes)
+            const sw = warnStrokeWidth(scale);
+            const minPx = 1.5 / Math.max(0.12, scale);
+            const inset = Math.min(Math.max(sw * 2.8, 14), length * 0.28);
             ctx.beginPath();
             ctx.arc(0, 0, length, 0, PI2);
-            ctx.fillStyle = "rgba(76, 201, 240, 0.14)";
+            ctx.fillStyle = "rgba(82, 176, 224, 0.17)";
             ctx.fill();
-            ctx.beginPath();
-            ctx.arc(0, 0, length * Math.max(0, Math.min(1, age)), 0, PI2);
-            ctx.fillStyle = "rgba(76, 201, 240, 0.18)";
-            ctx.fill();
+            const prog = Math.max(0, Math.min(1, age));
+            if (prog > 0.01) {
+                ctx.beginPath();
+                ctx.arc(0, 0, length * prog, 0, PI2);
+                ctx.fillStyle = "rgba(82, 176, 224, 0.22)";
+                ctx.fill();
+            }
+            const baseA = ctx.globalAlpha;
+            ctx.strokeStyle = WARN_CONTROL_STROKE;
+            ctx.globalAlpha = baseA;
+            ctx.lineWidth = sw;
             ctx.beginPath();
             ctx.arc(0, 0, length, 0, PI2);
-            ctx.lineCap = "round";
-            ctx.setLineDash([18, 14]);
-            ctx.strokeStyle = WARN_INK;
-            ctx.lineWidth = 7.5;
             ctx.stroke();
-            ctx.strokeStyle = WARN_CONTROL;
-            ctx.lineWidth = 3.5;
-            ctx.stroke();
-            ctx.setLineDash([]);
+            if (length - inset >= 4) {
+                ctx.globalAlpha = baseA * 0.78;
+                ctx.lineWidth = Math.max(minPx, sw * 0.72);
+                ctx.beginPath();
+                ctx.arc(0, 0, length - inset, 0, PI2);
+                ctx.stroke();
+            }
         }
         ctx.restore();
         return;
@@ -310,45 +318,34 @@ export function drawPitWarning(
         ctx.save();
         ctx.lineCap = "butt";
         if (state === "warn") {
+            const sw = warnStrokeWidth(scale);
             const cur = length * Math.max(0, Math.min(1, age));
             if (cur > 2) {
                 ctx.beginPath();
                 ctx.arc(0, 0, cur, half, PI2 - half);
-                ctx.strokeStyle = "rgba(241, 78, 84, 0.32)";
-                ctx.lineWidth = 4;
+                ctx.strokeStyle = "rgba(230, 88, 93, 0.42)";
+                ctx.lineWidth = sw;
                 ctx.stroke();
             }
-            // Exact final danger ring outside the 60° opening
+            // Exact final danger ring outside the 60° opening (single same-hue stroke)
             ctx.beginPath();
             ctx.arc(0, 0, length, half, PI2 - half);
-            ctx.strokeStyle = WARN_INK;
-            ctx.lineWidth = 10;
+            ctx.strokeStyle = WARN_SKILL_STROKE;
+            ctx.lineWidth = sw * 1.6;
             ctx.stroke();
-            ctx.strokeStyle = WARN_SKILL;
-            ctx.lineWidth = 5;
-            ctx.stroke();
-            // High-contrast 60° safe exit arc + boundary pillar ticks (readable even on copperfield green)
+            // Flat green safe exit arc + boundary posts
             ctx.beginPath();
             ctx.arc(0, 0, length, -half, half);
-            ctx.strokeStyle = "#174a1c";
-            ctx.lineWidth = 14;
-            ctx.stroke();
-            ctx.strokeStyle = "#67eb58";
-            ctx.lineWidth = 8.5;
-            ctx.stroke();
-            ctx.strokeStyle = "#eaffdf";
-            ctx.lineWidth = 2.5;
+            ctx.strokeStyle = "#4ec45c";
+            ctx.lineWidth = sw * 2.0;
             ctx.stroke();
             ctx.beginPath();
             for (const a of [-half, half]) {
                 ctx.moveTo((length - 14) * Math.cos(a), (length - 14) * Math.sin(a));
                 ctx.lineTo((length + 14) * Math.cos(a), (length + 14) * Math.sin(a));
             }
-            ctx.strokeStyle = "#174a1c";
-            ctx.lineWidth = 8;
-            ctx.stroke();
-            ctx.strokeStyle = "#67eb58";
-            ctx.lineWidth = 4;
+            ctx.strokeStyle = "#3f9f4b";
+            ctx.lineWidth = sw * 1.1;
             ctx.stroke();
         } else {
             const cur = length * Math.max(0, Math.min(1, age));
@@ -405,73 +402,41 @@ export function drawPitWarning(
         ctx.lineCap = "butt";
         ctx.lineJoin = "miter";
         if (width === "course") {
+            const sw = warnStrokeWidth(scale);
             // Exact 270° red warning course band `[r - halfW, r + halfW]`
             ctx.beginPath();
             ctx.arc(0, 0, length, 0, arcRad);
-            ctx.strokeStyle = "rgba(241, 78, 84, 0.24)";
+            ctx.strokeStyle = "rgba(230, 88, 93, 0.18)";
             ctx.lineWidth = trackW;
             ctx.stroke();
 
-            // Crisp outer & inner danger edges strictly on the exact hitbox bounds
-            for (let ri = 0; ri < 2; ri++) {
-                const r = ri === 0 ? innerR + 2 : outerR - 2;
+            const prog = Math.max(0, Math.min(1, age));
+            if (prog > 0.01) {
                 ctx.beginPath();
-                ctx.arc(0, 0, r, 0, arcRad);
-                ctx.strokeStyle = WARN_INK;
-                ctx.lineWidth = 6.5;
-                ctx.stroke();
-                ctx.strokeStyle = WARN_SKILL;
-                ctx.lineWidth = 3.2;
+                ctx.arc(0, 0, length, 0, arcRad * prog);
+                ctx.strokeStyle = "rgba(230, 88, 93, 0.26)";
+                ctx.lineWidth = trackW;
                 ctx.stroke();
             }
 
-            // Radial start/end boundary caps at 0 and 270°
+            // Single same-hue outer/inner edges & radial start/end caps (no chevrons)
             ctx.beginPath();
+            ctx.arc(0, 0, outerR, 0, arcRad);
+            ctx.moveTo(innerR, 0);
+            ctx.arc(0, 0, innerR, 0, arcRad);
             ctx.moveTo(innerR, 0);
             ctx.lineTo(outerR, 0);
             ctx.moveTo(innerR * Math.cos(arcRad), innerR * Math.sin(arcRad));
             ctx.lineTo(outerR * Math.cos(arcRad), outerR * Math.sin(arcRad));
-            ctx.strokeStyle = WARN_INK;
-            ctx.lineWidth = 6.5;
-            ctx.stroke();
-            ctx.strokeStyle = WARN_SKILL;
-            ctx.lineWidth = 3.2;
+            ctx.strokeStyle = WARN_SKILL_STROKE;
+            ctx.lineWidth = sw;
             ctx.stroke();
 
-            // Clockwise direction chevrons inside the course band
-            ctx.lineCap = "round";
-            ctx.lineJoin = "round";
-            const count = 6;
-            const shift = calm ? 0.5 : (now * 0.0005) % 1;
-            for (let i = 0; i < count; i++) {
-                const a = ((i + shift) / count) * arcRad;
-                const tx = -Math.sin(a), ty = Math.cos(a);
-                const rx = Math.cos(a), ry = Math.sin(a);
-                const cx = length * rx, cy = length * ry;
-                ctx.beginPath();
-                ctx.moveTo(cx - tx * 16 - rx * 16, cy - ty * 16 - ry * 16);
-                ctx.lineTo(cx + tx * 12, cy + ty * 12);
-                ctx.lineTo(cx - tx * 16 + rx * 16, cy - ty * 16 + ry * 16);
-                ctx.strokeStyle = WARN_INK;
-                ctx.lineWidth = 7;
-                ctx.stroke();
-                ctx.strokeStyle = WARN_SKILL_HI;
-                ctx.lineWidth = 3;
-                ctx.stroke();
-            }
-
-            // High-contrast 90° safe-exit opening marker on `[270°, 360°]`
-            ctx.lineCap = "butt";
+            // Flat green 90° safe-exit opening marker on `[270°, 360°]`
             ctx.beginPath();
             ctx.arc(0, 0, length, arcRad, PI2);
-            ctx.strokeStyle = "#174a1c";
-            ctx.lineWidth = 14;
-            ctx.stroke();
-            ctx.strokeStyle = "#67eb58";
-            ctx.lineWidth = 8.5;
-            ctx.stroke();
-            ctx.strokeStyle = "#eaffdf";
-            ctx.lineWidth = 2.5;
+            ctx.strokeStyle = "#4ec45c";
+            ctx.lineWidth = sw * 1.6;
             ctx.stroke();
         } else {
             // Live carved ice track from 0 to `span` radians (`age` carries laid radians)
@@ -600,46 +565,35 @@ export function drawPitWarning(
         ctx.save();
         ctx.lineCap = "butt";
         if (preview) {
+            const sw = warnStrokeWidth(scale);
             const cur = length * Math.max(0, Math.min(1, age));
             for (const a of [0, Math.PI]) {
                 if (cur > 2) {
                     ctx.beginPath();
                     ctx.arc(0, 0, cur, a + half, a + Math.PI - half);
-                    ctx.strokeStyle = "rgba(241, 78, 84, 0.34)";
-                    ctx.lineWidth = 5;
+                    ctx.strokeStyle = "rgba(230, 88, 93, 0.42)";
+                    ctx.lineWidth = sw;
                     ctx.stroke();
                 }
-                // Exact final danger fog-wall arcs outside the two 50° gaps
+                // Exact final danger arcs outside the two 50° gaps (single same-hue stroke)
                 ctx.beginPath();
                 ctx.arc(0, 0, length, a + half, a + Math.PI - half);
-                ctx.strokeStyle = WARN_INK;
-                ctx.lineWidth = 10.5;
+                ctx.strokeStyle = WARN_SKILL_STROKE;
+                ctx.lineWidth = sw * 1.6;
                 ctx.stroke();
-                ctx.strokeStyle = WARN_SKILL;
-                ctx.lineWidth = 5.5;
-                ctx.stroke();
-                // High-contrast 50° safe-exit arcs + pillar edge ticks
+                // Flat green 50° safe-exit arcs + radial posts
                 ctx.beginPath();
                 ctx.arc(0, 0, length, a - half, a + half);
-                ctx.strokeStyle = "#174a1c";
-                ctx.lineWidth = 15;
-                ctx.stroke();
-                ctx.strokeStyle = "#67eb58";
-                ctx.lineWidth = 9;
-                ctx.stroke();
-                ctx.strokeStyle = "#eaffdf";
-                ctx.lineWidth = 2.5;
+                ctx.strokeStyle = "#4ec45c";
+                ctx.lineWidth = sw * 2.0;
                 ctx.stroke();
                 ctx.beginPath();
                 for (const edge of [a - half, a + half]) {
-                    ctx.moveTo((length - 15) * Math.cos(edge), (length - 15) * Math.sin(edge));
-                    ctx.lineTo((length + 15) * Math.cos(edge), (length + 15) * Math.sin(edge));
+                    ctx.moveTo((length - 14) * Math.cos(edge), (length - 14) * Math.sin(edge));
+                    ctx.lineTo((length + 14) * Math.cos(edge), (length + 14) * Math.sin(edge));
                 }
-                ctx.strokeStyle = "#174a1c";
-                ctx.lineWidth = 8;
-                ctx.stroke();
-                ctx.strokeStyle = "#67eb58";
-                ctx.lineWidth = 4;
+                ctx.strokeStyle = "#3f9f4b";
+                ctx.lineWidth = sw * 1.1;
                 ctx.stroke();
             }
         } else {
@@ -717,70 +671,43 @@ export function drawPitWarning(
         ctx.save();
         ctx.lineCap = "round";
         if (preview) {
+            const sw = warnStrokeWidth(scale);
             const clampedAge = Math.max(0.06, Math.min(1, age));
             const progR = Math.max(18, length * clampedAge);
+            ctx.lineCap = "butt";
             for (let si = 0; si < TWO_SIDES.length; si++) {
                 const a = TWO_SIDES[si];
-                // 1. Approaching inner wave front at `length * age` so two-stage Guardian waves separate into two concentric rings
+                // Approaching inner wave front at `length * age`
                 ctx.beginPath();
                 ctx.arc(0, 0, progR, a + half, a + Math.PI - half);
-                ctx.strokeStyle = WARN_INK;
-                ctx.lineWidth = 8.5;
-                ctx.stroke();
-                ctx.strokeStyle = "rgba(241, 78, 84, 0.82)";
-                ctx.lineWidth = 4.5;
+                ctx.strokeStyle = "rgba(230, 88, 93, 0.44)";
+                ctx.lineWidth = sw;
                 ctx.stroke();
 
-                // 2. High-contrast outer reach boundary
+                // Single same-hue outer reach boundary
                 ctx.beginPath();
                 ctx.arc(0, 0, length, a + half, a + Math.PI - half);
-                ctx.strokeStyle = WARN_INK;
-                ctx.lineWidth = 8.5;
-                ctx.stroke();
-                ctx.strokeStyle = WARN_SKILL;
-                ctx.lineWidth = 4.2;
+                ctx.strokeStyle = WARN_SKILL_STROKE;
+                ctx.lineWidth = sw * 1.6;
                 ctx.stroke();
 
-                // 3. Outlined safe-gap arc + radial gate ticks + outward directional chevron on the approaching ring
+                // Flat green safe-gap arc + radial gate posts (no chevrons)
                 ctx.beginPath();
                 ctx.arc(0, 0, length, a - half, a + half);
-                ctx.strokeStyle = WARN_INK;
-                ctx.lineWidth = 13;
-                ctx.stroke();
-                ctx.strokeStyle = "#9eff7a";
-                ctx.lineWidth = 7.5;
+                ctx.strokeStyle = "#4ec45c";
+                ctx.lineWidth = sw * 2.0;
                 ctx.stroke();
 
+                ctx.beginPath();
                 for (let ei = -1; ei <= 1; ei += 2) {
                     const edge = a + ei * half;
                     const c = Math.cos(edge), s = Math.sin(edge);
-                    ctx.beginPath();
-                    ctx.moveTo((length - 20) * c, (length - 20) * s);
+                    ctx.moveTo((length - 14) * c, (length - 14) * s);
                     ctx.lineTo((length + 14) * c, (length + 14) * s);
-                    ctx.strokeStyle = WARN_INK;
-                    ctx.lineWidth = 7.5;
-                    ctx.stroke();
-                    ctx.strokeStyle = "#ffffff";
-                    ctx.lineWidth = 3.5;
-                    ctx.stroke();
                 }
-
-                if (progR > 64) {
-                    const mc = Math.cos(a), ms = Math.sin(a);
-                    const px = -ms, py = mc;
-                    const tipR = Math.min(length - 8, progR + 14);
-                    const baseR = tipR - 18;
-                    ctx.beginPath();
-                    ctx.moveTo(baseR * mc - 13 * px, baseR * ms - 13 * py);
-                    ctx.lineTo(tipR * mc, tipR * ms);
-                    ctx.lineTo(baseR * mc + 13 * px, baseR * ms + 13 * py);
-                    ctx.strokeStyle = WARN_INK;
-                    ctx.lineWidth = 7.5;
-                    ctx.stroke();
-                    ctx.strokeStyle = "#b8ff8c";
-                    ctx.lineWidth = 3.8;
-                    ctx.stroke();
-                }
+                ctx.strokeStyle = "#3f9f4b";
+                ctx.lineWidth = sw * 1.1;
+                ctx.stroke();
             }
         } else {
             const liveR = Math.max(0, length * age);

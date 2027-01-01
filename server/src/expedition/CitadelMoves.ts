@@ -29,7 +29,7 @@ class Wall extends Move {
             const d = i-(spec.count-1)/2;
             if (d*this.side>0 && d*this.side<=spec.gap) continue;
             const p = offset(this.edge(this.angle,this.size("shell")),this.angle+Math.PI/2,d*spec.spacing);
-            if (this.mob.clearPath(this.origin,p) && this.flight(this.angle,spec,p)) this.row.push(p);
+            if (this.mob.clearPath(this.origin,p) && this.flightPath(p,this.angle,spec.speed*spec.life,this.size("shell"),true)) this.row.push(p);
         }
     }
     protected override run() {
@@ -41,7 +41,7 @@ class Wall extends Move {
         if (this.now<this.next) return true;
         if (room(this.target)<this.row.length) {
             this.next = this.now+aggression.retry;
-            for (const p of this.row) this.mark(`shot:${2*this.size("shell")}`,p,this.mob.reach(rules.ac.speed*rules.ac.life,this.size("shell"),p,this.angle),this.angle,aggression.retry);
+            for (const p of this.row) this.mark(`shot:${2*this.size("shell")}:full`,p,this.mob.reach(rules.ac.speed*rules.ac.life,this.size("shell"),p,this.angle),this.angle,aggression.retry);
             return true;
         }
         for (const p of this.row) this.shoot(this.angle,rules.ac,"",p);

@@ -301,6 +301,7 @@ export class ClientEntity {
 
     // Client-only animation timestamps & resolved frame state
     public createdAtMs = 0;
+    public nameChangedMs = 0;
     public lastDamageMs = -1e9; // Start of the current flash; rapid hits do not restart it.
     private lastImpactMs = -1;
     private shakeFrom = 0;
@@ -438,6 +439,7 @@ export class ClientEntity {
         this.ibMs = -1;
 
         this.createdAtMs = now;
+        this.nameChangedMs = now;
         this.lastDamageMs = -1e9;
         this.lastImpactMs = -1;
         this.shakeFrom = 0;
@@ -480,6 +482,7 @@ export class ClientEntity {
         this.ibPrev = this.borderWidth;
         this.ibMs = now;
         this.createdAtMs = now;
+        this.nameChangedMs = now;
         if ((this.styleFlags & StyleFlags.isFlashing) !== 0) {
             this.flashStartMs = now;
         }

@@ -6,30 +6,51 @@ const PI = Math.PI;
 const PI2 = PI * 2;
 const HALF_PI = PI * 0.5;
 
-// Unified flat warning palette (zero gradients, zero shadows, dark outline #161b22 for all 5 grounds + Pyramid dark)
-export const WARN_INK = "#161b22";
-export const WARN_SHOT = "#ffffff";
-export const WARN_CHARGE = "#ff8f1f";
-export const WARN_CHARGE_HI = "#ffd08a";
-export const WARN_SKILL = "#f14e54";
-export const WARN_SKILL_HI = "#ffb3b6";
-export const WARN_DROP_HI = "#ff7c80";
-export const WARN_CONTROL = "#4cc9f0";
-export const WARN_NEUTRAL = "#e6edf3";
+// Quiet diep-style flat palette: lower saturation/brightness than entities, same-hue x0.81 stroke.
+export const WARN_SHOT_FILL = "#e8ebee";
+export const WARN_SHOT_STROKE = "#727272";
+export const WARN_NEUTRAL_LINE = "#868d96";
+export const WARN_CHARGE = "#eb9342";
+export const WARN_CHARGE_STROKE = "#be7735";
+export const WARN_SKILL = "#e6585d";
+export const WARN_SKILL_STROKE = "#ba474b";
+export const WARN_CONTROL = "#52b0e0";
+export const WARN_CONTROL_STROKE = "#428fb5";
 
-const FILL_CONTROL_BASE = "rgba(76, 201, 240, 0.14)";
-const FILL_CONTROL_PROG = "rgba(76, 201, 240, 0.15)";
-const FILL_SKILL_BASE = "rgba(241, 78, 84, 0.16)";
-const FILL_SKILL_PROG = "rgba(241, 78, 84, 0.24)";
-const FILL_CHARGE_BASE = "rgba(255, 143, 31, 0.18)";
-const FILL_CHARGE_PROG = "rgba(255, 143, 31, 0.24)";
+const FILL_CONTROL_BASE = "rgba(82, 176, 224, 0.17)";
+const FILL_CONTROL_PROG = "rgba(82, 176, 224, 0.22)";
+const FILL_SPAWN_BASE = "rgba(232, 235, 238, 0.36)";
+const FILL_SKILL_BASE = "rgba(230, 88, 93, 0.18)";
+const FILL_SKILL_PROG = "rgba(230, 88, 93, 0.26)";
+const FILL_CHARGE_BASE = "rgba(235, 147, 66, 0.22)";
+const FILL_CHARGE_PROG = "rgba(235, 147, 66, 0.30)";
+
+const FILL_SHOT_STUB_BASE = "rgba(232, 235, 238, 0.30)";
+const FILL_SHOT_STUB_PROG = "rgba(232, 235, 238, 0.38)";
+const FILL_SHOT_SECTOR = "rgba(232, 235, 238, 0.14)";
+const SHOT_FULL_BASE_FILLS: readonly string[] = [
+    "rgba(232, 235, 238, 0.24)",
+    "rgba(232, 235, 238, 0.16)",
+    "rgba(232, 235, 238, 0.10)",
+    "rgba(232, 235, 238, 0.05)",
+];
+const SHOT_FULL_PROG_FILLS: readonly string[] = [
+    "rgba(232, 235, 238, 0.30)",
+    "rgba(232, 235, 238, 0.20)",
+    "rgba(232, 235, 238, 0.12)",
+    "rgba(232, 235, 238, 0.06)",
+];
+const SHOT_FULL_STROKE_ALPHAS: readonly number[] = [0.64, 0.44, 0.28, 0.16];
+const AIM_LINE_ALPHAS: readonly number[] = [0.85, 0.56, 0.34, 0.18];
 
 /** Dimmed opacity for warnings that do not intersect the player's hull (+40 margin). */
 export const WARN_DIM_ALPHA = 0.45;
 /** Margin added to the player's hull radius when testing warning threat overlap. */
 export const WARN_THREAT_MARGIN = 40;
-/** Distance from shot start before thin barrage lines begin stepping down in opacity. */
+/** Distance from shot start before full-path barrage strips step down in opacity. */
 const SHOT_FULL_DIST = 500;
+/** Minimum visual length of a short muzzle shot stub in world units. */
+const SHOT_STUB_MIN_LEN = 140;
 
 // Z-order layers bottom to top: Control -> Spawn/Ring -> Skill/Drop -> Charge -> Shot.
 export const WARN_CAT_CONTROL = 0;
@@ -59,6 +80,8 @@ export const WARN_SUB_RING_NEUTRAL = 3;
 export const WARN_SUB_SECTOR_OUTLINE = 4;
 export const WARN_SUB_FOLLOW = 5;
 export const WARN_SUB_SUDDEN = 6;
+export const WARN_SUB_SHOT_FULL = 7;
+export const WARN_SUB_AIM = 8;
 
 const CIRCLE_CLIP_STEPS = 96;
 const SECTOR_CLIP_STEPS = 48;
@@ -70,19 +93,16 @@ for (let i = 0; i < CIRCLE_CLIP_STEPS; i++) {
     CIRCLE_SIN[i] = Math.sin(a);
 }
 
-const DASH_ARRAY_2: [number, number] = [0, 0];
-const DASH_EMPTY: number[] = [];
-
 const curveCache = new Map<string, TrackSection[]>();
 
 function clamp01(v: number): number {
     return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
 
-/** Screen-consistent world unit (~1 CSS px at scale, clamped for extreme zoom). */
-export function warnUnit(scale: number): number {
-    const inv = 1 / Math.max(0.12, scale);
-    return inv < 1.8 ? 1.8 : inv > 4.6 ? 4.6 : inv;
+/** Single-stroke warning width in world units (~5 world units, never thinner than 1.8 CSS px). */
+export function warnStrokeWidth(scale: number): number {
+    const minWorld = 1.8 / Math.max(0.12, scale);
+    return minWorld > 5 ? minWorld : 5;
 }
 
 /** Zero-allocation parsed representation of a `ground:pit:*` entity name. */
@@ -302,11 +322,15 @@ export function classifyPitMark(m: ParsedPitMark, out: PitClassification): boole
     }
 
     // 5. Unified 6-category attack warnings (mode 0)
-    // 5a. Barrage / Shot
+    // 5a. Barrage / Shot (`shot:<w>` short stub, `shot:<w>:full` full path, `aim`, `follow`)
     if (kind === "shot" || kind === "aim" || kind === "follow") {
         out.category = WARN_CAT_SHOT;
         out.shape = WARN_SHAPE_SHOT;
-        out.sub = kind === "follow" ? WARN_SUB_FOLLOW : WARN_SUB_PLAIN;
+        out.sub =
+            kind === "follow" ? WARN_SUB_FOLLOW :
+            kind === "aim" ? WARN_SUB_AIM :
+            p4 === "full" ? WARN_SUB_SHOT_FULL :
+            WARN_SUB_PLAIN;
         out.width = w > 0 ? w : 36;
         out.rotated = true;
         return true;
@@ -417,7 +441,7 @@ export function classifyPitMark(m: ParsedPitMark, out: PitClassification): boole
         return true;
     }
 
-    // 5g. Neutral untagged ring / target-lock call (light gray-white thin circle, not red)
+    // 5g. Neutral untagged ring / target-lock call (neutral light-gray thin circle)
     if ((kind === "ring" && !p3) || kind === "call") {
         out.category = WARN_CAT_SPAWN;
         out.shape = WARN_SHAPE_RING;
@@ -560,21 +584,26 @@ function traceClippedCircle(
     offset: number,
     steps: number,
     maxR: number,
-    ccw: boolean
+    ccw: boolean,
+    rayInset = 0
 ): void {
     if (ccw) {
         const last = steps - 1;
-        const d0 = rayBuf[offset + last] < maxR ? rayBuf[offset + last] : maxR;
+        const r0 = rayBuf[offset + last] - rayInset;
+        const d0 = r0 < maxR ? (r0 > 1 ? r0 : 1) : maxR;
         ctx.moveTo(cx + d0 * CIRCLE_COS[last], cy + d0 * CIRCLE_SIN[last]);
         for (let i = last - 1; i >= 0; i--) {
-            const d = rayBuf[offset + i] < maxR ? rayBuf[offset + i] : maxR;
+            const ri = rayBuf[offset + i] - rayInset;
+            const d = ri < maxR ? (ri > 1 ? ri : 1) : maxR;
             ctx.lineTo(cx + d * CIRCLE_COS[i], cy + d * CIRCLE_SIN[i]);
         }
     } else {
-        const d0 = rayBuf[offset] < maxR ? rayBuf[offset] : maxR;
+        const r0 = rayBuf[offset] - rayInset;
+        const d0 = r0 < maxR ? (r0 > 1 ? r0 : 1) : maxR;
         ctx.moveTo(cx + d0 * CIRCLE_COS[0], cy + d0 * CIRCLE_SIN[0]);
         for (let i = 1; i < steps; i++) {
-            const d = rayBuf[offset + i] < maxR ? rayBuf[offset + i] : maxR;
+            const ri = rayBuf[offset + i] - rayInset;
+            const d = ri < maxR ? (ri > 1 ? ri : 1) : maxR;
             ctx.lineTo(cx + d * CIRCLE_COS[i], cy + d * CIRCLE_SIN[i]);
         }
     }
@@ -590,32 +619,67 @@ function traceClippedSector(
     rayBuf: Float32Array,
     offset: number,
     steps: number,
-    maxR: number,
-    arcOnly: boolean
+    maxR: number
 ): void {
     const start = angle - half;
     const step = (half * 2) / steps;
-    if (!arcOnly) ctx.moveTo(cx, cy);
+    ctx.moveTo(cx, cy);
     for (let i = 0; i <= steps; i++) {
         const a = start + step * i;
         const d = rayBuf[offset + i] < maxR ? rayBuf[offset + i] : maxR;
-        const px = cx + d * Math.cos(a);
-        const py = cy + d * Math.sin(a);
-        if (arcOnly && i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+        ctx.lineTo(cx + d * Math.cos(a), cy + d * Math.sin(a));
     }
-    if (!arcOnly) ctx.closePath();
+    ctx.closePath();
 }
 
-function traceRectWorld(ctx: CanvasRenderingContext2D, cx: number, cy: number, angle: number, length: number, halfW: number): void {
+function traceInsetClippedSector(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    angle: number,
+    half: number,
+    rayBuf: Float32Array,
+    offset: number,
+    steps: number,
+    rIn: number,
+    apexDist: number,
+    delta: number,
+    inset: number
+): void {
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const start = angle - half;
+    const step = (half * 2) / steps;
+    const aMin = angle - delta;
+    const aMax = angle + delta;
+    ctx.moveTo(cx + cos * apexDist, cy + sin * apexDist);
+    for (let i = 0; i <= steps; i++) {
+        const a = start + step * i;
+        if (a < aMin - 1e-4 || a > aMax + 1e-4) continue;
+        const ri = rayBuf[offset + i] - inset;
+        const d = ri < rIn ? (ri > apexDist ? ri : apexDist) : rIn;
+        ctx.lineTo(cx + d * Math.cos(a), cy + d * Math.sin(a));
+    }
+    ctx.closePath();
+}
+
+function traceRectWorld(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    angle: number,
+    length: number,
+    halfW: number,
+    startDist = 0
+): void {
     if (length <= 0.5 || halfW <= 0.5) return;
     const cos = Math.cos(angle), sin = Math.sin(angle);
     const nx = -sin * halfW, ny = cos * halfW;
-    const ex = cx + cos * length, ey = cy + sin * length;
-    ctx.moveTo(cx - nx, cy - ny);
+    const sx = cx + cos * startDist, sy = cy + sin * startDist;
+    const ex = sx + cos * length, ey = sy + sin * length;
+    ctx.moveTo(sx - nx, sy - ny);
     ctx.lineTo(ex - nx, ey - ny);
     ctx.lineTo(ex + nx, ey + ny);
-    ctx.lineTo(cx + nx, cy + ny);
+    ctx.lineTo(sx + nx, sy + ny);
     ctx.closePath();
 }
 
@@ -631,6 +695,11 @@ function traceCapsuleWorld(
     if (halfW <= 0.5) return;
     const cos = Math.cos(angle), sin = Math.sin(angle);
     const sx = cx + cos * segStart, sy = cy + sin * segStart;
+    if (segEnd <= segStart + 0.25) {
+        ctx.moveTo(sx + halfW, sy);
+        ctx.arc(sx, sy, halfW, 0, PI2, false);
+        return;
+    }
     const ex = cx + cos * segEnd, ey = cy + sin * segEnd;
     ctx.moveTo(ex + halfW * Math.cos(angle - HALF_PI), ey + halfW * Math.sin(angle - HALF_PI));
     ctx.arc(ex, ey, halfW, angle - HALF_PI, angle + HALF_PI, false);
@@ -638,84 +707,181 @@ function traceCapsuleWorld(
     ctx.closePath();
 }
 
-/** Exact CW capsule progress cut without `ctx.clip()`, safe inside a shared `nonzero` union path. */
-function traceCapsuleProgressWorld(
+/** CW slice `[s0..s1]` of a capsule with optional rounded ends for seam-free stepped fading. */
+function traceBandSlice(
     ctx: CanvasRenderingContext2D,
     cx: number,
     cy: number,
     angle: number,
-    segStart: number,
-    segEnd: number,
     halfW: number,
-    xCut: number
+    s0: number,
+    s1: number,
+    capLeft: boolean,
+    capRight: boolean
 ): void {
-    const leftEdge = segStart - halfW;
-    if (halfW <= 0.5 || xCut <= leftEdge + 0.5) return;
-    const rightEdge = segEnd + halfW;
-    if (xCut >= rightEdge - 0.5) {
-        traceCapsuleWorld(ctx, cx, cy, angle, segStart, segEnd, halfW);
+    if (halfW <= 0.5) return;
+    if (capLeft && capRight) {
+        traceCapsuleWorld(ctx, cx, cy, angle, s0, s1, halfW);
         return;
     }
+    if (s1 <= s0 + 0.25 && !capLeft && !capRight) return;
     const cos = Math.cos(angle), sin = Math.sin(angle);
-    const sx = cx + cos * segStart, sy = cy + sin * segStart;
-    if (xCut < segStart) {
-        const frac = clamp01((segStart - xCut) / halfW);
-        const alpha = Math.acos(frac);
-        const a0 = angle + PI - alpha;
-        const a1 = angle + PI + alpha;
-        ctx.moveTo(sx + halfW * Math.cos(a0), sy + halfW * Math.sin(a0));
-        ctx.arc(sx, sy, halfW, a0, a1, false);
-        ctx.closePath();
-        return;
-    }
-    if (xCut <= segEnd) {
-        const nx = -sin * halfW, ny = cos * halfW;
-        const px = cx + cos * xCut, py = cy + sin * xCut;
-        ctx.moveTo(sx + nx, sy + ny);
-        ctx.arc(sx, sy, halfW, angle + HALF_PI, angle + PI + HALF_PI, false);
-        ctx.lineTo(px - nx, py - ny);
-        ctx.lineTo(px + nx, py + ny);
-        ctx.closePath();
-        return;
-    }
-    const ex = cx + cos * segEnd, ey = cy + sin * segEnd;
-    const frac = clamp01((xCut - segEnd) / halfW);
-    const beta = Math.acos(frac);
-    ctx.moveTo(sx - sin * halfW, sy + cos * halfW);
-    ctx.arc(sx, sy, halfW, angle + HALF_PI, angle + PI + HALF_PI, false);
-    ctx.arc(ex, ey, halfW, angle - HALF_PI, angle - beta, false);
-    ctx.arc(ex, ey, halfW, angle + beta, angle + HALF_PI, false);
+    const nx = -sin * halfW, ny = cos * halfW;
+    const ax = cx + cos * s0, ay = cy + sin * s0;
+    const bx = cx + cos * s1, by = cy + sin * s1;
+    // Top edge (-n) from s0 to s1, right end, bottom edge (+n) from s1 to s0, left end (all CW in Y-down)
+    ctx.moveTo(ax - nx, ay - ny);
+    ctx.lineTo(bx - nx, by - ny);
+    if (capRight) ctx.arc(bx, by, halfW, angle - HALF_PI, angle + HALF_PI, false);
+    else ctx.lineTo(bx + nx, by + ny);
+    ctx.lineTo(ax + nx, ay + ny);
+    if (capLeft) ctx.arc(ax, ay, halfW, angle + HALF_PI, angle + PI + HALF_PI, false);
     ctx.closePath();
 }
 
-function traceCurveWorld(
+/** Outer silhouette edges only (omits interior cut joints so stepped bands never show crossbars). */
+function strokeBandSliceOutline(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    angle: number,
+    halfW: number,
+    s0: number,
+    s1: number,
+    capLeft: boolean,
+    capRight: boolean
+): void {
+    if (halfW <= 0.5) return;
+    ctx.beginPath();
+    if (capLeft && capRight) {
+        traceCapsuleWorld(ctx, cx, cy, angle, s0, s1, halfW);
+        ctx.stroke();
+        return;
+    }
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    const nx = -sin * halfW, ny = cos * halfW;
+    const ax = cx + cos * s0, ay = cy + sin * s0;
+    const bx = cx + cos * s1, by = cy + sin * s1;
+    if (capLeft) {
+        ctx.moveTo(bx + nx, by + ny);
+        ctx.lineTo(ax + nx, ay + ny);
+        ctx.arc(ax, ay, halfW, angle + HALF_PI, angle + PI + HALF_PI, false);
+        ctx.lineTo(bx - nx, by - ny);
+    } else if (capRight) {
+        ctx.moveTo(ax - nx, ay - ny);
+        ctx.lineTo(bx - nx, by - ny);
+        ctx.arc(bx, by, halfW, angle - HALF_PI, angle + HALF_PI, false);
+        ctx.lineTo(ax + nx, ay + ny);
+    } else {
+        ctx.moveTo(ax - nx, ay - ny);
+        ctx.lineTo(bx - nx, by - ny);
+        ctx.moveTo(ax + nx, ay + ny);
+        ctx.lineTo(bx + nx, by + ny);
+    }
+    ctx.stroke();
+}
+
+/** CW curved track with full body-width semicircular caps at start and at fractional end `endFrac`. */
+function traceCurveCapsuleWorld(
     ctx: CanvasRenderingContext2D,
     path: TrackSection[],
-    last: number,
+    endFrac: number,
     offX: number,
     offY: number
 ): void {
-    if (last <= 0 || path.length < 2) return;
+    if (path.length < 2) return;
+    const maxIdx = path.length - 1;
+    const f = clamp01(endFrac) * maxIdx;
+    const i0 = Math.floor(f);
+    const i1 = i0 < maxIdx ? i0 + 1 : maxIdx;
+    const u = f - i0;
+
     const p0 = path[0], p1 = path[1];
-    // Ensure consistent CW winding in screen Y-down space for nonzero union fills.
-    const cross =
+    // Consistent CW winding in Y-down space for nonzero union fills.
+    const innerTop =
         (p1.inner.x - p0.inner.x) * (p0.outer.y - p0.inner.y) -
-        (p1.inner.y - p0.inner.y) * (p0.outer.x - p0.inner.x);
-    if (cross >= 0) {
-        ctx.moveTo(p0.inner.x + offX, p0.inner.y + offY);
-        for (let i = 1; i <= last; i++) ctx.lineTo(path[i].inner.x + offX, path[i].inner.y + offY);
-        for (let i = last; i >= 0; i--) ctx.lineTo(path[i].outer.x + offX, path[i].outer.y + offY);
-    } else {
-        ctx.moveTo(p0.outer.x + offX, p0.outer.y + offY);
-        for (let i = 1; i <= last; i++) ctx.lineTo(path[i].outer.x + offX, path[i].outer.y + offY);
-        for (let i = last; i >= 0; i--) ctx.lineTo(path[i].inner.x + offX, path[i].inner.y + offY);
+        (p1.inner.y - p0.inner.y) * (p0.outer.x - p0.inner.x) >= 0;
+
+    const top0x = (innerTop ? p0.inner.x : p0.outer.x) + offX;
+    const top0y = (innerTop ? p0.inner.y : p0.outer.y) + offY;
+    const bot0x = (innerTop ? p0.outer.x : p0.inner.x) + offX;
+    const bot0y = (innerTop ? p0.outer.y : p0.inner.y) + offY;
+    const m0x = (top0x + bot0x) * 0.5;
+    const m0y = (top0y + bot0y) * 0.5;
+    const r0 = Math.hypot(top0x - m0x, top0y - m0y);
+
+    const a = path[i0], b = path[i1];
+    const endInX = a.inner.x + (b.inner.x - a.inner.x) * u + offX;
+    const endInY = a.inner.y + (b.inner.y - a.inner.y) * u + offY;
+    const endOutX = a.outer.x + (b.outer.x - a.outer.x) * u + offX;
+    const endOutY = a.outer.y + (b.outer.y - a.outer.y) * u + offY;
+    const topEx = innerTop ? endInX : endOutX;
+    const topEy = innerTop ? endInY : endOutY;
+    const botEx = innerTop ? endOutX : endInX;
+    const botEy = innerTop ? endOutY : endInY;
+    const mEx = (topEx + botEx) * 0.5;
+    const mEy = (topEy + botEy) * 0.5;
+    const rE = Math.hypot(topEx - mEx, topEy - mEy);
+
+    if (f <= 1e-4) {
+        if (r0 > 0.5) {
+            ctx.moveTo(m0x + r0, m0y);
+            ctx.arc(m0x, m0y, r0, 0, PI2, false);
+        }
+        return;
     }
+
+    ctx.moveTo(top0x, top0y);
+    for (let i = 1; i <= i0; i++) {
+        const pt = innerTop ? path[i].inner : path[i].outer;
+        ctx.lineTo(pt.x + offX, pt.y + offY);
+    }
+    if (u > 1e-4) ctx.lineTo(topEx, topEy);
+
+    // Forward semicircular leading edge bulging in travel direction (CW in Y-down)
+    const aEnd = Math.atan2(topEy - mEy, topEx - mEx);
+    ctx.arc(mEx, mEy, rE, aEnd, aEnd + PI, false);
+
+    for (let i = i0; i >= 0; i--) {
+        const pt = innerTop ? path[i].outer : path[i].inner;
+        ctx.lineTo(pt.x + offX, pt.y + offY);
+    }
+
+    // Rear semicircular cap bulging backward (CW in Y-down)
+    const aStart = Math.atan2(bot0y - m0y, bot0x - m0x);
+    ctx.arc(m0x, m0y, r0, aStart, aStart + PI, false);
     ctx.closePath();
+}
+
+/** Shortened center-to-center capsule length for ordinary muzzle shots (never exceeds wall-clipped length). */
+function shotStubEnd(w: BatchedWarning): number {
+    const maxVis = Math.max(SHOT_STUB_MIN_LEN, 3 * w.width);
+    const maxSeg = maxVis > w.width ? maxVis - w.width : 0;
+    return w.length < maxSeg ? w.length : maxSeg;
+}
+
+/** Current growing disc radius for `circle:spawn`. */
+function spawnRadius(w: BatchedWarning): number {
+    const t = w.hasProgress ? clamp01(w.age) : 0.7;
+    const minR = w.length < 6 ? w.length : 6;
+    const cur = w.length * t;
+    return cur > minR ? cur : minR;
 }
 
 /** Appends the full base footprint of `w` into the current path (CW outer, CCW inner holes). */
 function addBaseFillPath(ctx: CanvasRenderingContext2D, w: BatchedWarning, rayBuf: Float32Array): void {
-    if (w.category === WARN_CAT_SHOT || w.category === WARN_CAT_SPAWN) return;
+    if (w.category === WARN_CAT_SHOT) return;
+    if (w.category === WARN_CAT_SPAWN) {
+        if (w.sub !== WARN_SUB_SPAWN || w.length <= 0.5) return;
+        const cur = spawnRadius(w);
+        if (w.clipOffset >= 0) {
+            traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, cur, false);
+        } else {
+            ctx.moveTo(w.x + cur, w.y);
+            ctx.arc(w.x, w.y, cur, 0, PI2, false);
+        }
+        return;
+    }
     if (w.shape === WARN_SHAPE_CIRCLE || w.shape === WARN_SHAPE_RING) {
         if (w.length <= 0.5) return;
         if (w.clipOffset >= 0) {
@@ -741,7 +907,7 @@ function addBaseFillPath(ctx: CanvasRenderingContext2D, w: BatchedWarning, rayBu
     } else if (w.shape === WARN_SHAPE_SECTOR) {
         if (w.length <= 0.5) return;
         if (w.clipOffset >= 0) {
-            traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, w.length, false);
+            traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, w.length);
         } else {
             ctx.moveTo(w.x, w.y);
             ctx.arc(w.x, w.y, w.length, w.angle - w.halfAngle, w.angle + w.halfAngle, false);
@@ -752,7 +918,7 @@ function addBaseFillPath(ctx: CanvasRenderingContext2D, w: BatchedWarning, rayBu
     } else if (w.shape === WARN_SHAPE_DASH) {
         traceCapsuleWorld(ctx, w.x, w.y, w.angle, w.segStart, w.segEnd, w.width * 0.5);
     } else if (w.shape === WARN_SHAPE_CURVE && w.curvePath) {
-        traceCurveWorld(ctx, w.curvePath, w.curvePath.length - 1, w.x - w.curveOriginX, w.y - w.curveOriginY);
+        traceCurveCapsuleWorld(ctx, w.curvePath, 1, w.x - w.curveOriginX, w.y - w.curveOriginY);
     }
 }
 
@@ -760,7 +926,7 @@ function addBaseFillPath(ctx: CanvasRenderingContext2D, w: BatchedWarning, rayBu
 function addProgressFillPath(ctx: CanvasRenderingContext2D, w: BatchedWarning, rayBuf: Float32Array): void {
     if (w.category === WARN_CAT_SHOT || w.category === WARN_CAT_SPAWN) return;
     if (w.sub === WARN_SUB_DROP || w.shape === WARN_SHAPE_RING) return;
-    // Sudden mob actions (snap/bite/burst) fill full footprint once inside the union so they stay bold without pulsing.
+    // Sudden mob actions (snap/bite/burst) fill full footprint once inside the union.
     if (w.sub === WARN_SUB_SUDDEN) {
         addBaseFillPath(ctx, w, rayBuf);
         return;
@@ -795,7 +961,7 @@ function addProgressFillPath(ctx: CanvasRenderingContext2D, w: BatchedWarning, r
         const cur = w.length * t;
         if (cur <= 0.5) return;
         if (w.clipOffset >= 0) {
-            traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, cur, false);
+            traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, cur);
         } else {
             ctx.moveTo(w.x, w.y);
             ctx.arc(w.x, w.y, cur, w.angle - w.halfAngle, w.angle + w.halfAngle, false);
@@ -804,184 +970,266 @@ function addProgressFillPath(ctx: CanvasRenderingContext2D, w: BatchedWarning, r
     } else if (w.shape === WARN_SHAPE_LANE) {
         traceRectWorld(ctx, w.x, w.y, w.angle, w.length * t, w.width * 0.5);
     } else if (w.shape === WARN_SHAPE_DASH) {
-        const halfW = w.width * 0.5;
-        const total = (w.segEnd + halfW) - (w.segStart - halfW);
-        traceCapsuleProgressWorld(ctx, w.x, w.y, w.angle, w.segStart, w.segEnd, halfW, (w.segStart - halfW) + total * t);
+        // Semicircular front as wide as the body, sliding from start to end.
+        const curEnd = w.segStart + (w.segEnd - w.segStart) * t;
+        traceCapsuleWorld(ctx, w.x, w.y, w.angle, w.segStart, curEnd, w.width * 0.5);
     } else if (w.shape === WARN_SHAPE_CURVE && w.curvePath) {
-        const last = Math.round((w.curvePath.length - 1) * t);
-        if (last >= 1) traceCurveWorld(ctx, w.curvePath, last, w.x - w.curveOriginX, w.y - w.curveOriginY);
+        traceCurveCapsuleWorld(ctx, w.curvePath, t, w.x - w.curveOriginX, w.y - w.curveOriginY);
     }
 }
 
-// --- Per-item outline & shape-distinguishing detail drawers ---
+// --- Per-category outline & shape-distinguishing detail drawers (single same-hue stroke, zero black outline) ---
 
-function drawChevronWorld(
+function renderShotTier(
     ctx: CanvasRenderingContext2D,
-    cx: number,
-    cy: number,
-    dx: number,
-    dy: number,
-    wing: number,
-    depth: number,
-    darkW: number,
-    innerColor: string,
-    innerW: number
+    items: readonly BatchedWarning[],
+    rayBuf: Float32Array,
+    sw: number,
+    minPx: number,
+    baseAlpha: number
 ): void {
-    const nx = -dy, ny = dx;
-    const tipX = cx + dx * depth * 0.55;
-    const tipY = cy + dy * depth * 0.55;
-    const backX = cx - dx * depth * 0.45;
-    const backY = cy - dy * depth * 0.45;
-    ctx.beginPath();
-    ctx.moveTo(backX - nx * wing, backY - ny * wing);
-    ctx.lineTo(tipX, tipY);
-    ctx.lineTo(backX + nx * wing, backY + ny * wing);
-    ctx.strokeStyle = WARN_INK;
-    ctx.lineWidth = darkW;
-    ctx.stroke();
-    ctx.strokeStyle = innerColor;
-    ctx.lineWidth = innerW;
-    ctx.stroke();
-}
+    let hasSector = false;
+    let hasStub = false;
+    let hasStubProg = false;
+    let hasFull = false;
+    let hasFullTail = false;
 
-function strokeDouble(ctx: CanvasRenderingContext2D, darkW: number, color: string, colorW: number): void {
-    ctx.strokeStyle = WARN_INK;
-    ctx.lineWidth = darkW;
-    ctx.stroke();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = colorW;
-    ctx.stroke();
-}
-
-/** Draws a thin fixed-width white barrage line + arrows, fading cleanly after 500 world units without gradients. */
-function drawShotDetail(ctx: CanvasRenderingContext2D, w: BatchedWarning, u: number, now: number, calm: boolean, baseAlpha: number): void {
-    const len = w.length;
-    if (len <= 1) return;
-    const cos = Math.cos(w.angle), sin = Math.sin(w.angle);
-    const followMul = w.sub === WARN_SUB_FOLLOW ? 0.72 : 1;
-    const darkW = 5.4 * u;
-    const coreW = 2.4 * u;
-    const arrowWing = 7.5 * u;
-    const arrowDepth = 11 * u;
-
-    // Flat piecewise segments: [0..500] at 1.0, then 3 stepped fade bands (zero gradients)
-    ctx.lineCap = "butt";
-    ctx.lineJoin = "round";
-    const fullEnd = len < SHOT_FULL_DIST ? len : SHOT_FULL_DIST;
-
-    ctx.globalAlpha = baseAlpha * followMul;
-    ctx.beginPath();
-    ctx.moveTo(w.x, w.y);
-    ctx.lineTo(w.x + cos * fullEnd, w.y + sin * fullEnd);
-    strokeDouble(ctx, darkW, WARN_SHOT, coreW);
-
-    const tail = len - SHOT_FULL_DIST;
-    if (tail > 1) {
-        for (let seg = 0; seg < 3; seg++) {
-            const s0 = SHOT_FULL_DIST + tail * (seg / 3);
-            const s1 = SHOT_FULL_DIST + tail * ((seg + 1) / 3);
-            const segAlpha = seg === 0 ? 0.62 : seg === 1 ? 0.36 : 0.18;
-            ctx.globalAlpha = baseAlpha * followMul * segAlpha;
-            ctx.beginPath();
-            ctx.moveTo(w.x + cos * s0, w.y + sin * s0);
-            ctx.lineTo(w.x + cos * s1, w.y + sin * s1);
-            strokeDouble(ctx, darkW, WARN_SHOT, coreW);
+    for (let i = 0; i < items.length; i++) {
+        const w = items[i];
+        if (w.sub === WARN_SUB_SECTOR_OUTLINE) hasSector = true;
+        else if (w.sub === WARN_SUB_PLAIN) {
+            hasStub = true;
+            if (w.hasProgress && w.age > 0.01) hasStubProg = true;
+        } else if (w.sub === WARN_SUB_SHOT_FULL) {
+            hasFull = true;
+            if (w.length > SHOT_FULL_DIST + 1) hasFullTail = true;
         }
     }
 
-    // Crisp directional arrowheads spaced along the trajectory (static under reduced motion)
+    ctx.globalAlpha = baseAlpha;
+
+    // 1. Merged non-stacking fills: Defender sector, full-path stepped bands, then short muzzle stubs.
+    if (hasSector) {
+        ctx.beginPath();
+        for (let i = 0; i < items.length; i++) {
+            const w = items[i];
+            if (w.sub !== WARN_SUB_SECTOR_OUTLINE || w.length <= 0.5) continue;
+            if (w.clipOffset >= 0) {
+                traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, w.length);
+            } else {
+                ctx.moveTo(w.x, w.y);
+                ctx.arc(w.x, w.y, w.length, w.angle - w.halfAngle, w.angle + w.halfAngle, false);
+                ctx.closePath();
+            }
+        }
+        ctx.fillStyle = FILL_SHOT_SECTOR;
+        ctx.fill("nonzero");
+    }
+
+    if (hasFull) {
+        const bandCount = hasFullTail ? 4 : 1;
+        for (let b = 0; b < bandCount; b++) {
+            let drewBase = false;
+            ctx.beginPath();
+            for (let i = 0; i < items.length; i++) {
+                const w = items[i];
+                if (w.sub !== WARN_SUB_SHOT_FULL || w.length <= 0.5) continue;
+                const halfW = w.width * 0.5;
+                if (b === 0) {
+                    const fullEnd = w.length < SHOT_FULL_DIST ? w.length : SHOT_FULL_DIST;
+                    traceBandSlice(ctx, w.x, w.y, w.angle, halfW, 0, fullEnd, true, w.length <= SHOT_FULL_DIST);
+                    drewBase = true;
+                } else {
+                    const tail = w.length - SHOT_FULL_DIST;
+                    if (tail <= 1) continue;
+                    const s0 = SHOT_FULL_DIST + tail * ((b - 1) / 3);
+                    const s1 = SHOT_FULL_DIST + tail * (b / 3);
+                    traceBandSlice(ctx, w.x, w.y, w.angle, halfW, s0, s1, false, b === 3);
+                    drewBase = true;
+                }
+            }
+            if (drewBase) {
+                ctx.fillStyle = SHOT_FULL_BASE_FILLS[b];
+                ctx.fill("nonzero");
+            }
+
+            let drewProg = false;
+            ctx.beginPath();
+            for (let i = 0; i < items.length; i++) {
+                const w = items[i];
+                if (w.sub !== WARN_SUB_SHOT_FULL || !w.hasProgress || w.age <= 0.01 || w.length <= 0.5) continue;
+                const curEnd = w.length * clamp01(w.age);
+                const halfW = w.width * 0.5;
+                if (b === 0) {
+                    const fullEnd = w.length < SHOT_FULL_DIST ? w.length : SHOT_FULL_DIST;
+                    if (curEnd < fullEnd) {
+                        traceBandSlice(ctx, w.x, w.y, w.angle, halfW, 0, curEnd, true, true);
+                    } else {
+                        traceBandSlice(ctx, w.x, w.y, w.angle, halfW, 0, fullEnd, true, w.length <= SHOT_FULL_DIST);
+                    }
+                    drewProg = true;
+                } else {
+                    const tail = w.length - SHOT_FULL_DIST;
+                    if (tail <= 1) continue;
+                    const s0 = SHOT_FULL_DIST + tail * ((b - 1) / 3);
+                    if (curEnd <= s0) continue;
+                    const s1 = SHOT_FULL_DIST + tail * (b / 3);
+                    const end = curEnd < s1 ? curEnd : s1;
+                    traceBandSlice(ctx, w.x, w.y, w.angle, halfW, s0, end, false, curEnd < s1 || b === 3);
+                    drewProg = true;
+                }
+            }
+            if (drewProg) {
+                ctx.fillStyle = SHOT_FULL_PROG_FILLS[b];
+                ctx.fill("nonzero");
+            }
+        }
+    }
+
+    if (hasStub) {
+        ctx.beginPath();
+        for (let i = 0; i < items.length; i++) {
+            const w = items[i];
+            if (w.sub !== WARN_SUB_PLAIN || w.length <= 0.5) continue;
+            traceCapsuleWorld(ctx, w.x, w.y, w.angle, 0, shotStubEnd(w), w.width * 0.5);
+        }
+        ctx.fillStyle = FILL_SHOT_STUB_BASE;
+        ctx.fill("nonzero");
+
+        if (hasStubProg) {
+            ctx.beginPath();
+            for (let i = 0; i < items.length; i++) {
+                const w = items[i];
+                if (w.sub !== WARN_SUB_PLAIN || !w.hasProgress || w.age <= 0.01 || w.length <= 0.5) continue;
+                traceCapsuleWorld(ctx, w.x, w.y, w.angle, 0, shotStubEnd(w) * clamp01(w.age), w.width * 0.5);
+            }
+            ctx.fillStyle = FILL_SHOT_STUB_PROG;
+            ctx.fill("nonzero");
+        }
+    }
+
+    // 2. Single neutral-gray outlines & thin aim/follow lines (zero arrows, zero black strokes).
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-    const step = 210;
-    const minMargin = 14 * u;
-    if (len < step * 0.75) {
-        const at = Math.max(minMargin, len * 0.62);
-        ctx.globalAlpha = baseAlpha * followMul;
-        drawChevronWorld(ctx, w.x + cos * at, w.y + sin * at, cos, sin, arrowWing, arrowDepth, darkW, WARN_SHOT, coreW);
-    } else {
-        const shift = calm ? step * 0.55 : ((now * 0.24) % step);
-        for (let d = shift; d < len - minMargin; d += step) {
-            if (d < minMargin) continue;
-            let segAlpha = 1;
-            if (d > SHOT_FULL_DIST && tail > 1) {
-                const frac = (d - SHOT_FULL_DIST) / tail;
-                segAlpha = frac < 1 / 3 ? 0.62 : frac < 2 / 3 ? 0.36 : 0.18;
+    for (let i = 0; i < items.length; i++) {
+        const w = items[i];
+        if (w.length <= 0.5) continue;
+        if (w.sub === WARN_SUB_SECTOR_OUTLINE) {
+            ctx.strokeStyle = WARN_SHOT_STROKE;
+            ctx.globalAlpha = baseAlpha * 0.64;
+            ctx.lineWidth = sw;
+            ctx.beginPath();
+            if (w.clipOffset >= 0) {
+                traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, w.length);
+            } else {
+                ctx.moveTo(w.x, w.y);
+                ctx.arc(w.x, w.y, w.length, w.angle - w.halfAngle, w.angle + w.halfAngle, false);
+                ctx.closePath();
             }
-            ctx.globalAlpha = baseAlpha * followMul * segAlpha;
-            drawChevronWorld(ctx, w.x + cos * d, w.y + sin * d, cos, sin, arrowWing, arrowDepth, darkW, WARN_SHOT, coreW);
+            ctx.stroke();
+        } else if (w.sub === WARN_SUB_PLAIN) {
+            ctx.strokeStyle = WARN_SHOT_STROKE;
+            ctx.globalAlpha = baseAlpha * 0.58;
+            ctx.lineWidth = Math.min(sw, Math.max(minPx, w.width * 0.28));
+            ctx.beginPath();
+            traceCapsuleWorld(ctx, w.x, w.y, w.angle, 0, shotStubEnd(w), w.width * 0.5);
+            ctx.stroke();
+        } else if (w.sub === WARN_SUB_SHOT_FULL) {
+            const halfW = w.width * 0.5;
+            const lw = Math.min(sw, Math.max(minPx, w.width * 0.28));
+            ctx.strokeStyle = WARN_SHOT_STROKE;
+            ctx.lineWidth = lw;
+            ctx.lineCap = "butt";
+            const fullEnd = w.length < SHOT_FULL_DIST ? w.length : SHOT_FULL_DIST;
+            ctx.globalAlpha = baseAlpha * SHOT_FULL_STROKE_ALPHAS[0];
+            strokeBandSliceOutline(ctx, w.x, w.y, w.angle, halfW, 0, fullEnd, true, w.length <= SHOT_FULL_DIST);
+            const tail = w.length - SHOT_FULL_DIST;
+            if (tail > 1) {
+                for (let seg = 0; seg < 3; seg++) {
+                    const s0 = SHOT_FULL_DIST + tail * (seg / 3);
+                    const s1 = SHOT_FULL_DIST + tail * ((seg + 1) / 3);
+                    ctx.globalAlpha = baseAlpha * SHOT_FULL_STROKE_ALPHAS[seg + 1];
+                    strokeBandSliceOutline(ctx, w.x, w.y, w.angle, halfW, s0, s1, false, seg === 2);
+                }
+            }
+            ctx.lineCap = "round";
+        } else {
+            // `aim` and `follow`: single thin neutral-gray line (`follow` noticeably fainter).
+            const cos = Math.cos(w.angle), sin = Math.sin(w.angle);
+            const mul = w.sub === WARN_SUB_FOLLOW ? 0.56 : 1;
+            const fullEnd = w.length < SHOT_FULL_DIST ? w.length : SHOT_FULL_DIST;
+            ctx.strokeStyle = WARN_NEUTRAL_LINE;
+            ctx.lineWidth = Math.max(minPx, sw * 0.8);
+            ctx.lineCap = "butt";
+            ctx.globalAlpha = baseAlpha * AIM_LINE_ALPHAS[0] * mul;
+            ctx.beginPath();
+            ctx.moveTo(w.x, w.y);
+            ctx.lineTo(w.x + cos * fullEnd, w.y + sin * fullEnd);
+            ctx.stroke();
+            const tail = w.length - SHOT_FULL_DIST;
+            if (tail > 1) {
+                for (let seg = 0; seg < 3; seg++) {
+                    const s0 = SHOT_FULL_DIST + tail * (seg / 3);
+                    const s1 = SHOT_FULL_DIST + tail * ((seg + 1) / 3);
+                    ctx.globalAlpha = baseAlpha * AIM_LINE_ALPHAS[seg + 1] * mul;
+                    ctx.beginPath();
+                    ctx.moveTo(w.x + cos * s0, w.y + sin * s0);
+                    ctx.lineTo(w.x + cos * s1, w.y + sin * s1);
+                    ctx.stroke();
+                }
+            }
+            ctx.lineCap = "round";
         }
     }
     ctx.globalAlpha = baseAlpha;
 }
 
-/** Draws Defender white unfilled sweep sector outline. */
-function drawSectorOutlineDetail(ctx: CanvasRenderingContext2D, w: BatchedWarning, rayBuf: Float32Array, u: number): void {
+/** Draws Spawn growing circle border, or neutral `ring` / `call` thin circle. */
+function drawSpawnOrNeutralDetail(
+    ctx: CanvasRenderingContext2D,
+    w: BatchedWarning,
+    rayBuf: Float32Array,
+    sw: number,
+    baseAlpha: number
+): void {
     if (w.length <= 1) return;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
+    const isRing = w.sub === WARN_SUB_RING_NEUTRAL;
+    ctx.strokeStyle = isRing ? WARN_NEUTRAL_LINE : WARN_SHOT_STROKE;
+    ctx.lineWidth = sw;
+    const r = isRing ? w.length : spawnRadius(w);
+    ctx.globalAlpha = baseAlpha * (isRing ? 0.78 : 0.62);
     ctx.beginPath();
     if (w.clipOffset >= 0) {
-        traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, w.length, false);
+        traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, r, false);
     } else {
-        ctx.moveTo(w.x, w.y);
-        ctx.arc(w.x, w.y, w.length, w.angle - w.halfAngle, w.angle + w.halfAngle, false);
-        ctx.closePath();
+        ctx.arc(w.x, w.y, r, 0, PI2, false);
     }
-    strokeDouble(ctx, 6.2 * u, WARN_SHOT, 2.8 * u);
+    ctx.stroke();
+    ctx.globalAlpha = baseAlpha;
 }
 
-/** Draws Spawn dashed circle + centered plus sign (`+`), or neutral light gray-white thin ring. */
-function drawSpawnOrNeutralDetail(ctx: CanvasRenderingContext2D, w: BatchedWarning, rayBuf: Float32Array, u: number, baseAlpha: number): void {
-    if (w.length <= 1) return;
-    if (w.sub === WARN_SUB_RING_NEUTRAL) {
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        ctx.globalAlpha = baseAlpha * 0.85;
-        ctx.beginPath();
-        if (w.clipOffset >= 0) {
-            traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, w.length, false);
-        } else {
-            ctx.arc(w.x, w.y, w.length, 0, PI2, false);
-        }
-        strokeDouble(ctx, 4.2 * u, WARN_NEUTRAL, 1.8 * u);
-        ctx.globalAlpha = baseAlpha;
-        return;
-    }
+/** Draws Control outer hitbox stroke + parallel inset inner thin stroke (no dashes). */
+function drawControlDetail(
+    ctx: CanvasRenderingContext2D,
+    w: BatchedWarning,
+    rayBuf: Float32Array,
+    sw: number,
+    minPx: number,
+    baseAlpha: number
+): void {
+    const outerW = w.width > 0 ? Math.min(sw, Math.max(minPx, w.width * 0.28)) : sw;
+    const innerW = Math.max(minPx, outerW * 0.72);
+    const baseInset = Math.max(outerW * 2.8, 14);
 
-    // Spawn (`circle:spawn`): light gray-white dashed circle + centered `+`, no fill.
+    ctx.strokeStyle = WARN_CONTROL_STROKE;
     ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    DASH_ARRAY_2[0] = 8 * u;
-    DASH_ARRAY_2[1] = 10 * u;
-    ctx.setLineDash(DASH_ARRAY_2);
-    ctx.beginPath();
-    if (w.clipOffset >= 0) {
-        traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, w.length, false);
-    } else {
-        ctx.arc(w.x, w.y, w.length, 0, PI2, false);
-    }
-    strokeDouble(ctx, 6.0 * u, WARN_NEUTRAL, 2.8 * u);
-    ctx.setLineDash(DASH_EMPTY);
+    ctx.lineJoin = w.shape === WARN_SHAPE_LANE ? "miter" : "round";
 
-    const arm = Math.max(8 * u, Math.min(w.length * 0.44, 24 * u));
-    ctx.beginPath();
-    ctx.moveTo(w.x - arm, w.y);
-    ctx.lineTo(w.x + arm, w.y);
-    ctx.moveTo(w.x, w.y - arm);
-    ctx.lineTo(w.x, w.y + arm);
-    strokeDouble(ctx, 6.4 * u, WARN_NEUTRAL, 3.0 * u);
-}
-
-/** Draws Control dashed blue `#4cc9f0` outline with `#161b22` backing around each dash. */
-function drawControlDetail(ctx: CanvasRenderingContext2D, w: BatchedWarning, rayBuf: Float32Array, u: number): void {
-    const darkW = w.width > 0 ? Math.min(w.width * 0.34, 6.6 * u) : 6.6 * u;
-    const coreW = darkW * 0.48;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    DASH_ARRAY_2[0] = 11 * u;
-    DASH_ARRAY_2[1] = 11.5 * u;
-    ctx.setLineDash(DASH_ARRAY_2);
-
+    // 1. Exact hitbox outer stroke
+    ctx.globalAlpha = baseAlpha;
+    ctx.lineWidth = outerW;
     ctx.beginPath();
     if (w.shape === WARN_SHAPE_CIRCLE || w.shape === WARN_SHAPE_RING) {
         if (w.clipOffset >= 0) traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, w.length, false);
@@ -999,7 +1247,7 @@ function drawControlDetail(ctx: CanvasRenderingContext2D, w: BatchedWarning, ray
             }
         }
     } else if (w.shape === WARN_SHAPE_SECTOR) {
-        if (w.clipOffset >= 0) traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, w.length, false);
+        if (w.clipOffset >= 0) traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, w.length);
         else {
             ctx.moveTo(w.x, w.y);
             ctx.arc(w.x, w.y, w.length, w.angle - w.halfAngle, w.angle + w.halfAngle, false);
@@ -1010,88 +1258,130 @@ function drawControlDetail(ctx: CanvasRenderingContext2D, w: BatchedWarning, ray
     } else if (w.shape === WARN_SHAPE_DASH) {
         traceCapsuleWorld(ctx, w.x, w.y, w.angle, w.segStart, w.segEnd, w.width * 0.5);
     }
-    strokeDouble(ctx, darkW, WARN_CONTROL, coreW);
-    ctx.setLineDash(DASH_EMPTY);
+    ctx.stroke();
+
+    // 2. Inset inner contour distinguishing Control from Skill Area without dashes
+    ctx.globalAlpha = baseAlpha * 0.78;
+    ctx.lineWidth = innerW;
+    if (w.shape === WARN_SHAPE_CIRCLE || w.shape === WARN_SHAPE_RING) {
+        const d = Math.min(baseInset, w.length * 0.28);
+        const rIn = w.length - d;
+        if (rIn >= 4 && d >= outerW * 1.4) {
+            ctx.beginPath();
+            if (w.clipOffset >= 0) traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, rIn, false, d);
+            else ctx.arc(w.x, w.y, rIn, 0, PI2, false);
+            ctx.stroke();
+        }
+    } else if (w.shape === WARN_SHAPE_BAND) {
+        const inner = w.length * w.innerRatio;
+        const thick = w.length - inner;
+        if (thick > baseInset * 2.6) {
+            ctx.beginPath();
+            if (w.clipOffset >= 0) {
+                traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, w.length - baseInset, false, baseInset);
+                traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, inner + baseInset, true);
+            } else {
+                ctx.arc(w.x, w.y, w.length - baseInset, 0, PI2, false);
+                ctx.moveTo(w.x + inner + baseInset, w.y);
+                ctx.arc(w.x, w.y, inner + baseInset, 0, PI2, true);
+            }
+            ctx.stroke();
+        } else if (thick > outerW * 2.8) {
+            const mid = (w.length + inner) * 0.5;
+            ctx.beginPath();
+            if (w.clipOffset >= 0) traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, mid, false, thick * 0.5);
+            else ctx.arc(w.x, w.y, mid, 0, PI2, false);
+            ctx.stroke();
+        }
+    } else if (w.shape === WARN_SHAPE_SECTOR) {
+        const d = Math.min(baseInset, w.length * 0.22);
+        const rIn = w.length - d;
+        const sinH = Math.sin(Math.min(w.halfAngle, HALF_PI));
+        const apexDist = sinH > 0.15 ? d / sinH : w.length;
+        if (rIn > apexDist + 4 && d < rIn && d >= outerW * 1.4) {
+            const delta = w.halfAngle - Math.asin(d / rIn);
+            if (delta > 0.02) {
+                ctx.beginPath();
+                if (w.clipOffset >= 0) {
+                    traceInsetClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, rIn, apexDist, delta, d);
+                } else {
+                    const cos = Math.cos(w.angle), sin = Math.sin(w.angle);
+                    ctx.moveTo(w.x + cos * apexDist, w.y + sin * apexDist);
+                    ctx.arc(w.x, w.y, rIn, w.angle - delta, w.angle + delta, false);
+                    ctx.closePath();
+                }
+                ctx.stroke();
+            }
+        }
+    } else if (w.shape === WARN_SHAPE_LANE) {
+        const halfW = w.width * 0.5;
+        const d = Math.min(baseInset, halfW * 0.45, w.length * 0.22);
+        if (halfW - d >= 2 && w.length - 2 * d >= 4 && d >= outerW * 1.2) {
+            ctx.beginPath();
+            traceRectWorld(ctx, w.x, w.y, w.angle, w.length - 2 * d, halfW - d, d);
+            ctx.stroke();
+        }
+    } else if (w.shape === WARN_SHAPE_DASH) {
+        const halfW = w.width * 0.5;
+        const d = Math.min(baseInset, halfW * 0.45);
+        if (halfW - d >= 2 && d >= outerW * 1.2) {
+            ctx.beginPath();
+            traceCapsuleWorld(ctx, w.x, w.y, w.angle, w.segStart, w.segEnd, halfW - d);
+            ctx.stroke();
+        }
+    }
+    ctx.globalAlpha = baseAlpha;
 }
 
-/** Draws Skill Area solid red `#f14e54` outline + progress front + linear bright centerline OR Drop crosshair + shrinking ring. */
-function drawSkillDetail(ctx: CanvasRenderingContext2D, w: BatchedWarning, rayBuf: Float32Array, u: number): void {
-    const darkW = w.width > 0 ? Math.min(w.width * 0.34, 6.4 * u) : 6.4 * u;
-    const coreW = darkW * 0.48;
-    const t = w.hasProgress ? clamp01(w.age) : 0;
+/** Draws Skill Area single border (no progress-edge stroke, no centerline) OR Drop LandingMark-style closing ring. */
+function drawSkillDetail(
+    ctx: CanvasRenderingContext2D,
+    w: BatchedWarning,
+    rayBuf: Float32Array,
+    sw: number,
+    minPx: number,
+    baseAlpha: number
+): void {
+    const outerW = w.width > 0 ? Math.min(sw, Math.max(minPx, w.width * 0.28)) : sw;
+    ctx.strokeStyle = WARN_SKILL_STROKE;
+    ctx.lineCap = "round";
+    ctx.lineJoin = w.shape === WARN_SHAPE_LANE ? "miter" : "round";
 
     if (w.sub === WARN_SUB_DROP) {
         const r = w.length;
         if (r <= 1) return;
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
+        const t = w.hasProgress ? clamp01(w.age) : 0;
 
-        // Outer cardinal reticle ticks (0.58r..0.95r) + compact center crosshair `+` (keeps interior clean under white shot lines)
-        const tickIn = r * 0.58;
-        const tickOut = r * 0.95;
-        const crossArm = Math.min(r * 0.24, Math.max(8 * u, r * 0.18));
-        ctx.beginPath();
-        for (let q = 0; q < 4; q++) {
-            const idx = q * (CIRCLE_CLIP_STEPS / 4);
-            const c = CIRCLE_COS[idx], s = CIRCLE_SIN[idx];
-            const clipLim = w.clipOffset >= 0 ? Math.min(tickOut, rayBuf[w.clipOffset + idx] - 2) : tickOut;
-            if (clipLim > tickIn + 2) {
-                ctx.moveTo(w.x + c * tickIn, w.y + s * tickIn);
-                ctx.lineTo(w.x + c * clipLim, w.y + s * clipLim);
-            }
-        }
-        ctx.moveTo(w.x - crossArm, w.y);
-        ctx.lineTo(w.x + crossArm, w.y);
-        ctx.moveTo(w.x, w.y - crossArm);
-        ctx.lineTo(w.x, w.y + crossArm);
-        strokeDouble(ctx, 5.2 * u, WARN_DROP_HI, 2.4 * u);
-
-        // Shrinking target ring converging from outer rim to center (`r -> center`)
-        const curR = Math.max(crossArm * 0.55, r * (1 - t));
-        if (curR < r - 1.5 * u) {
-            ctx.beginPath();
-            if (w.clipOffset >= 0) traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, curR, false);
-            else ctx.arc(w.x, w.y, curR, 0, PI2, false);
-            strokeDouble(ctx, 5.0 * u, WARN_DROP_HI, 2.4 * u);
-        }
-
-        // Solid red outer hitbox boundary
+        // Outer border on exact hitbox (matches LandingMark clarity)
+        ctx.globalAlpha = baseAlpha;
+        ctx.lineWidth = Math.max(outerW, 5.5);
         ctx.beginPath();
         if (w.clipOffset >= 0) traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, r, false);
         else ctx.arc(w.x, w.y, r, 0, PI2, false);
-        strokeDouble(ctx, darkW, WARN_SKILL, coreW);
+        ctx.stroke();
+
+        // Single same-hue thin ring closing toward center (matches LandingMark)
+        const curR = r * (1 - 0.92 * t);
+        if (curR > 1.5) {
+            ctx.globalAlpha = baseAlpha * 0.90;
+            ctx.lineWidth = Math.max(minPx, outerW * 0.82);
+            ctx.beginPath();
+            if (w.clipOffset >= 0) traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, curR, false);
+            else ctx.arc(w.x, w.y, curR, 0, PI2, false);
+            ctx.stroke();
+        }
+        ctx.globalAlpha = baseAlpha;
         return;
     }
 
-    ctx.lineCap = "round";
-    ctx.lineJoin = w.shape === WARN_SHAPE_LANE ? "miter" : "round";
-
+    ctx.globalAlpha = baseAlpha;
+    ctx.lineWidth = outerW;
+    ctx.beginPath();
     if (w.shape === WARN_SHAPE_CIRCLE) {
-        if (t > 0.02 && t < 0.99) {
-            const cur = w.length * t;
-            ctx.beginPath();
-            if (w.clipOffset >= 0) traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, cur, false);
-            else ctx.arc(w.x, w.y, cur, 0, PI2, false);
-            ctx.strokeStyle = WARN_SKILL;
-            ctx.lineWidth = 2.0 * u;
-            ctx.stroke();
-        }
-        ctx.beginPath();
         if (w.clipOffset >= 0) traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, w.length, false);
         else ctx.arc(w.x, w.y, w.length, 0, PI2, false);
-        strokeDouble(ctx, darkW, WARN_SKILL, coreW);
     } else if (w.shape === WARN_SHAPE_BAND) {
         const inner = w.length * w.innerRatio;
-        if (t > 0.02 && t < 0.99) {
-            const cur = inner + (w.length - inner) * t;
-            ctx.beginPath();
-            if (w.clipOffset >= 0) traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, cur, false);
-            else ctx.arc(w.x, w.y, cur, 0, PI2, false);
-            ctx.strokeStyle = WARN_SKILL;
-            ctx.lineWidth = 2.0 * u;
-            ctx.stroke();
-        }
-        ctx.beginPath();
         if (w.clipOffset >= 0) {
             traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, w.length, false);
             if (inner > 0.5) traceClippedCircle(ctx, w.x, w.y, rayBuf, w.clipOffset, w.clipSteps, inner, true);
@@ -1102,182 +1392,64 @@ function drawSkillDetail(ctx: CanvasRenderingContext2D, w: BatchedWarning, rayBu
                 ctx.arc(w.x, w.y, inner, 0, PI2, true);
             }
         }
-        strokeDouble(ctx, darkW, WARN_SKILL, coreW);
     } else if (w.shape === WARN_SHAPE_SECTOR) {
-        if (t > 0.02 && t < 0.99) {
-            const cur = w.length * t;
-            ctx.beginPath();
-            if (w.clipOffset >= 0) traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, cur, true);
-            else ctx.arc(w.x, w.y, cur, w.angle - w.halfAngle, w.angle + w.halfAngle, false);
-            ctx.strokeStyle = WARN_SKILL;
-            ctx.lineWidth = 2.0 * u;
-            ctx.stroke();
-        }
-        ctx.beginPath();
-        if (w.clipOffset >= 0) traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, w.length, false);
+        if (w.clipOffset >= 0) traceClippedSector(ctx, w.x, w.y, w.angle, w.halfAngle, rayBuf, w.clipOffset, w.clipSteps, w.length);
         else {
             ctx.moveTo(w.x, w.y);
             ctx.arc(w.x, w.y, w.length, w.angle - w.halfAngle, w.angle + w.halfAngle, false);
             ctx.closePath();
         }
-        strokeDouble(ctx, darkW, WARN_SKILL, coreW);
     } else if (w.shape === WARN_SHAPE_LANE) {
-        const halfW = w.width * 0.5;
-        const cos = Math.cos(w.angle), sin = Math.sin(w.angle);
-        const nx = -sin, ny = cos;
-
-        // Bright centerline distinguishing linear skills (laser, lance, flame jet) from arrowed charges; NO arrows.
-        const lineDarkW = Math.min(w.width * 0.22, 5.0 * u);
-        const lineCoreW = lineDarkW * 0.48;
-        ctx.lineCap = "butt";
-        ctx.beginPath();
-        ctx.moveTo(w.x, w.y);
-        ctx.lineTo(w.x + cos * w.length, w.y + sin * w.length);
-        strokeDouble(ctx, lineDarkW, WARN_SKILL_HI, lineCoreW);
-
-        // Progress bar across lane width
-        if (t > 0.02 && t < 0.99) {
-            const fx = w.x + cos * (w.length * t);
-            const fy = w.y + sin * (w.length * t);
-            ctx.beginPath();
-            ctx.moveTo(fx - nx * halfW, fy - ny * halfW);
-            ctx.lineTo(fx + nx * halfW, fy + ny * halfW);
-            ctx.strokeStyle = WARN_SKILL;
-            ctx.lineWidth = 2.2 * u;
-            ctx.stroke();
-        }
-
-        // Sharp rectangular solid red border
-        ctx.beginPath();
-        traceRectWorld(ctx, w.x, w.y, w.angle, w.length, halfW);
-        strokeDouble(ctx, darkW, WARN_SKILL, coreW);
+        traceRectWorld(ctx, w.x, w.y, w.angle, w.length, w.width * 0.5);
     }
+    ctx.stroke();
+    ctx.globalAlpha = baseAlpha;
 }
 
-/** Draws Charge orange `#ff8f1f` solid border + bold forward chevrons + progress front. */
-function drawChargeDetail(ctx: CanvasRenderingContext2D, w: BatchedWarning, u: number, now: number, calm: boolean): void {
-    const darkW = w.width > 0 ? Math.min(w.width * 0.34, 6.6 * u) : 6.6 * u;
-    const coreW = darkW * 0.48;
-    const t = w.hasProgress ? clamp01(w.age) : 0;
-
-    if (w.shape === WARN_SHAPE_CURVE && w.curvePath) {
-        const path = w.curvePath;
-        const offX = w.x - w.curveOriginX;
-        const offY = w.y - w.curveOriginY;
-        const halfW = w.width * 0.5;
-
-        // Bold forward chevrons following the curved track centerline
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        const wing = Math.min(halfW * 0.52, 24 * u);
-        const depth = wing * 0.85;
-        const chevDarkW = Math.min(w.width * 0.2, 8.2 * u);
-        const chevCoreW = chevDarkW * 0.48;
-        const step = Math.max(4, Math.floor(path.length / 8));
-        const phase = calm ? Math.floor(step * 0.5) : Math.floor((now * 0.008) % step);
-        for (let i = Math.max(1, phase); i < path.length - 1; i += step) {
-            const pA = path[i - 1], pB = path[i + 1];
-            const mx = (path[i].inner.x + path[i].outer.x) * 0.5 + offX;
-            const my = (path[i].inner.y + path[i].outer.y) * 0.5 + offY;
-            const tx = ((pB.inner.x + pB.outer.x) - (pA.inner.x + pA.outer.x)) * 0.5;
-            const ty = ((pB.inner.y + pB.outer.y) - (pA.inner.y + pA.outer.y)) * 0.5;
-            const len = Math.hypot(tx, ty);
-            if (len > 1e-4) {
-                drawChevronWorld(ctx, mx, my, tx / len, ty / len, wing, depth, chevDarkW, WARN_CHARGE_HI, chevCoreW);
-            }
-        }
-
-        // Solid orange outer curve border
-        ctx.beginPath();
-        traceCurveWorld(ctx, path, path.length - 1, offX, offY);
-        strokeDouble(ctx, darkW, WARN_CHARGE, coreW);
-        return;
-    }
-
-    const halfW = w.width * 0.5;
-    const cos = Math.cos(w.angle), sin = Math.sin(w.angle);
-    const nx = -sin, ny = cos;
-
-    // Progress front chord strictly inside capsule width
-    if (t > 0.02 && t < 0.99) {
-        const leftEdge = w.segStart - halfW;
-        const total = (w.segEnd + halfW) - leftEdge;
-        const xCut = leftEdge + total * t;
-        let chordHalf = halfW;
-        if (xCut < w.segStart) {
-            const dx = w.segStart - xCut;
-            chordHalf = dx < halfW ? Math.sqrt(halfW * halfW - dx * dx) : 0;
-        } else if (xCut > w.segEnd) {
-            const dx = xCut - w.segEnd;
-            chordHalf = dx < halfW ? Math.sqrt(halfW * halfW - dx * dx) : 0;
-        }
-        if (chordHalf > 2) {
-            const fx = w.x + cos * xCut, fy = w.y + sin * xCut;
-            ctx.lineCap = "butt";
-            ctx.beginPath();
-            ctx.moveTo(fx - nx * chordHalf, fy - ny * chordHalf);
-            ctx.lineTo(fx + nx * chordHalf, fy + ny * chordHalf);
-            ctx.strokeStyle = WARN_CHARGE;
-            ctx.lineWidth = 2.4 * u;
-            ctx.stroke();
-        }
-    }
-
-    // Bold forward chevrons (`>>>`) along the charge corridor (static under reduced motion)
-    const span = w.segEnd - w.segStart;
-    if (span > 16) {
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        const wing = Math.max(4 * u, Math.min(halfW - darkW * 0.75, halfW * 0.54, 24 * u));
-        const depth = Math.min(wing * 0.92, span * 0.45);
-        const chevDarkW = Math.min(w.width * 0.22, 8.4 * u);
-        const chevCoreW = chevDarkW * 0.5;
-        const step = Math.max(85, Math.min(185, w.width * 1.25));
-        const margin = Math.max(depth * 0.65, 16);
-        if (span < step * 1.15) {
-            const mid = (w.segStart + w.segEnd) * 0.5;
-            drawChevronWorld(ctx, w.x + cos * mid, w.y + sin * mid, cos, sin, wing, depth, chevDarkW, WARN_CHARGE_HI, chevCoreW);
-        } else {
-            const shift = calm ? step * 0.5 : (now * 0.22) % step;
-            for (let d = w.segStart + shift; d <= w.segEnd - margin * 0.3; d += step) {
-                if (d < w.segStart + margin * 0.3) continue;
-                drawChevronWorld(ctx, w.x + cos * d, w.y + sin * d, cos, sin, wing, depth, chevDarkW, WARN_CHARGE_HI, chevCoreW);
-            }
-        }
-    }
-
-    // Solid orange rounded capsule outer boundary
+/** Draws Charge single same-hue darkened border on the rounded corridor (zero arrows). */
+function drawChargeDetail(
+    ctx: CanvasRenderingContext2D,
+    w: BatchedWarning,
+    sw: number,
+    minPx: number,
+    baseAlpha: number
+): void {
+    const outerW = w.width > 0 ? Math.min(sw, Math.max(minPx, w.width * 0.28)) : sw;
+    ctx.strokeStyle = WARN_CHARGE_STROKE;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
+    ctx.globalAlpha = baseAlpha;
+    ctx.lineWidth = outerW;
     ctx.beginPath();
-    traceCapsuleWorld(ctx, w.x, w.y, w.angle, w.segStart, w.segEnd, halfW);
-    strokeDouble(ctx, darkW, WARN_CHARGE, coreW);
+    if (w.shape === WARN_SHAPE_CURVE && w.curvePath) {
+        traceCurveCapsuleWorld(ctx, w.curvePath, 1, w.x - w.curveOriginX, w.y - w.curveOriginY);
+    } else {
+        traceCapsuleWorld(ctx, w.x, w.y, w.angle, w.segStart, w.segEnd, w.width * 0.5);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = baseAlpha;
 }
 
 function drawItemDetail(
     ctx: CanvasRenderingContext2D,
     w: BatchedWarning,
     rayBuf: Float32Array,
-    u: number,
-    now: number,
-    calm: boolean,
+    sw: number,
+    minPx: number,
     baseAlpha: number
 ): void {
-    if (w.category === WARN_CAT_SHOT) {
-        if (w.sub === WARN_SUB_SECTOR_OUTLINE) drawSectorOutlineDetail(ctx, w, rayBuf, u);
-        else drawShotDetail(ctx, w, u, now, calm, baseAlpha);
-    } else if (w.category === WARN_CAT_SPAWN) {
-        drawSpawnOrNeutralDetail(ctx, w, rayBuf, u, baseAlpha);
+    if (w.category === WARN_CAT_SPAWN) {
+        drawSpawnOrNeutralDetail(ctx, w, rayBuf, sw, baseAlpha);
     } else if (w.category === WARN_CAT_CONTROL) {
-        drawControlDetail(ctx, w, rayBuf, u);
+        drawControlDetail(ctx, w, rayBuf, sw, minPx, baseAlpha);
     } else if (w.category === WARN_CAT_SKILL) {
-        drawSkillDetail(ctx, w, rayBuf, u);
-    } else {
-        drawChargeDetail(ctx, w, u, now, calm);
+        drawSkillDetail(ctx, w, rayBuf, sw, minPx, baseAlpha);
+    } else if (w.category === WARN_CAT_CHARGE) {
+        drawChargeDetail(ctx, w, sw, minPx, baseAlpha);
     }
 }
 
-const BASE_FILL_STYLES: readonly string[] = [FILL_CONTROL_BASE, "", FILL_SKILL_BASE, FILL_CHARGE_BASE, ""];
+const BASE_FILL_STYLES: readonly string[] = [FILL_CONTROL_BASE, FILL_SPAWN_BASE, FILL_SKILL_BASE, FILL_CHARGE_BASE, ""];
 const PROG_FILL_STYLES: readonly string[] = [FILL_CONTROL_PROG, "", FILL_SKILL_PROG, FILL_CHARGE_PROG, ""];
 
 /**
@@ -1423,6 +1595,7 @@ export class WarningBatch<TSpecial = unknown> {
             return intersectsCapsule(px, py, padR, w.x, w.y, w.angle, w.segStart, w.segEnd, w.width * 0.5);
         }
         if (w.shape === WARN_SHAPE_SHOT) {
+            // Threat check always tests the full flight trajectory even when rendered as a short muzzle stub.
             return intersectsCapsule(px, py, padR, w.x, w.y, w.angle, 0, w.length, w.width * 0.5);
         }
         if (w.shape === WARN_SHAPE_CURVE && w.curvePath) {
@@ -1556,7 +1729,8 @@ export class WarningBatch<TSpecial = unknown> {
         segStart: number,
         segEnd: number,
         needWallClip: boolean,
-        rayClip: RayClipFn | null
+        rayClip: RayClipFn | null,
+        age = -1
     ): void {
         const w = this.allocItem();
         w.category = category;
@@ -1571,8 +1745,13 @@ export class WarningBatch<TSpecial = unknown> {
         w.innerRatio = 0;
         w.segStart = segStart;
         w.segEnd = segEnd;
-        w.age = 0;
-        w.hasProgress = false;
+        if (!(age >= 0)) {
+            w.age = 0;
+            w.hasProgress = false;
+        } else {
+            w.age = clamp01(age);
+            w.hasProgress = true;
+        }
         w.clipOffset = -1;
         w.clipSteps = 0;
         w.curvePath = null;
@@ -1607,8 +1786,6 @@ export class WarningBatch<TSpecial = unknown> {
         originX: number,
         originY: number,
         dpr: number,
-        now: number,
-        calm: boolean,
         drawSpecial: (entry: SpecialEntry<TSpecial>, alpha: number) => void
     ): void {
         if (this.used === 0 && this.specialUsed === 0) return;
@@ -1619,7 +1796,8 @@ export class WarningBatch<TSpecial = unknown> {
         }
 
         const worldScale = scale * dpr;
-        const u = warnUnit(scale);
+        const sw = warnStrokeWidth(scale);
+        const minPx = 1.5 / Math.max(0.12, scale);
         const rayBuf = this.rayBuf;
 
         // 2. Five warning categories bottom-to-top; within each category, dimmed (45%) below threatening (100%)
@@ -1639,25 +1817,29 @@ export class WarningBatch<TSpecial = unknown> {
                     ctx.setTransform(worldScale, 0, 0, worldScale, originX, originY);
                     ctx.globalAlpha = alpha;
 
-                    // Merged non-stacking base fill (single nonzero fill call for the whole tier)
-                    if (baseStyle.length > 0) {
-                        ctx.beginPath();
-                        for (let i = 0; i < items.length; i++) addBaseFillPath(ctx, items[i], rayBuf);
-                        ctx.fillStyle = baseStyle;
-                        ctx.fill("nonzero");
-                    }
+                    if (cat === WARN_CAT_SHOT) {
+                        renderShotTier(ctx, items, rayBuf, sw, minPx, alpha);
+                    } else {
+                        // Merged non-stacking base fill (single nonzero fill call for the whole tier)
+                        if (baseStyle.length > 0) {
+                            ctx.beginPath();
+                            for (let i = 0; i < items.length; i++) addBaseFillPath(ctx, items[i], rayBuf);
+                            ctx.fillStyle = baseStyle;
+                            ctx.fill("nonzero");
+                        }
 
-                    // Merged non-stacking progress fill (single nonzero fill call for the whole tier)
-                    if (progStyle.length > 0) {
-                        ctx.beginPath();
-                        for (let i = 0; i < items.length; i++) addProgressFillPath(ctx, items[i], rayBuf);
-                        ctx.fillStyle = progStyle;
-                        ctx.fill("nonzero");
-                    }
+                        // Merged non-stacking progress fill (single nonzero fill call for the whole tier)
+                        if (progStyle.length > 0) {
+                            ctx.beginPath();
+                            for (let i = 0; i < items.length; i++) addProgressFillPath(ctx, items[i], rayBuf);
+                            ctx.fillStyle = progStyle;
+                            ctx.fill("nonzero");
+                        }
 
-                    // Individual borders & shape-distinguishing interior cues
-                    for (let i = 0; i < items.length; i++) {
-                        drawItemDetail(ctx, items[i], rayBuf, u, now, calm, alpha);
+                        // Single same-hue darkened borders
+                        for (let i = 0; i < items.length; i++) {
+                            drawItemDetail(ctx, items[i], rayBuf, sw, minPx, alpha);
+                        }
                     }
                     ctx.restore();
                 }
@@ -1699,6 +1881,7 @@ const SINGLE_ITEM: BatchedWarning = {
     curveOriginX: 0,
     curveOriginY: 0,
 };
+const SINGLE_ARRAY: readonly BatchedWarning[] = [SINGLE_ITEM];
 const EMPTY_RAYS = new Float32Array(0);
 
 /**
@@ -1710,8 +1893,6 @@ export function drawSingleAttackWarning(
     name: string,
     length: number,
     age: number,
-    now = 0,
-    calm = false,
     scale = 0.38
 ): boolean {
     if (!parsePitMark(name, SCRATCH_MARK)) return false;
@@ -1751,24 +1932,29 @@ export function drawSingleAttackWarning(
     }
 
     const baseAlpha = ctx.globalAlpha;
-    const u = warnUnit(scale);
-    const baseStyle = BASE_FILL_STYLES[w.category];
-    const progStyle = PROG_FILL_STYLES[w.category];
+    const sw = warnStrokeWidth(scale);
+    const minPx = 1.5 / Math.max(0.12, scale);
 
     ctx.save();
-    if (baseStyle.length > 0) {
-        ctx.beginPath();
-        addBaseFillPath(ctx, w, EMPTY_RAYS);
-        ctx.fillStyle = baseStyle;
-        ctx.fill("nonzero");
+    if (w.category === WARN_CAT_SHOT) {
+        renderShotTier(ctx, SINGLE_ARRAY, EMPTY_RAYS, sw, minPx, baseAlpha);
+    } else {
+        const baseStyle = BASE_FILL_STYLES[w.category];
+        const progStyle = PROG_FILL_STYLES[w.category];
+        if (baseStyle.length > 0) {
+            ctx.beginPath();
+            addBaseFillPath(ctx, w, EMPTY_RAYS);
+            ctx.fillStyle = baseStyle;
+            ctx.fill("nonzero");
+        }
+        if (progStyle.length > 0) {
+            ctx.beginPath();
+            addProgressFillPath(ctx, w, EMPTY_RAYS);
+            ctx.fillStyle = progStyle;
+            ctx.fill("nonzero");
+        }
+        drawItemDetail(ctx, w, EMPTY_RAYS, sw, minPx, baseAlpha);
     }
-    if (progStyle.length > 0) {
-        ctx.beginPath();
-        addProgressFillPath(ctx, w, EMPTY_RAYS);
-        ctx.fillStyle = progStyle;
-        ctx.fill("nonzero");
-    }
-    drawItemDetail(ctx, w, EMPTY_RAYS, u, now, calm, baseAlpha);
     ctx.restore();
     return true;
 }

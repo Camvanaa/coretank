@@ -1,18 +1,19 @@
 import type { Area, Biome, LayeredMap, WallMaterial } from "../layeredMap";
 
-const ROOMS = 13;
-const SIZE = 55;
+export const ROOMS = 17;
+const CENTER = (ROOMS - 1) / 2;
+export const SIZE = ROOMS * 4 + 3;
 const CELL = 500;
 const HALF = (SIZE * CELL) / 2;
-const HALL_MIN = 5;
-const HALL_MAX = 7;
-const ENTRY_ROW = 12;
-const ENTRY_COL = 27;
-const ENTRY_TILE_ROW = 51;
-const PORTAL_COL = 24;
-const REGULAR_COUNT = ROOMS * ROOMS - 9 - 3; // 157 maze rooms outside Pharaoh's Hall and Entry Vestibule
+export const HALL_MIN = CENTER - 1;
+export const HALL_MAX = CENTER + 1;
+export const ENTRY_ROW = ROOMS - 1;
+const ENTRY_COL = 3 + CENTER * 4;
+const ENTRY_TILE_ROW = 3 + ENTRY_ROW * 4;
+const PORTAL_COL = ENTRY_COL - 3;
+const REGULAR_COUNT = ROOMS * ROOMS - 9 - 3; // maze rooms outside Pharaoh's Hall and Entry Vestibule
 const LOOP_COUNT = Math.round(REGULAR_COUNT * 0.08); // ~8% extra loops over the spanning tree
-const ULTRA_TARGET = Math.round(REGULAR_COUNT * 0.08); // ~8% furthest dead-end rooms
+const ULTRA_TARGET = Math.round(REGULAR_COUNT * 0.12); // ~12% furthest dead-end rooms
 const LAMP_ROOMS = Math.round(REGULAR_COUNT * 0.4); // ~40% of maze rooms
 
 const BIOMES: readonly Biome[] = ["tombway", "sanctum"];
@@ -72,8 +73,8 @@ interface Edge {
 }
 
 /**
- * Generates the hourly 55x55 Pyramid maze from an integer seed:
- * 13x13 rooms of 3x3 cells separated by 1-cell walls inside a 2-cell border, with the central 3x3 rooms merged
+ * Generates the hourly 71x71 Pyramid maze from an integer seed:
+ * 17x17 rooms of 3x3 cells separated by 1-cell walls inside a 2-cell border, with the central 3x3 rooms merged
  * into Pharaoh's Hall (2-3 doors) and the bottom-center vestibule holding the fixed entrance and Wastes return portal.
  */
 export function buildPyramid(seed: number): LayeredMap {
@@ -98,7 +99,7 @@ export function buildPyramid(seed: number): LayeredMap {
     }
     for (let rx = HALL_MIN; rx < HALL_MAX; rx++) hOpen[ENTRY_ROW * (ROOMS - 1) + rx] = 1;
 
-    // 1. Growing-tree spanning tree (55% newest, 45% random) across all 157 regular rooms plus the Entry Vestibule.
+    // 1. Growing-tree spanning tree (55% newest, 45% random) across all regular rooms plus the Entry Vestibule.
     const visited = new Uint8Array(totalRooms);
     const active: number[] = [];
     for (let rx = HALL_MIN; rx <= HALL_MAX; rx++) {
@@ -175,7 +176,7 @@ export function buildPyramid(seed: number): LayeredMap {
         if (!isHall(rx, ry) && !isEntry(rx, ry)) regularIds.push(id);
     }
     const sortedTree = regularIds.map((id) => treeDist[id]).sort((a, b) => a - b);
-    const deepCut = sortedTree[Math.floor(sortedTree.length * 0.72)];
+    const deepCut = sortedTree[Math.floor(sortedTree.length * 0.62)];
 
     const closed: Edge[] = [];
     for (let ry = 0; ry < ROOMS; ry++) {
@@ -258,11 +259,12 @@ export function buildPyramid(seed: number): LayeredMap {
 
     // 4. Open 2-3 doors into Pharaoh's Hall from distinct deep sides (>= Legendary so no rarity jump touches the Hall).
     const doorCount = rng() < 0.5 ? 2 : 3;
+    const hallSpan = [HALL_MIN, CENTER, HALL_MAX];
     const hallSides: { outside: number; inside: number }[][] = [
-        [5, 6, 7].map((rx) => ({ outside: roomId(rx, HALL_MIN - 1), inside: roomId(rx, HALL_MIN) })),
-        [5, 6, 7].map((rx) => ({ outside: roomId(rx, HALL_MAX + 1), inside: roomId(rx, HALL_MAX) })),
-        [5, 6, 7].map((ry) => ({ outside: roomId(HALL_MIN - 1, ry), inside: roomId(HALL_MIN, ry) })),
-        [5, 6, 7].map((ry) => ({ outside: roomId(HALL_MAX + 1, ry), inside: roomId(HALL_MAX, ry) })),
+        hallSpan.map((rx) => ({ outside: roomId(rx, HALL_MIN - 1), inside: roomId(rx, HALL_MIN) })),
+        hallSpan.map((rx) => ({ outside: roomId(rx, HALL_MAX + 1), inside: roomId(rx, HALL_MAX) })),
+        hallSpan.map((ry) => ({ outside: roomId(HALL_MIN - 1, ry), inside: roomId(HALL_MIN, ry) })),
+        hallSpan.map((ry) => ({ outside: roomId(HALL_MAX + 1, ry), inside: roomId(HALL_MAX, ry) })),
     ];
     const sideBest = hallSides
         .map((candidates) => {
@@ -284,7 +286,68 @@ export function buildPyramid(seed: number): LayeredMap {
         if (diff[outside] < 4) diff[outside] = 4;
     }
 
-    // 5. Mark the furthest ~8% dead-end rooms (degree 1, Mythic, neighbor also Mythic) as pure Ultra (6).
+    // Ensure at least two edge-disjoint routes exist from Entry Vestibule to Pharaoh's Hall.
+    for (let attempt = 0; attempt < 4; attempt++) {
+        const prev = new Int32Array(totalRooms).fill(-1);
+        const q: number[] = [];
+        for (let rx = HALL_MIN; rx <= HALL_MAX; rx++) {
+            const id = roomId(rx, ENTRY_ROW);
+            prev[id] = id;
+            q.push(id);
+        }
+        let hitHall = -1;
+        for (let h = 0; h < q.length && hitHall === -1; h++) {
+            const u = q[h];
+            for (const v of openNeighbors(u, true)) {
+                if (prev[v] !== -1) continue;
+                prev[v] = u;
+                if (isHall(v % ROOMS, (v / ROOMS) | 0)) { hitHall = v; break; }
+                q.push(v);
+            }
+        }
+        if (hitHall === -1) break;
+        const usedForward = new Set<number>();
+        for (let v = hitHall; prev[v] !== v; v = prev[v]) usedForward.add(prev[v] * totalRooms + v);
+
+        const reach = new Uint8Array(totalRooms);
+        const rq: number[] = [];
+        for (let rx = HALL_MIN; rx <= HALL_MAX; rx++) {
+            const id = roomId(rx, ENTRY_ROW);
+            reach[id] = 1;
+            rq.push(id);
+        }
+        let secondRoute = false;
+        for (let h = 0; h < rq.length && !secondRoute; h++) {
+            const u = rq[h];
+            for (const v of openNeighbors(u, true)) {
+                if (reach[v] || usedForward.has(u * totalRooms + v)) continue;
+                if (isHall(v % ROOMS, (v / ROOMS) | 0)) { secondRoute = true; break; }
+                reach[v] = 1;
+                rq.push(v);
+            }
+        }
+        if (secondRoute) break;
+
+        let bridge: Edge | undefined;
+        for (const allowLeaf of [false, true]) {
+            for (const edge of closed) {
+                if ((edge.horizontal ? hOpen[edge.index] : vOpen[edge.index]) === 1) continue;
+                if (reach[edge.a] === reach[edge.b]) continue;
+                if (Math.abs(diff[edge.a] - diff[edge.b]) > 1) continue;
+                if (!allowLeaf && (isDeepLeaf(edge.a) || isDeepLeaf(edge.b))) continue;
+                bridge = edge;
+                break;
+            }
+            if (bridge) break;
+        }
+        if (!bridge) break;
+        if (bridge.horizontal) hOpen[bridge.index] = 1;
+        else vOpen[bridge.index] = 1;
+        degree[bridge.a]++;
+        degree[bridge.b]++;
+    }
+
+    // 5. Mark the furthest ~12% dead-end rooms (degree 1, Mythic, neighbor also Mythic) as pure Ultra (6).
     const ultraCandidates = regularIds
         .filter((id) => {
             if (diff[id] !== 5) return false;
@@ -301,15 +364,16 @@ export function buildPyramid(seed: number): LayeredMap {
 
     // 6. Assign biomes (outer/shallow tombway, deep interior & hall surroundings sanctum) and area indices.
     const sanctum = new Uint8Array(totalRooms);
+    const innerRing = Math.floor(CENTER / 2);
     let tombwayMythic = 0;
     for (let id = 0; id < totalRooms; id++) {
         const rx = id % ROOMS, ry = (id / ROOMS) | 0;
-        const ring = Math.max(Math.abs(rx - 6), Math.abs(ry - 6));
+        const ring = Math.max(Math.abs(rx - CENTER), Math.abs(ry - CENTER));
         if (isHall(rx, ry)) {
             sanctum[id] = 1;
         } else if (isEntry(rx, ry)) {
             sanctum[id] = 0;
-        } else if (hallDoorRooms.has(id) || (ring <= 3 && diff[id] >= 4) || (diff[id] >= 5 && ring <= 5)) {
+        } else if (hallDoorRooms.has(id) || (ring <= innerRing && diff[id] >= 4) || (diff[id] >= 5 && ring <= CENTER - 1)) {
             sanctum[id] = 1;
         } else {
             sanctum[id] = 0;
@@ -333,7 +397,7 @@ export function buildPyramid(seed: number): LayeredMap {
         else roomArea[id] = diff[id] === 3 ? 1 : diff[id] === 4 ? 2 : diff[id] === 5 ? 3 : 4;
     }
 
-    // 7. Rasterize the 55x55 layers (shape, biome, wall, area) and RLE-encode them.
+    // 7. Rasterize the 71x71 layers (shape, biome, wall, area) and RLE-encode them.
     const cells = SIZE * SIZE;
     const shape: string[] = Array(cells).fill("#");
     const areaLayer: string[] = Array(cells);
@@ -418,7 +482,7 @@ export function buildPyramid(seed: number): LayeredMap {
         entrance: [ENTRY_COL, ENTRY_TILE_ROW],
         checkpoints: [],
         portals: [{ to: "wastes", at: [PORTAL_COL, ENTRY_TILE_ROW] }],
-        boss: { area: BOSS_AREA, col: 27.5, row: 27.5, radius: 2700 },
+        boss: { area: BOSS_AREA, col: SIZE / 2, row: SIZE / 2, radius: 2700 },
         mobs: MOBS,
         lakes: [],
         areas: AREAS,
@@ -439,15 +503,15 @@ export function pyramidLamps(seed: number): readonly { x: number; y: number }[] 
 
     const lamps: { x: number; y: number }[] = [
         // Entry Vestibule (illuminates both the entrance dome and the Wastes return portal)
-        roomWorld(5, ENTRY_ROW),
-        roomWorld(6, ENTRY_ROW),
-        roomWorld(7, ENTRY_ROW),
+        roomWorld(HALL_MIN, ENTRY_ROW),
+        roomWorld(CENTER, ENTRY_ROW),
+        roomWorld(HALL_MAX, ENTRY_ROW),
         // Pharaoh's Hall (centre and four corners)
-        roomWorld(6, 6),
-        roomWorld(5, 5),
-        roomWorld(7, 5),
-        roomWorld(5, 7),
-        roomWorld(7, 7),
+        roomWorld(CENTER, CENTER),
+        roomWorld(HALL_MIN, HALL_MIN),
+        roomWorld(HALL_MAX, HALL_MIN),
+        roomWorld(HALL_MIN, HALL_MAX),
+        roomWorld(HALL_MAX, HALL_MAX),
     ];
 
     const regular: number[] = [];

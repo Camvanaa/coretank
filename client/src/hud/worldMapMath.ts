@@ -195,7 +195,7 @@ export function screenToWorld(cam: WorldCamera, viewW: number, viewH: number, sx
 /** True when zoomed out wide enough to show region names instead of dense place names. */
 export function isWideWorldView(cam: WorldCamera, viewW: number, viewH: number): boolean {
     const minSpan = Math.min(viewW, viewH) / cam.scale;
-    return minSpan > 94000;
+    return minSpan > 140000;
 }
 
 /** Nearest region to world coordinate `(wx, wy)` (used for focused legend biomes when zoomed near). */

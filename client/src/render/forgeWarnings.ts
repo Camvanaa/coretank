@@ -1,11 +1,10 @@
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
-import { WARN_CONTROL, WARN_INK, WARN_SKILL } from "./attackWarnings";
+import { WARN_CONTROL_STROKE, WARN_SKILL, WARN_SKILL_STROKE, warnStrokeWidth } from "./attackWarnings";
 
 const PI2 = Math.PI * 2;
 const WARN = WARN_SKILL;
-const WARN_LINE = WARN_INK;
-const CONTROL = WARN_CONTROL;
-const CONTROL_HI = "#bceeff";
+const WARN_STROKE = WARN_SKILL_STROKE;
+const CONTROL_STROKE = WARN_CONTROL_STROKE;
 const MOLTEN_OUT = "#d9602b";
 const MOLTEN_MID = "#ffa53a";
 const MOLTEN_CORE = "#ffe07a";
@@ -18,7 +17,6 @@ const INK = "#241a16";
 const QUENCH_DARK = "#184769";
 const QUENCH_MID = "#5bc6f2";
 const QUENCH_LIGHT = "#eefbff";
-const POUR_ARROW_FRACS = [-0.46, 0, 0.46] as const;
 const SLAG_RIBBONS = [
     [0.34, MOLTEN_MID, 22],
     [0.62, MOLTEN_MID, 26],
@@ -43,13 +41,14 @@ export function drawForgeWarning(
     age: number,
     now: number,
     calm: boolean,
-    forge: boolean
+    forge: boolean,
+    scale = 0.38
 ): boolean {
     const w = Number(width);
 
     // 1. Slag Ladle Super ReturnPour: sector:60:pour (warn), sector:60:sweep (live stream), sector:60:slag (burnt fan)
     if (kind === "sector" && (state === "pour" || state === "sweep" || state === "slag")) {
-        drawReturnPour(ctx, w, state, length, age, now, calm);
+        drawReturnPour(ctx, w, state, length, age, now, calm, scale);
         return true;
     }
 
@@ -67,17 +66,17 @@ export function drawForgeWarning(
 
     // 4. Cinder Mite explosive Husk (circle:husk, r = 110 regular / 130 Super)
     if (kind === "circle" && width === "husk") {
-        drawCinderHusk(ctx, length, age);
+        drawCinderHusk(ctx, length, age, scale);
         return true;
     }
 
     // 4b. Forge-exclusive semantic ring tags: WhirlHammer spin ring (ring:whirl) & Reheat suction ring (ring:reheat)
     if (kind === "ring" && width === "whirl") {
-        drawWhirlRing(ctx, length, now, calm);
+        drawWhirlRing(ctx, length, scale);
         return true;
     }
     if (kind === "ring" && width === "reheat") {
-        drawReheatRing(ctx, length, now, calm);
+        drawReheatRing(ctx, length, scale);
         return true;
     }
 
@@ -99,7 +98,8 @@ function drawReturnPour(
     length: number,
     age: number,
     now: number,
-    calm: boolean
+    calm: boolean,
+    scale: number
 ): void {
     const span = EXPEDITION.mobMoves.slagladle.width;
     const half = state === "slag" ? Math.min(Math.PI, Math.max(0, age) * 0.5) : (halfDeg * Math.PI) / 180;
@@ -157,56 +157,28 @@ function drawReturnPour(
 
     // Warning (`pour`) or Live Sweep (`sweep`)
     const prog = clamp01(age);
-    ctx.fillStyle = state === "pour" ? "rgba(241, 78, 84, 0.16)" : "rgba(241, 78, 84, 0.10)";
+    ctx.fillStyle = state === "pour" ? "rgba(230, 88, 93, 0.18)" : "rgba(230, 88, 93, 0.10)";
     ctx.fill();
 
     ctx.save();
     ctx.clip();
 
     if (state === "pour") {
-        // Radial warning charge wash
+        // Radial warning charge wash (no arrows, no progress-front outline)
         if (prog > 0.01) {
             ctx.beginPath();
             ctx.moveTo(0, 0);
             ctx.arc(0, 0, length * prog, -half, half);
             ctx.closePath();
-            ctx.fillStyle = "rgba(241, 78, 84, 0.18)";
+            ctx.fillStyle = "rgba(230, 88, 93, 0.26)";
             ctx.fill();
         }
-        // Highlighted starting edge (-half) where the 110-wide stream begins sweeping clockwise
+        // Subtle starting-edge molten strip along `-half` so start angle stays clear without arrows
         ctx.save();
         ctx.rotate(-half);
-        ctx.fillStyle = "rgba(241, 78, 84, 0.34)";
+        ctx.fillStyle = "rgba(235, 147, 66, 0.28)";
         ctx.fillRect(0, -span * 0.5, length, span);
-        ctx.fillStyle = "rgba(255, 165, 58, 0.45)";
-        ctx.fillRect(0, -span * 0.5, length * prog, span);
-        ctx.fillStyle = MOLTEN_MID;
-        ctx.fillRect(0, 0, length, 10);
-        ctx.fillStyle = MOLTEN_LINE;
-        ctx.fillRect(0, 10, length, 3);
         ctx.restore();
-
-        // Three clockwise sweep-direction arrows inside the fan
-        const arrowR = length * 0.62;
-        ctx.lineCap = "round";
-        ctx.lineJoin = "round";
-        for (let idx = 0; idx < POUR_ARROW_FRACS.length; idx++) {
-            const frac = POUR_ARROW_FRACS[idx];
-            const a = half * frac;
-            const cx = arrowR * Math.cos(a), cy = arrowR * Math.sin(a);
-            const tx = -Math.sin(a), ty = Math.cos(a);
-            const rx = Math.cos(a), ry = Math.sin(a);
-            ctx.beginPath();
-            ctx.moveTo(cx - tx * 24 - rx * 20, cy - ty * 24 - ry * 20);
-            ctx.lineTo(cx + tx * 22, cy + ty * 22);
-            ctx.lineTo(cx - tx * 24 + rx * 20, cy - ty * 24 + ry * 20);
-            ctx.strokeStyle = WARN_LINE;
-            ctx.lineWidth = 13;
-            ctx.stroke();
-            ctx.strokeStyle = "#ffd6d8";
-            ctx.lineWidth = 5.5;
-            ctx.stroke();
-        }
     } else {
         // Live molten iron pour sweeping clockwise across the exact sector
         const { sweep } = EXPEDITION.superSkills.slagladle;
@@ -248,17 +220,23 @@ function drawReturnPour(
         ctx.restore();
     }
 
-    // Crisp double-stroked exact sector border (clipped strictly inside the hitbox)
+    // Single same-hue border for warning (`pour`), existing live rim for `sweep`
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.arc(0, 0, length, -half, half);
     ctx.closePath();
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 22;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 11;
-    ctx.stroke();
+    if (state === "pour") {
+        ctx.strokeStyle = WARN_STROKE;
+        ctx.lineWidth = warnStrokeWidth(scale) * 2;
+        ctx.stroke();
+    } else {
+        ctx.strokeStyle = MOLTEN_LINE;
+        ctx.lineWidth = 22;
+        ctx.stroke();
+        ctx.strokeStyle = WARN;
+        ctx.lineWidth = 11;
+        ctx.stroke();
+    }
     ctx.restore();
     ctx.restore();
 }
@@ -384,53 +362,31 @@ function drawQuenchPulse(ctx: CanvasRenderingContext2D, radius: number, age: num
     ctx.restore();
 }
 
-function drawCinderHusk(ctx: CanvasRenderingContext2D, radius: number, age: number): void {
+function drawCinderHusk(ctx: CanvasRenderingContext2D, radius: number, age: number, scale: number): void {
     if (radius <= 1) return;
     const prog = clamp01(age);
+    const sw = warnStrokeWidth(scale);
 
     ctx.save();
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, PI2);
-    ctx.fillStyle = "rgba(241, 78, 84, 0.16)";
+    ctx.fillStyle = "rgba(230, 88, 93, 0.18)";
     ctx.fill();
 
-    ctx.save();
-    ctx.clip();
-    // Expanding detonation progress disc
+    // Expanding detonation progress disc (no stroke on progress edge)
     if (prog > 0.01) {
         ctx.beginPath();
         ctx.arc(0, 0, radius * prog, 0, PI2);
-        ctx.fillStyle = "rgba(241, 78, 84, 0.28)";
+        ctx.fillStyle = "rgba(230, 88, 93, 0.26)";
         ctx.fill();
-        ctx.strokeStyle = WARN;
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
     }
-    // Crisp cardinal blast-edge ticks inside exact radius
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    for (let i = 0; i < 4; i++) {
-        const a = (i * Math.PI) / 2;
-        ctx.moveTo((radius - 16) * Math.cos(a), (radius - 16) * Math.sin(a));
-        ctx.lineTo((radius - 4) * Math.cos(a), (radius - 4) * Math.sin(a));
-    }
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 7;
-    ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 3;
-    ctx.stroke();
 
-    // Double-stroked exact blast perimeter clipped inside
+    // Single same-hue blast perimeter on exact radius
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, PI2);
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 20;
+    ctx.strokeStyle = WARN_STROKE;
+    ctx.lineWidth = sw;
     ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 10;
-    ctx.stroke();
-    ctx.restore();
 
     // Glowing cracked Cinder Mite husk shell in the center (brightens steadily with fuse progress; no flicker)
     const huskR = 23 + 6 * prog;
@@ -529,89 +485,42 @@ function drawWhirlArm(ctx: CanvasRenderingContext2D, length: number, width: numb
     ctx.restore();
 }
 
-function drawWhirlRing(ctx: CanvasRenderingContext2D, radius: number, now: number, calm: boolean): void {
-    const insetR = radius - 6;
+function drawWhirlRing(ctx: CanvasRenderingContext2D, radius: number, scale: number): void {
+    const sw = warnStrokeWidth(scale);
     ctx.save();
-    ctx.setLineDash([34, 18]);
     ctx.beginPath();
-    ctx.arc(0, 0, insetR, 0, PI2);
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 12;
+    ctx.arc(0, 0, radius, 0, PI2);
+    ctx.fillStyle = "rgba(230, 88, 93, 0.12)";
+    ctx.fill();
+    ctx.strokeStyle = WARN_STROKE;
+    ctx.lineWidth = sw;
     ctx.stroke();
-    ctx.strokeStyle = WARN;
-    ctx.lineWidth = 6;
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Four clockwise curved arrows strictly inside the exact spin radius
-    const spin = calm ? 0.35 : (now * 0.0022) % PI2;
-    const ar = insetR - 30;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    for (let i = 0; i < 4; i++) {
-        const a0 = spin + (i * Math.PI) / 2;
-        const a1 = a0 + 0.38;
-        const c = Math.cos(a1), s = Math.sin(a1), tx = -s, ty = c;
-        ctx.beginPath();
-        ctx.arc(0, 0, ar, a0, a1);
-        ctx.moveTo(ar * c - tx * 20 - c * 14, ar * s - ty * 20 - s * 14);
-        ctx.lineTo(ar * c, ar * s);
-        ctx.lineTo(ar * c - tx * 20 + c * 14, ar * s - ty * 20 + s * 14);
-        ctx.strokeStyle = WARN_LINE;
-        ctx.lineWidth = 11;
-        ctx.stroke();
-        ctx.strokeStyle = WARN;
-        ctx.lineWidth = 5;
-        ctx.stroke();
-    }
     ctx.restore();
 }
 
-function drawReheatRing(ctx: CanvasRenderingContext2D, radius: number, now: number, calm: boolean): void {
-    const insetR = radius - 6;
+function drawReheatRing(ctx: CanvasRenderingContext2D, radius: number, scale: number): void {
+    const sw = warnStrokeWidth(scale);
+    const minPx = 1.5 / Math.max(0.12, scale);
+    const inset = Math.min(Math.max(sw * 2.8, 16), radius * 0.2);
+    const baseA = ctx.globalAlpha;
+
     ctx.save();
-    // Control-blue dashed outer pull boundary strictly inside exact r = 900 (no opaque fill over inner blast circle)
-    ctx.setLineDash([36, 20]);
+    // Control-blue double solid ring strictly on exact pull boundary (no dashes, no chevrons)
     ctx.beginPath();
-    ctx.arc(0, 0, insetR, 0, PI2);
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 12;
+    ctx.arc(0, 0, radius, 0, PI2);
+    ctx.fillStyle = "rgba(82, 176, 224, 0.12)";
+    ctx.fill();
+    ctx.strokeStyle = CONTROL_STROKE;
+    ctx.globalAlpha = baseA;
+    ctx.lineWidth = sw;
     ctx.stroke();
-    ctx.strokeStyle = CONTROL;
-    ctx.lineWidth = 6;
-    ctx.stroke();
-    ctx.setLineDash([]);
 
-    // Subtle inward-moving suction pulse ring (static in calm mode)
-    const phase = calm ? 0.35 : (now * 0.00085) % 1;
-    const innerR = insetR * (1 - 0.28 * phase);
-    ctx.beginPath();
-    ctx.arc(0, 0, innerR, 0, PI2);
-    ctx.strokeStyle = `rgba(76, 201, 240, ${(calm ? 0.38 : 0.44 * Math.min(1, 3 * phase, 2.5 * (1 - phase))).toFixed(3)})`;
-    ctx.lineWidth = 5;
-    ctx.setLineDash([26, 22]);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Eight bold inward-pointing suction chevrons tucked inside r = 900
-    const shift = calm ? 0 : 14 * phase;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    for (let i = 0; i < 8; i++) {
-        const a = (i * PI2) / 8;
-        const c = Math.cos(a), s = Math.sin(a), nx = -s, ny = c;
-        const backR = insetR - 18 - shift;
-        const tipR = backR - 32;
-        ctx.moveTo(backR * c - nx * 20, backR * s - ny * 20);
-        ctx.lineTo(tipR * c, tipR * s);
-        ctx.lineTo(backR * c + nx * 20, backR * s + ny * 20);
+    if (radius - inset >= 6) {
+        ctx.globalAlpha = baseA * 0.78;
+        ctx.lineWidth = Math.max(minPx, sw * 0.72);
+        ctx.beginPath();
+        ctx.arc(0, 0, radius - inset, 0, PI2);
+        ctx.stroke();
     }
-    ctx.strokeStyle = WARN_LINE;
-    ctx.lineWidth = 12;
-    ctx.stroke();
-    ctx.strokeStyle = CONTROL_HI;
-    ctx.lineWidth = 5;
-    ctx.stroke();
     ctx.restore();
 }

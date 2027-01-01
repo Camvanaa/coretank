@@ -309,6 +309,44 @@ const migrations = [
         time INTEGER NOT NULL
      ) STRICT;
      CREATE INDEX case_history_owner_id ON case_history(owner, id DESC);`,
+    // v27: remap checkpoints and waypoints to the reworked expedition maps (7 surface co-op zones, 35 points).
+    `CREATE TEMP TABLE cp_map (zone TEXT NOT NULL, old_cell TEXT NOT NULL, new_cell TEXT NOT NULL, PRIMARY KEY (zone, old_cell));
+     INSERT INTO temp.cp_map VALUES
+        ('fields','48,66','85,67'),('fields','85,57','131,13'),('fields','9,72','55,76'),('fields','38,100','67,151'),('fields','84,93','164,146'),
+        ('wastes','27,50','20,86'),('wastes','46,27','58,47'),('wastes','35,71','36,132'),('wastes','99,22','153,35'),('wastes','91,83','120,161'),
+        ('frozensea','84,88','20,156'),('frozensea','102,95','82,160'),('frozensea','45,68','61,108'),('frozensea','80,64','150,146'),('frozensea','66,18','48,25'),
+        ('stormheights','24,72','26,19'),('stormheights','12,95','40,150'),('stormheights','23,28','84,19'),('stormheights','41,96','66,90'),('stormheights','55,71','88,134'),
+        ('ruins','48,11','64,20'),('ruins','15,46','28,84'),('ruins','80,40','104,52'),('ruins','32,64','34,115'),('ruins','83,71','132,110'),
+        ('citadel','64,86','88,159'),('citadel','30,65','26,144'),('citadel','97,66','150,144'),('citadel','43,48','46,90'),('citadel','85,48','130,90'),
+        ('firstforge','21,86','47,81'),('firstforge','15,68','17,54'),('firstforge','64,80','62,68'),('firstforge','16,35','22,34'),('firstforge','79,37','74,31');
+     CREATE TEMP TABLE cp_fallback (zone TEXT PRIMARY KEY, entrance TEXT NOT NULL, lowest TEXT NOT NULL);
+     INSERT INTO temp.cp_fallback VALUES
+        ('fields','85,67','113,42'),
+        ('wastes','20,86','16,57'),
+        ('frozensea','20,156','46,163'),
+        ('stormheights','26,19','50,33'),
+        ('ruins','64,20','92,19'),
+        ('citadel','88,159','88,136'),
+        ('firstforge','47,81','62,68');
+     CREATE TEMP TABLE migrated_cp AS
+        SELECT c.owner, c.zone, COALESCE(m.new_cell, f.entrance) AS cell
+        FROM checkpoints c
+        JOIN temp.cp_fallback f ON f.zone = c.zone
+        LEFT JOIN temp.cp_map m ON m.zone = c.zone AND m.old_cell = c.cell;
+     DELETE FROM checkpoints WHERE zone IN (SELECT zone FROM temp.cp_fallback);
+     INSERT INTO checkpoints SELECT owner, zone, cell FROM temp.migrated_cp;
+     DROP TABLE temp.migrated_cp;
+     CREATE TEMP TABLE migrated_wp AS
+        SELECT DISTINCT w.owner, w.zone, COALESCE(m.new_cell, f.lowest) AS cell
+        FROM waypoints w
+        JOIN temp.cp_fallback f ON f.zone = w.zone
+        LEFT JOIN temp.cp_map m ON m.zone = w.zone AND m.old_cell = w.cell;
+     DELETE FROM waypoints WHERE zone IN (SELECT zone FROM temp.cp_fallback);
+     INSERT OR IGNORE INTO waypoints SELECT owner, zone, cell FROM temp.migrated_wp;
+     DROP TABLE temp.migrated_wp;
+     DROP TABLE temp.cp_fallback;
+     DROP TABLE temp.cp_map;
+     DELETE FROM passages;`,
 ];
 
 const unitProgress = `SELECT u.id, u.core, u.temper, u.temper_unlocked, u.owner, u.nodes,
