@@ -28,7 +28,7 @@ import Harpoon from "./Projectile/Harpoon";
 import { Capacitors } from "./Capacitors";
 import { Overheater } from "./Overheater";
 import { Recaster } from "./Recaster";
-import LivingEntity, { type ReceiveDamageOptions } from "../Live";
+import LivingEntity, { TANK_MAX_DAMAGE_MULTIPLIER, type ReceiveDamageOptions } from "../Live";
 import ObjectEntity from "../Object";
 import Barrel from "./Barrel";
 
@@ -292,7 +292,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (this.game.playersOnMap) this.setGlobalEntity();
 
         this.damagePerTick = 5;
-        this.maxDamageMultiplier = 6;
+        this.maxDamageMultiplier = TANK_MAX_DAMAGE_MULTIPLIER;
         if (!skipInitialTank) this.setTank(Tank.Basic);
 
         this.entityTags |= EntityTags.isTank;
@@ -1365,9 +1365,13 @@ export default class TankBody extends LivingEntity implements BarrelBase {
      * Shell 0.6, Ammit 0.5, Bagliore 0.7, light/medium 1.0; 0 during invulnerability/spawn protection).
      * Drones and deployables inherit LivingEntity's unscaled impulse (docs/plan/04-cores.md).
      */
+    public get externalKnockbackFactor() {
+        if (this.dash?.running || this.isKitDashing() || this.isSpawnProtected() || this.isTempInvulnerable() || this.isInvulnerable) return 0;
+        return this.physicsData.values.absorbtionFactor;
+    }
+
     public override applyExternalKnockback(vx: number, vy: number): void {
-        if (this.dash?.running || this.isKitDashing() || this.isSpawnProtected() || this.isTempInvulnerable() || this.isInvulnerable) return;
-        const factor = this.physicsData.values.absorbtionFactor;
+        const factor = this.externalKnockbackFactor;
         if (factor <= 0) return;
         this.velocity.add({ x: vx * factor, y: vy * factor });
     }

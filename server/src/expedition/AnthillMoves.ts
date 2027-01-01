@@ -22,7 +22,7 @@ import type { Fields } from "./Fields";
 import { oneImpact } from "./FrozenMoves";
 import { Mark } from "./Ground";
 import type { Mob } from "./Mob";
-import { Move, room, type Book } from "./MobMoves";
+import { Move, type Book } from "./MobMoves";
 import { Dash, SuperSkill, alive, at, distance, offset, type Lane, type Point } from "./SuperSkills";
 
 const superRules = rules.antSuper;
@@ -47,7 +47,7 @@ class Pounce extends Move {
     public override ready() { return !this.mob.held; }
 
     private lockLeg(target: LivingEntity, ticks: number) {
-        const len = rules.soldierant.pounceTicks * rules.soldierant.pounceSpeed;
+        const len = this.mob.chargeRange(rules.soldierant.pounceTicks * rules.soldierant.pounceSpeed) - this.mob.sizeDelta;
         const angle = (this.mob.positionData.angle = this.mob.aim(target));
         this.line = this.lane(this.origin, angle, len, 2 * this.mob.physicsData.values.size, ticks, "dash");
     }
@@ -77,11 +77,19 @@ class Pounce extends Move {
         if (this.dash) {
             const moving = this.dash.step(pounceSpeed, (tank, p) => this.hit(tank, hit, p));
             this.legTicks++;
-            if (moving && this.legTicks <= pounceTicks && !this.mob.held && !this.hitWall) return true;
+            const maxTicks = Math.max(pounceTicks, Math.ceil(this.line.length / pounceSpeed));
+            if (moving && this.legTicks <= maxTicks && !this.mob.held && !this.hitWall) return true;
             this.dash.stop();
             this.dash = undefined;
             if (--this.left <= 0 || this.mob.held) return false;
-            const prey = alive(this.target) && this.owner.canReach(this.target) ? this.target : this.mob.moveTarget(sight);
+            const followRange = this.reachFor(sight);
+            const prey =
+                alive(this.target) &&
+                this.zone.targets.includes(this.target) &&
+                this.mob.visible(this.target, followRange) &&
+                this.mob.clearPath(this.origin, at(this.target))
+                    ? this.target
+                    : this.mob.moveTarget(sight);
             if (!prey) return false;
             this.target = prey;
             const ticks = this.mob.dodgeTicks(prey, warn);
@@ -114,7 +122,7 @@ class AcidLob extends Move {
 
     public override ready() {
         const spec = rules.acidant;
-        const maxD = this.reachFor(spec.maxLob);
+        const maxD = this.mob.attackRange(spec.maxLob);
         const d = Math.max(spec.minLob, Math.min(maxD, distance(this.origin, at(this.target))));
         const base = this.mob.aim(this.target);
         const offsets = this.epic ? [-spec.epicSpread, 0, spec.epicSpread] : [0];
@@ -123,7 +131,7 @@ class AcidLob extends Move {
             const p = offset(this.origin, base + offsets[i], d);
             if (!this.blocked(p, 0, true) && this.mob.clearPath(this.origin, p)) this.sites.push(p);
         }
-        return this.sites.length > 0 && room(this.target) >= this.sites.length;
+        return this.sites.length > 0;
     }
 
     protected override begin() {
@@ -135,7 +143,7 @@ class AcidLob extends Move {
     }
 
     protected override run() {
-        if (this.full(this.sites.length)) return true;
+        if (this.lost()) return true;
         const { flight, radius, hit, poolLasts, poolEvery, poolHit, vuln } = rules.acidant;
         const from = this.origin;
         const since = this.now;
@@ -143,25 +151,24 @@ class AcidLob extends Move {
         const struck = new WeakSet<LivingEntity>();
         for (let i = 0; i < this.sites.length; i++) {
             const p = this.sites[i];
-            const shot = this.round("shell", from, toward(from, p), hit, flight + 2, "acidglob", this.target, r);
+            const air = this.mob.lobTicks(flight, rules.acidant.maxLob, distance(from, p));
+            const shot = this.round("shell", from, toward(from, p), hit, air + 2, "acidglob", r);
             if (!shot) continue;
             shot.elementMove = "acidant:acid";
             shot.sweep(true);
-            const mark = new Mark(this.zone, "circle:drop", p, radius, 0, flight, this.mob);
-            const prevEnd = shot.onRoundEnd;
+            const mark = new Mark(this.zone, "circle:drop", p, radius, 0, air, this.mob);
             shot.onRoundEnd = () => {
-                prevEnd?.();
                 if (mark.hash) mark.destroy(false);
             };
             shot.orders = () => {
                 const elapsed = this.zone.game.tick - since;
                 shot.halt();
-                lob(shot, from, p, Math.min(1, elapsed / flight), r);
+                lob(shot, from, p, Math.min(1, elapsed / air), r);
                 if (!this.mob.clearPath(from, at(shot))) {
                     shot.destroy(false);
                     return;
                 }
-                if (elapsed >= flight) {
+                if (elapsed >= air) {
                     if (mark.hash) mark.destroy(false);
                     if (!this.blocked(p, 0, true) && this.mob.clearPath(from, p)) {
                         const targets = this.zone.targets;
@@ -196,6 +203,11 @@ class AcidLob extends Move {
 class ThrowLeaf extends Move {
     protected override get elementMove() { return "leafcutter:leaf"; }
     public override get warn() { return rules.leafcutter.warn; }
+    private shard = this.rangedShot({
+        speed: rules.leafcutter.shardSpeed,
+        life: rules.leafcutter.shardLife,
+        hit: rules.leafcutter.shardHit,
+    });
     private path!: Lane;
     private thrown = false;
     private caught = false;
@@ -206,7 +218,7 @@ class ThrowLeaf extends Move {
     }
 
     public override ready() {
-        return !this.mob.thrownShield && !this.mob.special?.shieldDown && room(this.target) > 0;
+        return !this.mob.thrownShield && !this.mob.special?.shieldDown;
     }
 
     private clearShardMarks() {
@@ -218,15 +230,16 @@ class ThrowLeaf extends Move {
 
     protected override begin() {
         const w = this.shieldWidth;
-        const length = this.reachFor(rules.leafcutter.length);
+        const length = this.mob.attackRange(rules.leafcutter.length);
         this.path = this.lane(this.origin, (this.mob.positionData.angle = this.mob.aim(this.target)), length, w);
     }
 
     private throwDisc(): boolean {
-        const { speed, hit, shardAngles, shardSpeed, shardLife, shardWarn } = rules.leafcutter;
+        const { hit, shardAngles, shardWarn } = rules.leafcutter;
+        const speed = rules.leafcutter.speed * this.mob.shotSpeedScale;
         const { from, angle, length, width } = this.path;
         if (length <= 0) return false;
-        const shield = this.round("shell", from, angle, hit, 2 * Math.ceil(length / speed) + 4, "leafshield", this.target, width / 2);
+        const shield = this.round("shell", from, angle, hit, 2 * Math.ceil(length / speed) + 4, "leafshield", width / 2);
         if (!shield) return false;
         this.thrown = true;
         this.mob.thrownShield = shield;
@@ -234,9 +247,7 @@ class ThrowLeaf extends Move {
         shield.orbiting = shield.hasCustomCollision = true;
         shield.damageReduction = 0;
         shield.elementMove = "leafcutter:leaf";
-        const release = shield.onRoundEnd;
         shield.onRoundEnd = () => {
-            release?.();
             this.mob.thrownShield = undefined;
             this.mob.nameData.name = this.mob.nameData.name.replace(/:unshielded$/, "");
             this.clearShardMarks();
@@ -278,7 +289,7 @@ class ThrowLeaf extends Move {
             if (this.epic && back && !previewed && left <= shardWarn * speed) {
                 previewed = true;
                 const sr = this.size("shell");
-                const range = shardSpeed * shardLife;
+                const range = this.shard.range;
                 const ticks = Math.max(1, Math.ceil(left / speed));
                 for (let i = 0; i < shardAngles.length; i++) {
                     const sa = angle + shardAngles[i] * rad;
@@ -303,21 +314,22 @@ class ThrowLeaf extends Move {
 
     protected override run() {
         if (!this.thrown) {
-            if (this.full(1)) return true;
+            if (this.lost()) return true;
             return this.throwDisc();
         }
         if (this.mob.thrownShield) return true;
         if (this.epic && this.caught && alive(this.mob)) {
-            const { shardAngles, shardSpeed, shardLife, shardHit } = rules.leafcutter;
+            const { shardAngles } = rules.leafcutter;
+            const { speed, life, hit, range } = this.shard;
             const r = this.size("shell");
             const intercept = oneImpact();
             for (let i = 0; i < shardAngles.length; i++) {
                 const a = this.path.angle + shardAngles[i] * rad;
-                const shot = this.round("shell", this.edge(a, r), a, shardHit, shardLife, "leafshard");
+                const shot = this.round("shell", this.edge(a, r), a, hit, life, "leafshard");
                 if (shot) {
                     shot.elementMove = "leafcutter:shard";
                     shot.onHullHit = intercept;
-                    this.fly(shot, a, shardSpeed, shardSpeed * shardLife);
+                    this.fly(shot, a, speed, range);
                 }
             }
         }
@@ -458,7 +470,8 @@ class MandibleBlitz extends SuperSkill {
 
     private aimLeg(target: LivingEntity, ticks: number) {
         const angle = (this.mob.positionData.angle = this.mob.aim(target));
-        this.line = this.lane(this.origin, angle, this.spec.length, 2 * this.mob.physicsData.values.size, ticks, "dash");
+        const length = this.zone.isSpiral ? this.spec.length : this.mob.chargeRange(this.spec.length);
+        this.line = this.lane(this.origin, angle, length, 2 * this.mob.physicsData.values.size, ticks, "dash");
     }
 
     protected begin(target: LivingEntity) {
@@ -620,7 +633,8 @@ class AcidDeluge extends SuperSkill {
 
     private planWave(waveIndex: number, target: LivingEntity) {
         const { count, spread, radius } = this.spec;
-        const d = Math.max(rules.acidant.minLob, Math.min(this.reachFor(rules.acidant.maxLob), distance(this.origin, at(target))));
+        const maxLob = this.zone.isSpiral ? this.reachFor(rules.acidant.maxLob) : this.skillLength(rules.acidant.maxLob);
+        const d = Math.max(rules.acidant.minLob, Math.min(maxLob, distance(this.origin, at(target))));
         const base = this.mob.aim(target) + (waveIndex % 2 ? spread / 2 : 0);
         const sites: Point[] = [];
         for (let i = 0; i < count; i++) {
@@ -641,24 +655,25 @@ class AcidDeluge extends SuperSkill {
         const struck = new WeakSet<LivingEntity>();
         for (let i = 0; i < sites.length; i++) {
             const p = sites[i];
-            const shot = this.body("shell", from, toward(from, p), hit, flight + 2, r, "acidglob");
+            const air = this.mob.lobTicks(flight, rules.acidant.maxLob, distance(from, p));
+            const shot = this.body("shell", from, toward(from, p), hit, air + 2, r, "acidglob");
             if (!shot) continue;
             this.mob.setFree(shot);
             shot.elementMove = "acidant:deluge";
             shot.sweep(true);
-            const mark = new Mark(this.zone, "circle:drop", p, radius, 0, flight, this.mob);
+            const mark = new Mark(this.zone, "circle:drop", p, radius, 0, air, this.mob);
             shot.onRoundEnd = () => {
                 if (mark.hash) mark.destroy(false);
             };
             shot.orders = () => {
                 const elapsed = this.zone.game.tick - since;
                 shot.halt();
-                lob(shot, from, p, Math.min(1, elapsed / flight), r);
+                lob(shot, from, p, Math.min(1, elapsed / air), r);
                 if (!this.mob.clearPath(from, at(shot))) {
                     shot.destroy(false);
                     return;
                 }
-                if (elapsed >= flight) {
+                if (elapsed >= air) {
                     if (mark.hash) mark.destroy(false);
                     if (!this.blocked(p, 0, true) && this.mob.clearPath(from, p)) {
                         const targets = this.zone.targets;
@@ -763,7 +778,7 @@ class LeafCyclone extends SuperSkill {
     protected begin(target: LivingEntity) {
         const { count, spread } = this.spec;
         const w = this.discWidth;
-        const length = this.reachFor(this.spec.length);
+        const length = this.skillLength(this.spec.length);
         const heading = (this.mob.positionData.angle = this.mob.aim(target));
         this.lanes3 = [];
         for (let i = 0; i < count; i++) {
@@ -774,7 +789,8 @@ class LeafCyclone extends SuperSkill {
     }
 
     protected override strike() {
-        const { speed, hit } = this.spec;
+        const { hit } = this.spec;
+        const speed = this.spec.speed * this.mob.shotSpeedScale;
         if (!this.lanes3.length) return false;
         this.throwing = true;
         this.mob.nameData.name += ":unshielded";
@@ -852,17 +868,18 @@ class LeafCyclone extends SuperSkill {
         this.lanes3 = [];
         if (!cut && wasThrowing && alive(this.mob)) {
             const { shards, shardSpeed, shardLife, shardHit, down } = this.spec;
+            const shard = this.skillShot(shardSpeed, shardLife);
             const r = this.size("shell");
             const base = this.mob.positionData.angle;
             const intercept = oneImpact();
             for (let i = 0; i < shards; i++) {
                 const a = base + (i * turn) / shards;
-                const shot = this.body("shell", this.edge(a, r), a, shardHit, shardLife, r, "leafshard");
+                const shot = this.body("shell", this.edge(a, r), a, shardHit, shard.life, r, "leafshard");
                 if (shot) {
                     this.mob.setFree(shot);
                     shot.elementMove = "leafcutter:shard";
                     shot.onHullHit = intercept;
-                    this.fly(shot, a, shardSpeed, shardSpeed * shardLife);
+                    this.fly(shot, a, shard.speed, shard.range);
                 }
             }
             this.downUntil = this.now + down;
@@ -898,7 +915,7 @@ class SubterraneanEruption extends SuperSkill {
             this.now - this.lastFoeTick <= catalog.superSkills.memory &&
             this.zone.targets.includes(this.lastFoe)
         ) {
-            return this.mob.nearest(this.reachFor(catalog.superSkills.retaliation), [this.lastFoe]);
+            return this.mob.nearest(this.retaliationRange, [this.lastFoe]);
         }
         return undefined;
     }
@@ -959,8 +976,8 @@ export const anthillMoves: Partial<Record<Species, Book>> = {
     workerant: {},
     soldierant: { event: Pounce },
     antegg: {},
-    acidant: { timed: [{ move: AcidLob, interval: rules.acidant.interval, range: rules.acidant.maxLob }] },
-    leafcutter: { timed: [{ move: ThrowLeaf, interval: rules.leafcutter.interval, range: rules.leafcutter.range }] },
+    acidant: { timed: [{ move: AcidLob, interval: rules.acidant.interval, range: rules.acidant.maxLob, ranged: true }] },
+    leafcutter: { timed: [{ move: ThrowLeaf, interval: rules.leafcutter.interval, range: rules.leafcutter.range, ranged: true }] },
     nesthole: {},
 };
 

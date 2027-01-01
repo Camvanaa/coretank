@@ -159,21 +159,81 @@ export class WallOutline {
         return wall ? Math.hypot(wall.x - ax, wall.y - ay) / (Math.hypot(bx - ax, by - ay) || 1) : 1;
     }
 
+    /** Distance along `(cos, sin)` until leaving the current bucket when its 3×3 neighborhood is wall-free for `radius`. */
+    openStep(x: number, y: number, cos: number, sin: number, radius: number): number {
+        if (radius >= BUCKET - 1) return 0;
+        const c = Math.floor((x - this.left) / BUCKET), r = Math.floor((y - this.top) / BUCKET);
+        if (c <= 0 || c >= this.cols - 1 || r <= 0 || r >= this.rows - 1) return 0;
+        const cols = this.cols;
+        for (let dr = -1; dr <= 1; dr++) {
+            const base = (r + dr) * cols + c;
+            if (this.buckets[base - 1] || this.solid[base - 1] ||
+                this.buckets[base] || this.solid[base] ||
+                this.buckets[base + 1] || this.solid[base + 1]) return 0;
+        }
+        const tx = cos > 1e-9 ? (this.left + (c + 1) * BUCKET - x) / cos : cos < -1e-9 ? (this.left + c * BUCKET - x) / cos : Infinity;
+        const ty = sin > 1e-9 ? (this.top + (r + 1) * BUCKET - y) / sin : sin < -1e-9 ? (this.top + r * BUCKET - y) / sin : Infinity;
+        const dist = tx < ty ? tx : ty;
+        return dist > 0 ? dist : 0;
+    }
+
     /** Where the way from a to b first goes into a wall. */
-    private entry(ax: number, ay: number, bx: number, by: number) {
+    private entry(ax: number, ay: number, bx: number, by: number): { edge: WallEdge; x: number; y: number } | null {
         const wx = bx - ax, wy = by - ay;
         let first: { edge: WallEdge; x: number; y: number } | null = null, soonest = Infinity;
-        const right = this.col(Math.max(ax, bx)), bottom = this.row(Math.max(ay, by));
-        for (let r = this.row(Math.min(ay, by)); r <= bottom; r++) for (let c = this.col(Math.min(ax, bx)); c <= right; c++) for (const edge of this.buckets[r * this.cols + c] ?? []) {
-            const towards = wx * edge.nx + wy * edge.ny;
-            if (towards >= 0) continue;
-            const t = ((edge.ax - ax) * edge.nx + (edge.ay - ay) * edge.ny) / towards;
-            if (t < 0 || t > 1 || t >= soonest) continue;
-            const x = ax + t * wx, y = ay + t * wy, ex = edge.bx - edge.ax, ey = edge.by - edge.ay;
-            const along = (x - edge.ax) * ex + (y - edge.ay) * ey;
-            if (along < 0 || along > ex * ex + ey * ey) continue;
-            soonest = t;
-            first = { edge, x, y };
+        const checkBucket = (bucket: WallEdge[] | undefined) => {
+            if (!bucket) return;
+            for (let i = 0; i < bucket.length; i++) {
+                const edge = bucket[i];
+                const towards = wx * edge.nx + wy * edge.ny;
+                if (towards >= 0) continue;
+                const t = ((edge.ax - ax) * edge.nx + (edge.ay - ay) * edge.ny) / towards;
+                if (t < 0 || t > 1 || t >= soonest) continue;
+                const x = ax + t * wx, y = ay + t * wy, ex = edge.bx - edge.ax, ey = edge.by - edge.ay;
+                const along = (x - edge.ax) * ex + (y - edge.ay) * ey;
+                if (along < 0 || along > ex * ex + ey * ey) continue;
+                soonest = t;
+                first = { edge, x, y };
+            }
+        };
+        const c0 = this.col(ax), r0 = this.row(ay), c1 = this.col(bx), r1 = this.row(by);
+        if (c0 === c1 && r0 === r1) {
+            checkBucket(this.buckets[r0 * this.cols + c0]);
+            return first;
+        }
+        const maxX = this.left + this.cols * BUCKET, maxY = this.top + this.rows * BUCKET;
+        if (ax < this.left || ax > maxX || ay < this.top || ay > maxY ||
+            bx < this.left || bx > maxX || by < this.top || by > maxY) {
+            const leftC = c0 < c1 ? c0 : c1, rightC = c0 > c1 ? c0 : c1;
+            const topR = r0 < r1 ? r0 : r1, botR = r0 > r1 ? r0 : r1;
+            for (let r = topR; r <= botR; r++) {
+                for (let c = leftC; c <= rightC; c++) checkBucket(this.buckets[r * this.cols + c]);
+            }
+            return first;
+        }
+        let c = c0, r = r0;
+        const stepC = c1 > c0 ? 1 : c1 < c0 ? -1 : 0;
+        const stepR = r1 > r0 ? 1 : r1 < r0 ? -1 : 0;
+        let tMaxX = stepC === 0 ? Infinity : (this.left + (c + (stepC > 0 ? 1 : 0)) * BUCKET - ax) / wx;
+        let tMaxY = stepR === 0 ? Infinity : (this.top + (r + (stepR > 0 ? 1 : 0)) * BUCKET - ay) / wy;
+        const tDeltaX = stepC === 0 ? Infinity : BUCKET / Math.abs(wx);
+        const tDeltaY = stepR === 0 ? Infinity : BUCKET / Math.abs(wy);
+        for (;;) {
+            checkBucket(this.buckets[r * this.cols + c]);
+            if (c === c1 && r === r1) break;
+            const tNext = tMaxX < tMaxY ? tMaxX : tMaxY;
+            if (soonest <= tNext - 1e-9) break;
+            if (tMaxX < tMaxY) {
+                c += stepC;
+                tMaxX = c === c1 ? Infinity : tMaxX + tDeltaX;
+            } else if (tMaxY < tMaxX) {
+                r += stepR;
+                tMaxY = r === r1 ? Infinity : tMaxY + tDeltaY;
+            } else {
+                checkBucket(this.buckets[(r + stepR) * this.cols + c]);
+                c += stepC;
+                tMaxX = c === c1 ? Infinity : tMaxX + tDeltaX;
+            }
         }
         return first;
     }

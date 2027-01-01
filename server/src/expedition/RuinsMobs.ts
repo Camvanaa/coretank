@@ -1,5 +1,5 @@
 import { TetherKind, VisualEventKind, type EffectId } from "../../../shared/src";
-import { EXPEDITION as catalog, mobAuraRadius, pool, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobAuraRadius, mobChargeScale, pool, type Species } from "../../../shared/src/catalog/expedition";
 import { withinSpawnRange } from "../../../shared/src/expedition";
 import { livingInCircle } from "../coretank/abilities/area";
 import type { ActiveTether } from "../coretank/abilities/types";
@@ -158,7 +158,7 @@ class Mimic extends Mob {
         if (this.airborne && !flies) {
             this.airborne = false;
             if (this.moves?.epic && ++this.landings%catalog.mobMoves.landing.every===0) {
-                const tank = this.moveTarget();
+                const tank = this.moveTarget(catalog.aggression.range);
                 if (tank) this.moves.event(tank);
             }
         }
@@ -240,7 +240,7 @@ class Pylon extends Mob {
             this.retryBolt = 0;
             let target: LivingEntity | undefined, nearest: number = Infinity;
             for (const tower of [this,partner]) {
-                const range = tower.reachFor(catalog.mobMoves.pylon.range);
+                const range = tower.attackRange(catalog.mobMoves.pylon.range);
                 for (const tank of this.zone.targets) {
                     const d = apart(tower,tank);
                     if (d<nearest && tower.visible(tank,range) && tower.clearPath(tower.positionData.values,tank.positionData.values)) {
@@ -462,7 +462,7 @@ class Repairer extends Mob {
     }
 
     protected override act(tick: number) {
-        const { heal, range, behind, flee, speed: [walk, run] } = catalog.repairer, tank = this.nearest(this.reachFor(range));
+        const { heal, range, behind, flee, speed: [walk, run] } = catalog.repairer, tank = this.nearest(this.sightRange(range));
         if (!tank) {
             this.hold();
             return super.act(tick);
@@ -552,7 +552,8 @@ class Burrower extends Mob {
                 if (tick >= this.due) this.set("below", most);
                 return;
             case "below": {
-                const target = this.warned ? (this.alertTarget === this.warned || this.visible(this.warned, 1.5 * range)) && this.warned : this.seek(1.5 * range);
+                const lose = this.sightRange(range) * catalog.aggression.lose;
+                const target = this.warned ? (this.alertTarget === this.warned || this.visible(this.warned, lose)) && this.warned : this.seek(1.5 * range);
                 const isUnder = !!target && apart(this, target) < this.reachFor(near);
                 if (target && !isUnder) this.positionData.angle = this.aim(target);
                 this.move(this.positionData.values.angle, target && !isUnder ? speed : 0);
@@ -566,7 +567,8 @@ class Burrower extends Mob {
                 this.move(0, 0);
                 if (tick < this.due) return;
                 this.burst();
-                const target = this.moves && (this.warned && this.moves.canReach(this.warned) ? this.warned : this.moveTarget());
+                const rubbleRange = this.reachFor(catalog.aggression.range);
+                const target = this.moves && (this.warned && this.zone.targets.includes(this.warned) && this.visible(this.warned, rubbleRange) && this.clearPath(this.positionData.values, this.warned.positionData.values) ? this.warned : this.moveTarget(catalog.aggression.range));
                 if (target && this.moves && this.canTrigger) new Rubble(this.moves,target).release();
                 return this.rest(lie);
             }
@@ -665,7 +667,7 @@ export class Sucker extends Mob {
     }
 
     protected override act(tick: number) {
-        const { warn, speed, fly, rest, most, range } = catalog.sucker, leap = this.reachFor(catalog.sucker.leap), { x, y } = this.positionData.values;
+        const { warn, speed, fly, rest, most, range } = catalog.sucker, baseLeap = this.reachFor(catalog.sucker.leap), leap = this.chargeRange(catalog.sucker.leap), { x, y } = this.positionData.values;
         if (this.state === "clings") return this.cling(tick);
         if (this.state === "lies") {
             if (tick >= this.due) this.state = "crawls";
@@ -689,12 +691,12 @@ export class Sucker extends Mob {
             this.nameData.name = this.label;
             this.state = this.held || !target ? "crawls" : "flies";
             if (this.state === "crawls") this.endWarning();
-            this.due = tick + fly;
+            this.due = tick + Math.round(fly * (this.scalesRange ? mobChargeScale(this.rarity) : 1));
             return;
         }
         if (!target) return super.act(tick);
         const away = apart(this, target), angle = this.positionData.angle = this.aim(target), { x: tx, y: ty } = target.positionData.values;
-        this.move(angle, away > .6 * leap ? catalog.sucker.crawl : 0);
+        this.move(angle, away > .6 * baseLeap ? catalog.sucker.crawl : 0);
         if (tick < this.nextAttack || away > leap || this.held || this.jammed || this.guests(target).size >= most || this.zone.map.walls.crosses(x, y, tx, ty) || !this.startWarning(target)) return;
         this.state = "crouches";
         this.course = angle;

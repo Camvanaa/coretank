@@ -1,5 +1,5 @@
 import { SERVER_TPS, combatLevel, powerRating, type CompactLoadout } from "../../../shared/src";
-import { EXPEDITION as catalog, mobRadius, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, isRoundSpecies, mobRadius, pool, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import { SPIRAL_XP_RATE, isSpiralBossWave } from "../../../shared/src/catalog/spiral";
 export { SPIRAL_XP_RATE };
 import type { WeaponId } from "../../../shared/src/catalog/weapons";
@@ -531,6 +531,8 @@ export class SpiralArena extends Fields {
         const mob = super.spawnMob(kind, rarity, x, y, traits);
         if (this.clearingArena && mob.hash) {
             mob.destroy(false);
+        } else if (!isRoundSpecies(kind) && (rarity === 6 || rarity === 7)) {
+            mob.scaleBodyHealth(1 / catalog.highRarityHp[rarity]);
         }
         return mob;
     }
@@ -1729,11 +1731,7 @@ export class SpiralArena extends Fields {
             }
             this.pendingSpawns.splice(i, 1);
             const mob = this.spawnMob(entry.kind, entry.rarity, spot.x, spot.y);
-            if (entry.hp !== 1) {
-                const maxHp = Math.max(1, mob.healthData.values.maxHealth * entry.hp);
-                mob.healthData.values.maxHealth = maxHp;
-                mob.healthData.values.health = maxHp;
-            }
+            if (entry.hp !== 1) mob.scaleBodyHealth(entry.hp);
             if (entry.loot !== undefined) {
                 this.mobLootShare.set(mob, entry.loot);
             }

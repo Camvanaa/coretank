@@ -125,7 +125,7 @@ export const ShellKit: CoreKit = {
                 const dy = target.positionData.values.y - oy;
                 const dist = Math.hypot(dx, dy);
 
-                const targetMobMul = (target.entityTags & EntityTags.isMob) !== 0 ? mobDamageFactor : 1;
+                const targetMobMul = target.takesMobDamage() ? mobDamageFactor : 1;
                 let rawDamage = rawBaseDamage * targetMobMul * self.damageFactor(target, "skill") * target.damageReduction;
                 const elemHit = rawDamage > 0 && target.canReceiveElements()
                     ? evaluateElementHit(self, target, ctx.tick, {
@@ -319,7 +319,7 @@ export const ShellKit: CoreKit = {
                         });
                         for (let i = 0; i < hitTargets.length; i++) {
                             const tgt = hitTargets[i];
-                            const mobMul = (tgt.entityTags & EntityTags.isMob) !== 0 ? 8 : 1;
+                            const mobMul = tgt.takesMobDamage() ? 8 : 1;
                             const settled = computeSettledDamage({
                                 rawDamage: rawBase * mobMul * self.damageFactor(tgt, "skill") * tgt.damageReduction,
                                 attackerDamageBoost: self.effects.summary.damageBoost,

@@ -101,8 +101,8 @@ export function drawPrismLine(view: View, from: Point, angle: number, start: num
 
 const RAYS = 18;
 /** The sector over which a Prism is about to sweep, from the line at which it begins. */
-export function drawPrismSector(view: View, prism: ClientEntity, side: 1 | -1, walls: Walls, now: number, bodySize = prism.renderSize): void {
-    const { half } = EXPEDITION.prism, reach = mobReach("prism", bodySize, EXPEDITION.prism.reach);
+export function drawPrismSector(view: View, prism: ClientEntity, side: 1 | -1, walls: Walls, now: number, bodySize = prism.renderSize, baseReach: number = EXPEDITION.prism.reach): void {
+    const { half } = EXPEDITION.prism, reach = mobReach("prism", bodySize, baseReach);
     const { ctx } = view, { worldX: x, worldY: y, worldAngle: from } = prism;
     along(view, { x, y }, 0);
     ctx.beginPath();

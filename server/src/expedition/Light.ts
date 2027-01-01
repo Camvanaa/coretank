@@ -722,6 +722,23 @@ export class Light implements LightMask {
         return null;
     }
 
+    private canMobSee(srcCell: number, dstCell: number, ox: number, oy: number, tx: number, ty: number): boolean {
+        const dc = (dstCell % this.cols) - (srcCell % this.cols);
+        const dr = ((dstCell / this.cols) | 0) - ((srcCell / this.cols) | 0);
+        if (dc >= -VIS_REACH_CELLS && dc <= VIS_REACH_CELLS && dr >= -VIS_REACH_CELLS && dr <= VIS_REACH_CELLS) {
+            return this.canCellsSee(srcCell, dstCell);
+        }
+        return gridSegmentClear(
+            this.walkable,
+            this.cols,
+            this.rows,
+            (ox + this.halfW) / this.cellSize,
+            (oy + this.halfH) / this.cellSize,
+            (tx + this.halfW) / this.cellSize,
+            (ty + this.halfH) / this.cellSize
+        );
+    }
+
     /**
      * Mob aggro gate in Pyramid:
      * - Bosses always keep normal arena targeting.
@@ -776,8 +793,9 @@ export class Light implements LightMask {
         const srcCell = this.cellAt(originX, originY);
         const dstCell = this.cellAt(tp.x, tp.y);
         if (srcCell < 0 || dstCell < 0) return false;
-        // Inside Boss Hall (convex 11x11), any two hall cells have clear sight; otherwise check precomputed cell LOS.
-        if (!(this.isBossCell[srcCell] && this.isBossCell[dstCell]) && !this.canCellsSee(srcCell, dstCell)) {
+        // Inside Boss Hall (convex 11x11), any two hall cells have clear sight; otherwise check precomputed cell LOS
+        // (falling back to exact grid DDA beyond VIS_REACH_CELLS so high-rarity aggro reaches across connected rooms).
+        if (!(this.isBossCell[srcCell] && this.isBossCell[dstCell]) && !this.canMobSee(srcCell, dstCell, originX, originY, tp.x, tp.y)) {
             return false;
         }
 

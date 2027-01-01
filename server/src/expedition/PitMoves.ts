@@ -6,7 +6,7 @@ import type LivingEntity from "../Entity/Live";
 import type { Fields } from "./Fields";
 import type { Mob } from "./Mob";
 import type { Ballista, Beast, Beastmaster, Gladiator } from "./PitMobs";
-import { Burst, Move, Ring, room, type Book } from "./MobMoves";
+import { Burst, Move, Ring, type Book } from "./MobMoves";
 import { alive, at, distance, offset, type Lane, type Point } from "./SuperSkills";
 import { Patch } from "./Ground";
 
@@ -17,20 +17,21 @@ const fits = (zone: Fields,p: Point,r: number)=>!!zone.map.at(p.x,p.y) &&
     !zone.map.mobWalls.contact(p.x,p.y,mobWallRadius(r)) && !zone.domeGrid.at(p.x,p.y,r);
 
 class Javelin extends Move {
-    private angle = this.aim(rules.gladiator.speed);
+    private shot = this.rangedShot(rules.gladiator, rules.gladiator.far);
+    private angle = this.aim(this.shot.speed);
     public override get warn() { return rules.gladiator.warn; }
-    public override ready() { return !this.mob.held && !this.mob.special?.shieldDown && room(this.target)>0; }
+    public override ready() { return !this.mob.held && !this.mob.special?.shieldDown; }
     protected override begin() {
         this.mob.positionData.angle = this.angle;
         const r = this.size("bolt"), from = this.edge(this.angle,r);
-        this.flightPath(from,this.angle,rules.gladiator.speed*rules.life,r);
+        this.flightPath(from,this.angle,this.shot.range,r);
     }
     protected override run() {
-        if (this.full(1)) return true;
-        const { hit,speed } = rules.gladiator, from = this.edge(this.angle,this.size("bolt"));
-        const spear = this.round("bolt",from,this.angle,hit,rules.life,"spear");
+        if (this.lost()) return true;
+        const { hit,speed,life,range } = this.shot, from = this.edge(this.angle,this.size("bolt"));
+        const spear = this.round("bolt",from,this.angle,hit,life,"spear");
         if (spear) {
-            this.fly(spear,this.angle,speed,speed*rules.life);
+            this.fly(spear,this.angle,speed,range);
             (this.mob as Gladiator).disarm();
         }
         return false;
@@ -132,15 +133,15 @@ class Trident extends Move {
 class ShortBolts extends Move {
     public override get warn() { return rules.ballista.warn; }
     private angles: number[] = [];
-    public override ready() { return !this.mob.special?.soft && room(this.target)>=rules.ballista.count; }
+    public override ready() { return !this.mob.special?.soft; }
     protected override begin() {
         const spec = rules.ballista, a = this.mob.positionData.angle = this.aim(spec.speed), r = this.size("bolt");
         this.angles = this.fan(a,spec.count,spec.half);
         for (const angle of this.angles) this.flightPath(this.edge(angle,r),angle,spec.length,r);
     }
     protected override run() {
-        const { count,length,hit,speed } = rules.ballista, r = this.size("bolt");
-        if (this.full(count)) return true;
+        const { length,hit,speed } = rules.ballista, r = this.size("bolt");
+        if (this.lost()) return true;
         for (const a of this.angles) {
             const bolt = this.round("bolt",this.edge(a,r),a,hit,rules.life,"short");
             if (bolt) this.fly(bolt,a,speed,length);
@@ -150,23 +151,20 @@ class ShortBolts extends Move {
 }
 
 class Triple extends Burst {
-    protected spec = {...rules.triple,speed:ballista.speed};
+    protected spec = {...rules.triple,speed:ballista.speed*this.mob.shotSpeedScale};
     protected look = "triple";
     public override get warn() { return this.spec.warn; }
-    protected override inRange() { return this.zone.targets.includes(this.target) && this.mob.visible(this.target,this.reachFor(ballista.range)) && this.mob.clearPath(this.origin,at(this.target)); }
+    private get span() { return Math.max(this.mob.attackRange(ballista.length),this.mob.attackRange(ballista.range)) - this.mob.sizeDelta; }
+    protected override inRange() { return this.zone.targets.includes(this.target) && this.mob.visible(this.target,this.mob.attackRange(ballista.range)) && this.mob.clearPath(this.origin,at(this.target)); }
     protected override begin() { this.prepareNext(); }
     protected override prepareNext() {
         const a = this.mob.positionData.angle = this.heading(), r = this.size("bolt"), from = this.edge(a,r);
-        this.flightPath(from,a,ballista.length,r,true);
-    }
-    protected override delayedShot() {
-        const a = this.mob.positionData.angle, radius = this.size("bolt"), from = this.edge(a,radius);
-        this.mark(`shot:${2*radius}:full`,from,this.mob.reach(ballista.length,radius,from,a),a,catalog.aggression.retry);
+        this.flightPath(from,a,this.span,r,true);
     }
     protected override releaseShot() {
         const a = this.mob.positionData.angle, { speed,hit } = this.spec, from = this.edge(a,this.size("bolt"));
         const bolt = this.round("bolt",from,a,hit,rules.life,this.look);
-        if (bolt) this.fly(bolt,a,speed,ballista.length);
+        if (bolt) this.fly(bolt,a,speed,this.span);
     }
     protected override end(cut: boolean) { if (!cut) (this.mob as Ballista).reload(); }
 }
@@ -187,7 +185,7 @@ class Wave extends Move {
     }
 }
 class Notes extends Ring {
-    protected spec = rules.notes;
+    protected spec = {count:rules.notes.count,...this.rangedShot(rules.notes,catalog.aggression.range)};
     protected look = "note";
     public override get moving() { return true; }
 }
@@ -227,7 +225,7 @@ export class Caltrops {
 }
 
 function broadside(mob: Mob,zone: Fields) {
-    const { half } = rules.archer, range = mob.reachFor(rules.archer.range), p = at(mob);
+    const { half } = rules.archer, range = mob.attackRange(rules.archer.range), p = at(mob);
     let nearest: LivingEntity | undefined, best: number = Infinity;
     for (const tank of zone.targets) {
         if (!mob.visible(tank,range) || Math.abs(Math.sin(mob.aim(tank)-mob.positionData.angle))<Math.cos(half)) continue;
@@ -239,12 +237,11 @@ function broadside(mob: Mob,zone: Fields) {
 
 class Archer extends Move {
     public override get moving() { return true; }
-    public override ready() { return room(this.target)>=(this.epic ? 2 : 1); }
     protected override strike() {
-        const spec = rules.archer, a = this.aim(spec.speed), r = this.size("bolt");
+        const spec = rules.archer, shot = this.rangedShot(spec,spec.range), a = this.aim(shot.speed), r = this.size("bolt");
         for (const angle of this.epic ? this.fan(a,2,spec.spread/2) : [a]) {
-            const arrow = this.round("bolt",this.edge(angle,r),angle,spec.hit,spec.life,"arrow");
-            if (arrow) this.fly(arrow,angle,spec.speed,spec.life*spec.speed);
+            const arrow = this.round("bolt",this.edge(angle,r),angle,shot.hit,shot.life,"arrow");
+            if (arrow) this.fly(arrow,angle,shot.speed,shot.range);
         }
         return false;
     }
@@ -274,7 +271,7 @@ class Whip extends Sector {
             for (const slot of slots) {
                 const {pet,p,angle} = slot!;
                 pet.takePlace(p,angle);
-                pet.windUp(angle,pet.reachFor(catalog.beast.length),warn);
+                pet.windUp(angle,pet.chargeRange(catalog.beast.length),warn);
                 pet.orders = ()=>{
                     if (!pet.packRush()) pet.leaveHunt();
                 };
@@ -291,10 +288,10 @@ class Whip extends Sector {
 }
 
 export const pitMoves: Partial<Record<Species,Book>> = {
-    gladiator: {secondFrom,event:ShieldPush,timed:[{move:Javelin,interval:rules.gladiator.interval,minimum:rules.gladiator.near,range:rules.gladiator.far}]},
+    gladiator: {secondFrom,event:ShieldPush,timed:[{move:Javelin,interval:rules.gladiator.interval,minimum:rules.gladiator.near,range:rules.gladiator.far,ranged:true}]},
     retiarius: {secondFrom,timed:[{move:Trident,interval:rules.retiarius.interval,range:rules.retiarius.range}]},
     ballista: {secondFrom,volley:(_,i,advanced)=>advanced && (i+1)%rules.triple.every===0 ? Triple : undefined,
-        volleyRange:ballista.range,timed:[{move:ShortBolts,interval:rules.ballista.interval,range:rules.ballista.range}]},
+        volleyRange:ballista.range,volleyRanged:true,timed:[{move:ShortBolts,interval:rules.ballista.interval,range:rules.ballista.range}]},
     drummer: {secondFrom,event:Notes,timed:[{move:Wave,interval:rules.drummer.interval,range:rules.drummer.range}]},
     chariot: {secondFrom,timed:[{move:Archer,interval:rules.archer.interval,target:broadside}]},
     beastmaster: {secondFrom,timed:[{move:Whip,interval:rules.beastmaster.interval,range:rules.beastmaster.range}]},

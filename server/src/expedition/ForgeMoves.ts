@@ -14,7 +14,7 @@ import type { ProjectileCover } from "./FrozenMobs";
 import { oneImpact, raiseIce } from "./FrozenMoves";
 import { Mark, Trail } from "./Ground";
 import type { Mob } from "./Mob";
-import { Bombs, Move, room, type Book } from "./MobMoves";
+import { Bombs, Move, type Book } from "./MobMoves";
 import { BeamSweep, Formation, SuperSkill, alive, at, distance, inside, offset, ramFrom, type Lane, type Point } from "./SuperSkills";
 
 const { mobMoves: rules, superSkills: skills } = catalog;
@@ -120,7 +120,7 @@ class Pour extends Move {
     public override get warn() { return rules.slagladle.warn; }
     private line!: Lane;
     protected override begin() {
-        const { width } = rules.slagladle, length = this.reachFor(rules.slagladle.length);
+        const { width } = rules.slagladle, length = this.mob.attackRange(rules.slagladle.length);
         this.line = this.lane(this.origin,this.mob.positionData.angle = this.mob.aim(this.target),length,width);
     }
     protected override strike() {
@@ -144,6 +144,7 @@ class Droplet extends Bombs {
     protected spec = rules.droplet;
     protected kind = "shell" as const;
     protected look = "droplet";
+    protected override get baseRange() { return rules.droplet.range; }
     public override ready() {
         this.sites = [at(this.target)];
         return super.ready();
@@ -179,6 +180,7 @@ class SlagFan extends Mark {
 
 class ReturnPour extends SuperSkill {
     protected readonly spec = skills.slagladle;
+    protected override get selfCentred() { return true; }
     private get radius() { return this.reachFor(this.spec.radius); }
     private heading = 0;
     private struck = new WeakSet<LivingEntity>();
@@ -221,7 +223,7 @@ class Hop extends Move {
     private path!: Lane;
     protected override begin() {
         const angle = this.mob.positionData.angle = this.mob.aim(this.target);
-        this.path = this.lane(this.origin,angle,this.reachFor(rules.cindermite.length),this.mob.physicsData.size*2,this.warn,"dash");
+        this.path = this.lane(this.origin,angle,this.mob.chargeRange(rules.cindermite.length),this.mob.physicsData.size*2,this.warn,"dash");
     }
     protected override strike() {
         const { from,angle,length,width } = this.path;
@@ -345,35 +347,31 @@ const moltenRadius = (mob: Mob)=>rules.uncast.radius*catalog.shotSize[mob.rarity
 /** Overlap the aim lines so even the last shot gets a full warning. */
 class MoltenBurst extends Move {
     public override get warn() { return rules.uncast.warn; }
+    private shot = this.rangedShot(rules.uncast);
     private intercept = oneImpact();
     private volleys: {from: Point; angle: number; radius: number; side: boolean; mark: Mark}[][] = [];
-    public override ready() { return room(this.target)>0; }
     private aimNext() {
-        const {count,gap,speed} = rules.uncast, i = this.volleys.length;
+        const {count,gap} = rules.uncast, {speed,range} = this.shot, i = this.volleys.length;
         if (i>=count || this.age+this.warn<i*gap) return;
         const heading = this.mob.positionData.angle = this.aim(speed);
         const paths = [];
         for (const side of i===count-1 ? [0,-1,1] : [0]) {
             const angle = heading+side*Math.PI/2, radius = side ? this.size("shell") : moltenRadius(this.mob);
-            const from = this.edge(angle,radius), length = this.mob.reach(moltenRange,radius,from,angle);
+            const from = this.edge(angle,radius), length = this.mob.reach(range,radius,from,angle);
             if (length) paths.push({ from,angle,radius,side:!!side,mark:this.mark(`shot:${2*radius}`,from,length,angle,this.warn+1) });
         }
         this.volleys.push(paths);
     }
     protected override warning() { this.aimNext(); }
     protected override run(age: number) {
-        const { count,gap,hit,slag,speed,life } = rules.uncast;
+        const { count,gap,hit,slag } = rules.uncast, { speed,life } = this.shot;
         this.aimNext();
         const paths = this.volleys[age/gap];
         if (!paths) return true;
-        if (room(this.target)<paths.length) {
-            this.postpone(catalog.aggression.retry);
-            return true;
-        }
         for (const {from,angle,radius,side,mark} of paths) {
             const length = mark.physicsData.size;
             mark.destroy(false);
-            const shot = this.round("shell",from,angle,side ? slag : hit,life,side ? "slag" : "molten",this.target,radius);
+            const shot = this.round("shell",from,angle,side ? slag : hit,life,side ? "slag" : "molten",radius);
             if (shot) {
                 shot.onHullHit = this.intercept;
                 this.fly(shot,angle,speed,length);
@@ -387,29 +385,31 @@ class MoltenBurst extends Move {
 class Overdrive extends SuperSkill {
     protected readonly spec = skills.uncast;
     private paths: Lane[] = [];
+    private get shot() { return this.skillShot(rules.uncast.speed, rules.uncast.life, moltenRange); }
     protected override ready(target: LivingEntity) {
-        return distance(this.origin,at(target))<=this.reachFor(moltenRange) && this.mob.clearPath(this.origin,at(target));
+        const limit = this.zone.isSpiral ? this.reachFor(moltenRange) : this.skillLength(moltenRange);
+        return distance(this.origin,at(target))<=limit && this.mob.clearPath(this.origin,at(target));
     }
     protected begin(target: LivingEntity) {
-        const { count,spread } = this.spec, r = moltenRadius(this.mob);
-        const heading = this.mob.positionData.angle = this.mob.lead(target,rules.uncast.speed,this.warn,this.origin);
+        const { count,spread } = this.spec, r = moltenRadius(this.mob), { speed,range } = this.shot;
+        const heading = this.mob.positionData.angle = this.mob.lead(target,speed,this.warn,this.origin);
         this.paths = [];
         for (let i=0;i<count;i++) {
             const angle = heading+(i-(count-1)/2)*spread;
-            const line = this.flightPath(this.edge(angle,r),angle,moltenRange,r);
+            const line = this.flightPath(this.edge(angle,r),angle,range,r);
             if (line) this.paths.push(line);
         }
     }
     protected override strike() { return true; }
     protected override run(age: number) {
         if (age%this.warn) return true;
-        const intercept = oneImpact();
+        const intercept = oneImpact(), { speed,life } = this.shot;
         for (const {from,angle,length,width} of this.paths) {
-            const shot = this.body("shell",from,angle,this.spec.hit,rules.uncast.life,width/2,"molten");
+            const shot = this.body("shell",from,angle,this.spec.hit,life,width/2,"molten");
             if (shot) {
                 this.mob.setFree(shot);
                 shot.onHullHit = intercept;
-                this.fly(shot,angle,rules.uncast.speed,length);
+                this.fly(shot,angle,speed,length);
             }
         }
         if (age>=(this.spec.rounds-1)*this.warn) return false;
@@ -455,7 +455,7 @@ class MoltenWave extends Move {
     public override get warn() { return rules.moltenwave.warn; }
     private line!: Lane;
     protected override begin() {
-        const { width } = rules.moltenwave, length = this.reachFor(rules.moltenwave.length);
+        const { width } = rules.moltenwave, length = this.mob.attackRange(rules.moltenwave.length);
         this.line = this.lane(this.origin,this.mob.positionData.angle = this.mob.aim(this.target),length,width);
     }
     protected override strike() {
@@ -471,6 +471,7 @@ class MoltenWave extends Move {
 
 class WhirlHammer extends SuperSkill {
     protected readonly spec = skills.forgehammer;
+    protected override get selfCentred() { return true; }
     private get radius() { return this.reachFor(this.spec.radius); }
     private heading = 0;
     private arm?: Mark;
@@ -646,8 +647,9 @@ class ValveJet extends Move {
     private next = new WeakMap<LivingEntity,number>();
     private shieldNext = new WeakMap<Barrier,number>();
     private sparkPaths: Lane[] = [];
+    private spark = this.rangedShot({ speed: rules.conduitvalve.sparkSpeed, life: rules.conduitvalve.sparkLife, hit: rules.conduitvalve.sparkHit });
     protected override begin() {
-        const { width } = rules.conduitvalve, length = this.reachFor(rules.conduitvalve.length);
+        const { width } = rules.conduitvalve, length = this.mob.attackRange(rules.conduitvalve.length);
         this.base = this.mob.positionData.angle;
         for (const a of [this.base,this.base+Math.PI]) {
             const reach = jetCoverLimit(this.zone,this.mob,this.origin,a,length,width/2);
@@ -655,7 +657,7 @@ class ValveJet extends Move {
         }
     }
     protected override strike() {
-        const { width,lasts } = rules.conduitvalve, length = this.reachFor(rules.conduitvalve.length);
+        const { width,lasts } = rules.conduitvalve, length = this.mob.attackRange(rules.conduitvalve.length);
         for (const angle of [this.base,this.base+Math.PI]) {
             const reach = jetCoverLimit(this.zone,this.mob,this.origin,angle,length,width/2);
             this.jets.push({ angle, mark: this.mark(`lane:${width}:flame`,this.origin,reach,angle,lasts) });
@@ -663,9 +665,9 @@ class ValveJet extends Move {
         return true;
     }
     protected override run(age: number) {
-        const { width,lasts,every,hit,sparkWarn,sparkSpeed,sparkLife,sparkHit } = rules.conduitvalve, length = this.reachFor(rules.conduitvalve.length);
+        const { width,lasts,every,hit,sparkWarn } = rules.conduitvalve, length = this.mob.attackRange(rules.conduitvalve.length);
         if (age===lasts-sparkWarn) {
-            const r = this.size("shell"), range = sparkSpeed*sparkLife;
+            const r = this.size("shell"), range = this.spark.range;
             for (let i=0;i<4;i++) {
                 const angle = this.base+(i+.5)*Math.PI/2, from = this.edge(angle,r);
                 const reach = this.mob.reach(range,r,from,angle);
@@ -678,10 +680,10 @@ class ValveJet extends Move {
         if (age>=lasts) {
             const intercept = oneImpact();
             for (const { from,angle,length:span } of this.sparkPaths) {
-                const shot = this.round("shell",from,angle,sparkHit,sparkLife,"spark");
+                const shot = this.round("shell",from,angle,this.spark.hit,this.spark.life,"spark");
                 if (shot) {
                     shot.onHullHit = intercept;
-                    this.fly(shot,angle,sparkSpeed,span);
+                    this.fly(shot,angle,this.spark.speed,span);
                 }
             }
             return false;
@@ -717,7 +719,7 @@ class WheelJet extends SuperSkill {
         return Array.from({ length: this.spec.count }, (_, i) => off+i*Math.PI*2/this.spec.count);
     }
     private warnRound(round: number, ticks: number) {
-        const { width } = this.spec, length = this.reachFor(this.spec.length);
+        const { width } = this.spec, length = this.skillLength(this.spec.length);
         for (const a of this.angles(round)) {
             const reach = jetCoverLimit(this.zone,this.mob,this.origin,a,length,width/2);
             if (reach>0) this.mark(`lane:${width}`,this.origin,reach,a,ticks);
@@ -733,7 +735,7 @@ class WheelJet extends SuperSkill {
     }
     protected override strike() { return true; }
     protected override run(age: number) {
-        const { rounds,nextWarn,spray,width,hit } = this.spec, length = this.reachFor(this.spec.length), period = spray+nextWarn;
+        const { rounds,nextWarn,spray,width,hit } = this.spec, length = this.skillLength(this.spec.length), period = spray+nextWarn;
         if (age>=(rounds-1)*period+spray) return false;
         const round = Math.floor(age/period), phase = age%period;
         if (phase===0) {
@@ -768,19 +770,19 @@ const sparkRange = rules.heatsink.speed*rules.heatsink.life;
 
 class SparkBurst extends Move {
     public override get warn() { return rules.heatsink.warn; }
+    private shot = this.rangedShot(rules.heatsink);
     private paths: Lane[] = [];
-    public override ready() { return room(this.target)>=rules.heatsink.count; }
     protected override begin() {
         const { count } = rules.heatsink, base = this.mob.positionData.angle = this.mob.aim(this.target);
         const r = this.size("shell");
         for (let i=0;i<count;i++) {
-            const a = base+i*Math.PI*2/count, line = this.flightPath(this.edge(a,r),a,sparkRange,r);
+            const a = base+i*Math.PI*2/count, line = this.flightPath(this.edge(a,r),a,this.shot.range,r);
             if (line) this.paths.push(line);
         }
     }
     protected override run() {
-        const { speed,life,hit } = rules.heatsink;
-        if (this.full(this.paths.length)) return true;
+        const { speed,life,hit } = this.shot;
+        if (this.lost()) return true;
         const intercept = oneImpact();
         for (const { from,angle,length } of this.paths) {
             const shot = this.round("shell",from,angle,hit,life,"spark");
@@ -795,6 +797,7 @@ class SparkBurst extends Move {
 
 class Reheat extends SuperSkill {
     protected readonly spec = skills.heatsink;
+    protected override get selfCentred() { return true; }
     private get pullReach() { return this.reachFor(this.spec.reach); }
     private get blastRadius() { return this.reachFor(this.spec.radius); }
     protected override ready(target: LivingEntity) {
@@ -831,15 +834,15 @@ class Reheat extends SuperSkill {
 
 export const forgeMoves: Partial<Record<Species,Book>> = {
     moldpress: {timed:[{move:Stamp,interval:rules.moldpress.interval,range:rules.moldpress.range}]},
-    slagladle: {timed:[{move:Pour,interval:rules.slagladle.interval,range:rules.slagladle.range}],event:Droplet,overWalls:true},
+    slagladle: {timed:[{move:Pour,interval:rules.slagladle.interval,range:rules.slagladle.range,ranged:true}],event:Droplet,overWalls:true},
     cindermite: {event:Hop},
     forgehammer: {timed:[
         {move:HammerSweep,interval:rules.forgehammer.interval,range:rules.forgehammer.range},
-        {move:MoltenWave,interval:rules.moltenwave.interval,range:rules.moltenwave.far,minimum:rules.moltenwave.near},
+        {move:MoltenWave,interval:rules.moltenwave.interval,range:rules.moltenwave.far,ranged:true,minimum:rules.moltenwave.near},
     ]},
-    conduitvalve: {timed:[{move:ValveJet,interval:rules.conduitvalve.interval,range:rules.conduitvalve.range}]},
-    uncast: {timed:[{move:MoltenBurst,interval:rules.uncast.interval,range:moltenRange}]},
-    heatsink: {timed:[{move:SparkBurst,interval:rules.heatsink.interval,range:sparkRange}]},
+    conduitvalve: {timed:[{move:ValveJet,interval:rules.conduitvalve.interval,range:rules.conduitvalve.range,ranged:true}]},
+    uncast: {timed:[{move:MoltenBurst,interval:rules.uncast.interval,range:moltenRange,ranged:true}]},
+    heatsink: {timed:[{move:SparkBurst,interval:rules.heatsink.interval,range:sparkRange,ranged:true}]},
 };
 
 export const forgeSkills: Partial<Record<Species,new (mob: Mob,zone: Fields)=>SuperSkill>> = {

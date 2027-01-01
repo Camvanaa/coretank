@@ -1,5 +1,5 @@
 import { VisualEventKind, type EffectId } from "../../../shared/src";
-import { EXPEDITION as catalog, mobRadius, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobChargeScale, mobRadius, type Species } from "../../../shared/src/catalog/expedition";
 import { HealthFlags, PhysicsFlags, StyleFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
 import { computeSettledDamage } from "../coretank/damage";
@@ -65,10 +65,11 @@ export class ProjectileCover extends Mob {
 }
 
 export class Torpedo extends Mob {
-    public launch(peakRatio: number, length: number) {
+    public launch(peakRatio: number, length: number, speedScale = 1) {
         const { speed, top, ramp } = rules.torpedo;
+        const start = speed * speedScale, max = top * speedScale;
         let last = at(this), previous = 1, travelled = 0;
-        this.lasts(Math.ceil(length/speed)+2);
+        this.lasts(Math.ceil(length/start)+2);
         this.orders = () => {
             const p = at(this);
             travelled += distance(last,p);
@@ -83,7 +84,7 @@ export class Torpedo extends Mob {
                 this.lasts(1);
                 return;
             }
-            this.move(this.positionData.angle,speed+(top-speed)*t,length-travelled);
+            this.move(this.positionData.angle,start+(max-start)*t,length-travelled);
         };
         this.orders();
     }
@@ -92,7 +93,7 @@ export class Torpedo extends Mob {
 class TorpedoBoat extends Gunboat {
     protected override act(tick: number) {
         if (!this.zone.map.banks) return this.halt();
-        const { range,interval } = rules.torpedoboat, tank = this.moveTarget(range);
+        const { range,interval } = rules.torpedoboat, tank = this.moveTarget(range, undefined, 0, true);
         if (!tank) return this.cruise(tick,species.torpedoboat.drift);
         this.halt();
         if (this.held || this.turn(this.aim(tank),catalog.gunboat.turn)>.05 || tick<this.nextAttack || tick<this.retryAt) return;
@@ -242,10 +243,22 @@ export class IceDiver extends FrozenMob {
     }
     public override applyExternalKnockback(x: number,y: number) { if (!this.below) super.applyExternalKnockback(x,y); }
     public override drag(x: number,y: number) { if (!this.below) super.drag(x,y); }
+    public get diveRange() {
+        return this.scalesRange ? catalog.aggression.range * mobChargeScale(this.rarity) : catalog.aggression.range;
+    }
+    public get diveTicks() {
+        const base = rules.icediver.chase;
+        return this.scalesRange ? Math.round(base * mobChargeScale(this.rarity)) : base;
+    }
     protected override act(tick: number) {
         if (tick<this.until) return this.halt();
-        const target = !this.held && tick>=this.retryAt && this.moveTarget();
-        if (!target || !this.moves?.event(target)) this.wander(tick);
+        const target = !this.held && tick>=this.retryAt && this.moveTarget(this.diveRange);
+        if (target && this.moves?.event(target)) return;
+        if (!this.held && this.scalesRange && this.rarity > catalog.aggression.far.from) {
+            const prey = this.seek(catalog.aggression.range);
+            if (prey) return this.move(this.positionData.angle = this.aim(prey), species.icediver.drift);
+        }
+        this.wander(tick);
     }
 }
 

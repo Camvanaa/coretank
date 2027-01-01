@@ -1,5 +1,5 @@
 import { VisualEventKind, type EffectId } from "../../../shared/src";
-import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobChargeScale, type Species } from "../../../shared/src/catalog/expedition";
 import { PYRAMID_MOVES, PYRAMID_SPECIES } from "../../../shared/src/catalog/pyramidMobs";
 import { HealthFlags, PhysicsFlags, StyleFlags } from "../Const/Enums";
 import type { CombatActorRef } from "../coretank/damage";
@@ -180,7 +180,8 @@ export class Scarab extends PyramidMob {
         const target = this.seek(catalog.aggression.range);
         if (!target) return this.master ? this.halt() : this.wander(tick);
         if (this.moves && !this.held && tick >= this.nextAttack && tick >= this.retryAt) {
-            const prey = this.moveTarget(PYRAMID_MOVES.scarab.range);
+            const charge = this.scalesRange ? PYRAMID_MOVES.scarab.range * mobChargeScale(this.rarity) : PYRAMID_MOVES.scarab.range;
+            const prey = this.moveTarget(charge);
             if (prey && this.tryPackCharge(tick, prey)) return;
         }
         this.move(this.positionData.angle = this.aim(target), PYRAMID_SPECIES.scarab.drift);

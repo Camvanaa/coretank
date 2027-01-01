@@ -23,7 +23,7 @@ import { CHECKPOINT_COLOR_LOCKED, CHECKPOINT_COLOR_OPEN, checkpointVisualState }
 import { PlayerPredictor } from "../input/predictor";
 import { getLocale, isZhLocaleReady, localizeText, t, type MessageKey } from "../i18n";
 import { RARITIES, WEAPON_BY_ID, atRarity, lookOf, wearCodeOfFlags, type BuildInfoRecord, type Rarity, type WeaponId } from "../../../shared/src";
-import { EXPEDITION, mobRadius, mobReach } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, mobChargeScale, mobFarRange, mobRadius, mobReach } from "../../../shared/src/catalog/expedition";
 import { rarityTextColor, renderBarrelTileSprite } from "../ui/components/barrelCell";
 import {
     ZONE_THEMES,
@@ -1526,7 +1526,7 @@ export class WorldRenderer {
                 } else if (e.name.charCodeAt(0) === 103 /* 'g' */ && e.name.startsWith("ground:")) {
                     for (let l = 1; l < GROUND_LAYERS.length; l++) {
                         if (e.name.startsWith(GROUND_LAYERS[l])) {
-                            const gr = Math.max(e.renderSize, e.renderWidth) * (l === 11 ? PLANTED_SPEAR.reach : 1.1) + 40;
+                            const gr = (l === 4 || l === 5 ? Math.max(e.renderSize * 1.1, e.renderSize + 120) : Math.max(e.renderSize, e.renderWidth) * (l === 11 ? PLANTED_SPEAR.reach : 1.1)) + 40;
                             if (e.worldX + gr >= visMinX && e.worldX - gr <= visMaxX && e.worldY + gr >= visMinY && e.worldY - gr <= visMaxY) {
                                 this.groundLayerBuckets[l].push(e);
                                 hasGround = true;
@@ -1670,15 +1670,15 @@ export class WorldRenderer {
             if (!isPyramidZone && telegraphRoots.length > 0) {
                 this.drawZoneTelegraphs(ctx, telegraphRoots, walls, sweepRange, viewW, viewH, dpr, scale, now, isFrozen, isForge, isAnthill, false);
             }
-            if (prismRoots.length > 0) this.drawPrisms(target, prismRoots, walls, now);
+            if (prismRoots.length > 0) this.drawPrisms(target, prismRoots, walls, now, false);
             if (state.zone && (state.groundDrops.size > 0 || mimicRoots.length > 0)) {
                 this.drawZoneDrops(ctx, state, mimicRoots, viewW, viewH, dpr, scale, now);
             }
             invalidateStyle(target.style);
         } else if (spiralRoom) {
             if (hasGround) this.drawMobGround(target, now, true, true);
-            if (telegraphRoots.length > 0) this.drawZoneTelegraphs(ctx, telegraphRoots, walls, 2600, viewW, viewH, dpr, scale, now, true, true);
-            if (prismRoots.length > 0) this.drawPrisms(target, prismRoots, walls, now);
+            if (telegraphRoots.length > 0) this.drawZoneTelegraphs(ctx, telegraphRoots, walls, 2600, viewW, viewH, dpr, scale, now, true, true, false, false, true);
+            if (prismRoots.length > 0) this.drawPrisms(target, prismRoots, walls, now, true);
             if (state.groundDrops.size > 0) {
                 this.drawZoneDrops(ctx, state, [], viewW, viewH, dpr, scale, now);
             }
@@ -2157,7 +2157,8 @@ export class WorldRenderer {
                 const around = tag ? mobBody(tag.kind, tag.action, tag.rarity).around : undefined;
                 if (l === 0 && !around) continue;
                 const radius = typeof around?.radius === "function" ? around.radius(e.renderSize) : (around?.radius ?? e.renderSize);
-                const x = e.worldX * scale + originX, y = e.worldY * scale + originY, reach = radius * scale * (l === 11 ? PLANTED_SPEAR.reach : 1.1);
+                const x = e.worldX * scale + originX, y = e.worldY * scale + originY;
+                const reach = (l === 4 || l === 5 ? Math.max(radius * 1.1, radius + 120) : radius * (l === 11 ? PLANTED_SPEAR.reach : 1.1)) * scale;
                 if (x < -reach || x > width + reach || y < -reach || y > height + reach) continue;
                 ctx.globalAlpha = clamp01(e.renderOpacity);
                 if (around) {
@@ -2200,7 +2201,7 @@ export class WorldRenderer {
     }
 
     /** The beams of Prisms, and where they are about to be. The angle and the width of the mob are those of its beam. */
-    private drawPrisms(target: EntityDrawTarget, roots: readonly ClientEntity[], walls: Walls, now: number): void {
+    private drawPrisms(target: EntityDrawTarget, roots: readonly ClientEntity[], walls: Walls, now: number, spiral = false): void {
         for (const e of roots) {
             const tag = mobTag(e);
             const bend = e.name === "ground:pit:bend";
@@ -2211,7 +2212,9 @@ export class WorldRenderer {
             target.ctx.save();
             const beam = wing ? e.name === "ground:pit:beam" : tag?.action === "beam";
             const right = wing ? e.name.endsWith(":1") : tag?.action === "right";
-            if (!beam && !bend) drawPrismSector(target, e, right ? 1 : -1, walls, now, wing ? mobRadius("prism", 7) : e.renderSize);
+            const rarity = wing ? 7 : tag!.rarity;
+            const baseReach = spiral ? EXPEDITION.prism.reach : mobFarRange(EXPEDITION.prism.reach, rarity);
+            if (!beam && !bend) drawPrismSector(target, e, right ? 1 : -1, walls, now, wing ? mobRadius("prism", 7) : e.renderSize, baseReach);
             const length = clearBeam(walls, from.x, from.y, e.worldAngle, wing ? e.renderSize : e.renderWidth);
             const start = bend ? EXPEDITION.species.cluster.radius * .6 : wing ? mobRadius("prism", 7) : e.renderSize;
             if (beam) drawPrismBeam(target, from, e.worldAngle, start, length, this.palette);
@@ -2235,7 +2238,8 @@ export class WorldRenderer {
         isFrozen = false,
         isForge = false,
         isAnthill = false,
-        isPyramid = false
+        isPyramid = false,
+        isSpiral = false
     ): void {
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2534,10 +2538,11 @@ export class WorldRenderer {
                     null
                 );
             } else if (action === "charge" || action === "leap") {
+                const far = isSpiral || kind !== "sucker" && kind !== "wraith" && kind !== "triangle" && kind !== "charger" ? 1 : mobChargeScale(mob.rarity);
                 const len =
-                    action === "leap" ? EXPEDITION.sucker.speed * EXPEDITION.sucker.fly :
-                    kind === "wraith" ? EXPEDITION.wraith.speed * EXPEDITION.wraith.dash :
-                    EXPEDITION.charge.speed * EXPEDITION.charge.ticks;
+                    action === "leap" ? EXPEDITION.sucker.speed * Math.round(EXPEDITION.sucker.fly * far) :
+                    kind === "wraith" ? EXPEDITION.wraith.speed * Math.round(EXPEDITION.wraith.dash * far) :
+                    EXPEDITION.charge.speed * Math.round(EXPEDITION.charge.ticks * far);
                 const halfW = Math.max(10 / scale, e.renderSize + 4 / scale);
                 const segEnd = len > halfW ? len - halfW : halfW;
                 let age = -1;

@@ -55,6 +55,9 @@ import type { ShieldEntity } from "../coretank/shields/ShieldBase";
 
 export type DamageKind = "contact" | "skill" | "reflect" | "shield" | "strike";
 
+/** Also used to price a round against a shield before it reaches the tank. */
+export const TANK_MAX_DAMAGE_MULTIPLIER = 6;
+
 export interface ReceiveDamageOptions {
     readonly fromAbove?: boolean;
     /** A wire can cross the same target as one of its slugs on the same tick. */
@@ -538,12 +541,12 @@ export default class LivingEntity extends ObjectEntity {
      * Applies damage to two entities after colliding with each other using the CoreTank 4-stage pipeline.
      * With a `cover`, a solid shield of one of them that the other touches, the shield takes what would hurt its owner.
      */
-    public static handleCollision(entity1: LivingEntity, entity2: LivingEntity, timedContact = false, cover?: ShieldEntity) {
+    public static handleCollision(entity1: LivingEntity, entity2: LivingEntity, hullContact = false, cover?: ShieldEntity) {
         if (entity1.relationsData.values.team && entity1.relationsData.values.team === entity2.relationsData.values.team) return;
 
         if (entity1.healthData.values.health <= 0 || entity2.healthData.values.health <= 0) return;
-        // Timed hull contacts have their own clock. A bite or eruption isn't a previous ram.
-        if (!timedContact && (entity1.damagedEntities.includes(entity2) || entity2.damagedEntities.includes(entity1))) return;
+        // A bite or eruption isn't a previous ram.
+        if (!hullContact && (entity1.damagedEntities.includes(entity2) || entity2.damagedEntities.includes(entity1))) return;
         if (entity1.damageReduction === 0 && entity2.damageReduction === 0) return;
         const eff1 = entity1._effects;
         const eff2 = entity2._effects;
@@ -558,7 +561,7 @@ export default class LivingEntity extends ObjectEntity {
 
         let common = Math.max(entity2.minDamageMultiplier, entity1.minDamageMultiplier);
         common *= Math.min(entity2.maxDamageMultiplier, entity1.maxDamageMultiplier);
-        const ram = entity1.countsAsKill() && entity2.countsAsKill() || timedContact && (entity1.isDummy() || entity2.isDummy());
+        const ram = entity1.countsAsKill() && entity2.countsAsKill() || hullContact && (entity1.isDummy() || entity2.isDummy());
         const bullets = entity1.isWeaponProjectile() && entity2.isWeaponProjectile();
         const raw1to2 = dmg1 * entity1.damageFactor(entity2) * common * entity2.collisionReduction(ram, bullets);
         const raw2to1 = dmg2 * entity2.damageFactor(entity1) * common * entity1.collisionReduction(ram, bullets);
@@ -642,10 +645,10 @@ export default class LivingEntity extends ObjectEntity {
             const blocked1to2 = entity2.reducesHits && entity2.blocksHit(entity1, options1to2) && entity1.plateDamageFactor === 1;
             const blocked2to1 = entity1.reducesHits && entity1.blocksHit(entity2, options2to1) && entity2.plateDamageFactor === 1;
             const elem1to2 = dF1 > 0 && coverShare1 > 0 && !blocked1to2 && entity2.canReceiveElements()
-                ? evaluateCollisionElementHit(entity1, entity2, entity1.game.tick, timedContact, options1to2)
+                ? evaluateCollisionElementHit(entity1, entity2, entity1.game.tick, hullContact, options1to2)
                 : null;
             const elem2to1 = dF2 > 0 && coverShare2 > 0 && !blocked2to1 && entity1.canReceiveElements()
-                ? evaluateCollisionElementHit(entity2, entity1, entity2.game.tick, timedContact, options2to1)
+                ? evaluateCollisionElementHit(entity2, entity1, entity2.game.tick, hullContact, options2to1)
                 : null;
 
             if (dF1 > 0 && coverShare1 > 0 && !blocked1to2) {

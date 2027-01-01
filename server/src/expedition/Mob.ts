@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, mobDefensePoints, mobHardness, mobHealth, mobRadius, mobReach, mobSizeDelta, mobWallRadius, pool, roundFloor, roundThickness, shellLook, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, isRoundSpecies, mobChargeScale, mobDefensePoints, mobFarRange, mobHardness, mobHealth, mobRadius, mobReach, mobShotSpeedScale, mobSizeDelta, mobStopRange, mobWallRadius, pool, roundFloor, roundThickness, shellLook, type BossKind, type Species, type Trait } from "../../../shared/src/catalog/expedition";
 import { mobAffinity } from "../../../shared/src/catalog/affinities";
 import type { EffectId } from "../../../shared/src";
 import { withinSpawnRange } from "../../../shared/src/expedition";
@@ -16,7 +16,7 @@ import { AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ, BLIND_VISION_RADIUS, isBetterAutoAim
 import type { Entity } from "../Native/Entity";
 import type ObjectEntity from "../Entity/Object";
 import { NameGroup } from "../Native/FieldGroups";
-import LivingEntity, { type ReceiveDamageOptions } from "../Entity/Live";
+import LivingEntity, { TANK_MAX_DAMAGE_MULTIPLIER, type ReceiveDamageOptions } from "../Entity/Live";
 import type TankBody from "../Entity/Tank/TankBody";
 import { Color, EntityTags, NameFlags, PhysicsFlags, PositionFlags, StyleFlags } from "../Const/Enums";
 import type { Fields } from "./Fields";
@@ -60,7 +60,6 @@ export class Mob extends LivingEntity {
     private alertUntil = 0;
     private nextAlert = 0;
     protected get ordinary() { return this.rarity !== 7 && this.aggressive; }
-    private static readonly warnings = new WeakMap<LivingEntity, number>();
     protected warned?: LivingEntity;
     private warningEnd = Infinity;
     protected retryAt = 0;
@@ -158,8 +157,12 @@ export class Mob extends LivingEntity {
     }
 
     public override getCollisionDamageAgainst(other: LivingEntity) {
-        if ((other.entityTags & EntityTags.isTank) && !this.isProjectile()) return this.tankContactDamage;
-        return this.otherCollisionDamage(other);
+        const tank = (other.entityTags & EntityTags.isTank) !== 0;
+        if (tank && !this.isProjectile()) {
+            return this.tankContactDamage * (this.physicsData.values.pushFactor ? 1 : catalog.contact.hazardShare);
+        }
+        const base = this.otherCollisionDamage(other);
+        return tank && isRoundSpecies(this.kind) ? base * catalog.roundHarm : base;
     }
 
     /** A swept charge owns its contacts until the last step. Projectiles can still stop the attacker. */
@@ -207,7 +210,7 @@ export class Mob extends LivingEntity {
         this.nameData.values.flags = NameFlags.hiddenName;
         this.physicsData.values.size = mobRadius(kind, rarity);
         this.physicsData.values.sides = spec.sides;
-        this.physicsData.values.absorbtionFactor = traits.includes("rooted") ? 0 : traits.includes("heavy") ? .01 : .3;
+        this.physicsData.values.absorbtionFactor = traits.includes("rooted") ? 0 : traits.includes("heavy") ? .01 : catalog.contact.give;
         this.styleData.values.color = colors[kind] ?? Color.EnemyCrasher;
         this.thickness = roundThickness(kind, rarity);
         this.healthData.values.health = this.healthData.values.maxHealth = mobHealth(kind, rarity);
@@ -221,6 +224,8 @@ export class Mob extends LivingEntity {
         this.positionData.values.angle = zone.random() * Math.PI * 2;
         const [min,max] = catalog.spawn.spin;
         this.spin = (min + zone.random()*(max-min)) * (zone.random() < .5 ? -1 : 1);
+        if (kind === "venomShot") this.shellSpeed = catalog.venom.speed;
+        else if (kind === "missile") this.shellSpeed = catalog.ruins.missileSpeed;
         if (REFRACTED.has(kind)) this.refraction = "once";
         if (kind === "fallenTank") {
             const variants = catalog.citadel.variants;
@@ -245,12 +250,17 @@ export class Mob extends LivingEntity {
 
     /** Gives a new round another health of its own. What its rarity asks for stays the least it has. */
     public setRoundHealth(base: number): void {
-        const health = Math.max(base, roundFloor(this.kind, this.rarity));
+        const health = catalog.roundBulk * Math.max(base, roundFloor(this.kind, this.rarity));
         this.thickness = health / base;
         this.healthData.health = this.healthData.maxHealth = health;
     }
     public scaleRoundHealth(factor: number): void {
         this.setRoundHealth(factor * this.healthData.values.maxHealth / this.thickness);
+    }
+    public scaleBodyHealth(factor: number): void {
+        const maxHp = Math.max(1, this.healthData.values.maxHealth * factor);
+        this.healthData.values.maxHealth = maxHp;
+        this.healthData.values.health = maxHp;
     }
 
     public override countsAsKill() { return !this.master && !this.isPiece && !this.isRisen && this.kind !== "egg" && this.kind !== "rod" && this.kind !== "relay" && this.kind !== "vent"; }
@@ -430,9 +440,11 @@ export class Mob extends LivingEntity {
         });
     }
 
-    public override drag(vx: number, vy: number) {
-        this.pushX += vx;
-        this.pushY += vy;
+    public override drag(vx: number, vy: number, carry = true) {
+        if (carry) {
+            this.pushX += vx;
+            this.pushY += vy;
+        }
         super.drag(vx, vy);
     }
 
@@ -462,7 +474,7 @@ export class Mob extends LivingEntity {
     public onTankContact(_tank: LivingEntity) {}
 
     /** For bodies that carry a collision impulse over into their next movement. */
-    public onHullPush(_nx: number, _ny: number, _speed: number) {}
+    public onHullPush?(nx: number, ny: number, speed: number): void;
 
     public override outweighs() {
         return this.isBoss || this.rooted || this.traits.includes("heavy");
@@ -595,22 +607,39 @@ export class Mob extends LivingEntity {
 
     /** Stop the whole strip at the first obstruction, including one that only clips its side. */
     public reach(length: number, half: number, from: Point = this.positionData.values, angle = this.positionData.angle, body = false) {
-        const { x, y } = from, step = (d: number) => ({ x: x + Math.cos(angle)*d, y: y + Math.sin(angle)*d }), end = step(length);
-        let limit = length * Math.min(freeWay(this.game, x, y, end.x, end.y), this.zone.domeGrid.freeWay(x, y, end.x, end.y, half - 1e-5));
+        const { x, y } = from, cos = Math.cos(angle), sin = Math.sin(angle);
+        const endX = x + cos * length, endY = y + sin * length;
+        let limit = length * Math.min(freeWay(this.game, x, y, endX, endY), this.zone.domeGrid.freeWay(x, y, endX, endY, half - 1e-5));
         const walls = body ? this.zone.map.mobWalls : this.zone.map.walls;
         const wallHalf = body ? mobWallRadius(half) : half;
-        if (!this.game.entities.solidWalls.length && !walls.mayTouch(Math.min(x,end.x)-wallHalf, Math.min(y,end.y)-wallHalf, Math.max(x,end.x)+wallHalf, Math.max(y,end.y)+wallHalf)) return limit;
-        const blocked = (p: Point) => walls.contact(p.x,p.y,wallHalf) || solidContact(this.game,p.x,p.y,wallHalf);
-        for (let d = 0; d < limit; d += wallHalf / 2) {
-            const p = step(Math.min(d + wallHalf / 2, limit));
-            if (!blocked(p)) continue;
-            let low = d, high = d + wallHalf / 2;
+        if (limit <= 0 || wallHalf <= 0) return Math.max(0, limit);
+        const limX = x + cos * limit, limY = y + sin * limit;
+        const hasSolid = this.game.entities.solidWalls.length > 0;
+        if (!hasSolid && !walls.mayTouch(Math.min(x, limX) - wallHalf, Math.min(y, limY) - wallHalf, Math.max(x, limX) + wallHalf, Math.max(y, limY) + wallHalf)) return limit;
+        const blocked = (px: number, py: number) => walls.contact(px, py, wallHalf) || (hasSolid && solidContact(this.game, px, py, wallHalf));
+        const step = wallHalf / 2;
+        const grid = hasSolid ? this.game.entities.collisionManager : null;
+        for (let d = 0; d < limit; ) {
+            const skip = walls.openStep(x + cos * d, y + sin * d, cos, sin, wallHalf);
+            if (skip > step) {
+                const nextD = Math.min(d + skip + 1e-3, limit);
+                if (!hasSolid || (grid!.isActive?.() && !grid!.mayHitWall(x + cos * d, y + sin * d, x + cos * nextD, y + sin * nextD, wallHalf))) {
+                    d = nextD;
+                    continue;
+                }
+            }
+            const next = Math.min(d + step, limit);
+            if (!blocked(x + cos * next, y + sin * next)) {
+                d += step;
+                continue;
+            }
+            let low = d, high = next;
             while (high - low > .1) {
-                const mid = (low + high) / 2, q = step(mid);
-                if (blocked(q)) high = mid;
+                const mid = (low + high) / 2;
+                if (blocked(x + cos * mid, y + sin * mid)) high = mid;
                 else low = mid;
             }
-            limit = Math.min(limit, low);
+            return Math.min(limit, low);
         }
         return limit;
     }
@@ -742,22 +771,58 @@ export class Mob extends LivingEntity {
     protected seek(range: number, targets = this.zone.targets) {
         const tank = this.alertTarget;
         if (tank && targets === this.zone.targets) return tank;
-        return this.nearest(this.reachFor(this.ordinary ? Math.max(range, aggression.range) : range), targets, tank);
+        return this.nearest(this.sightRange(this.ordinary ? Math.max(range, aggression.range) : range), targets, tank);
     }
 
     public looking(tick: number) { return (tick + this.id) % aggression.look === 0; }
 
     /** An alert can choose among reachable targets but cannot extend the range of a move. */
-    public moveTarget(range: number = aggression.range, except?: LivingEntity, minimum = 0) {
-        const from = this.positionData.values, maxR = this.reachFor(range), minR = minimum ? this.reachFor(minimum) : 0;
-        const targets = this.zone.targets.filter(t=>t!==except && this.visible(t,maxR) &&
-            (!minR || Math.hypot(t.positionData.x-from.x,t.positionData.y-from.y)>=minR) && this.clearPath(from,t.positionData.values));
+    public moveTarget(range?: number, except?: LivingEntity, minimum = 0, ranged = false) {
+        const from = this.positionData.values;
+        const maxR = range === undefined ? this.sightRange() : ranged ? this.attackRange(range) : this.reachFor(range);
+        const minR = minimum ? this.reachFor(minimum) : 0;
+        const targets = this.zone.targets.filter(t => t !== except && this.visible(t, maxR) &&
+            (!minR || (t.positionData.x - from.x) ** 2 + (t.positionData.y - from.y) ** 2 >= minR * minR) &&
+            this.clearPath(from, t.positionData.values));
         if (!targets.length) return;
-        return this.nearest(Infinity,targets,this.alertTarget);
+        return this.nearest(Infinity, targets, this.alertTarget);
     }
 
     public get sizeDelta() { return mobSizeDelta(this.kind, this.physicsData.values.size); }
     public reachFor(base: number) { return mobReach(this.kind, this.physicsData.values.size, base); }
+    protected get scalesRange() { return !this.isBoss && !this.zone.isSpiral; }
+
+    /** Sight distance after rarity curve and hull-edge compensation. Bosses and Spiral keep base reach. */
+    public sightRange(base: number = aggression.range): number {
+        return this.reachFor(this.scalesRange ? mobFarRange(base, this.rarity) : base);
+    }
+    /** Ranged attack trigger/beam/lane distance after rarity curve and hull-edge compensation. */
+    public attackRange(base: number): number {
+        return this.reachFor(this.scalesRange ? mobFarRange(base, this.rarity) : base);
+    }
+    /** Stand-off distance for ranged kiting mobs (capped at 1200 before edge compensation). */
+    public stopRange(base: number): number {
+        return this.reachFor(this.scalesRange ? mobStopRange(base, this.rarity) : base);
+    }
+    /** Charge or leap distance (up to 1.5x at Ultra/Super) with hull-edge compensation. */
+    public chargeRange(base: number): number {
+        return this.reachFor(this.scalesRange ? base * mobChargeScale(this.rarity) : base);
+    }
+    /** Projectile speed multiplier for ranged attacks (1 for Bosses and Spiral). */
+    public get shotSpeedScale(): number {
+        return this.scalesRange ? mobShotSpeedScale(this.rarity) : 1;
+    }
+    /** Extended projectile lifetime in ticks so a shot at scaled `speed` covers the scaled attack distance. */
+    public shotLife(baseRange: number, speed: number, baseLife = 0): number {
+        if (!this.scalesRange) return baseLife || Math.ceil(baseRange / speed);
+        return Math.max(baseLife, Math.ceil(mobFarRange(baseRange, this.rarity) / speed));
+    }
+    /** Proportional flight time for lobbed attacks landing beyond their original range. */
+    public lobTicks(baseTicks: number, baseRange: number, dist: number): number {
+        if (!this.scalesRange) return baseTicks;
+        const orig = this.reachFor(baseRange);
+        return dist > orig && orig > 0 ? Math.ceil(baseTicks * dist / orig) : baseTicks;
+    }
 
     public dodgeTicks(target: LivingEntity, minimum: number) {
         const clearance = this.physicsData.size+target.physicsData.size+catalog.contact.gap;
@@ -786,7 +851,7 @@ export class Mob extends LivingEntity {
     }
 
     private huntTank(tick: number, speed: number) {
-        const range = this.reachFor(this.kind === "mirror" ? aggression.mirror : aggression.range);
+        const range = this.sightRange(this.kind === "mirror" ? aggression.mirror : aggression.range);
         let target = this.alertTarget;
         if (!target) {
             if (this.looking(tick)) this.quarry = this.nearest(range) ?? this.quarry;
@@ -879,42 +944,24 @@ export class Mob extends LivingEntity {
         this.velocity.y = speed * Math.sin(angle) + this.pushY;
     }
 
-    /** Keep one place until the attack finishes, including any movement after the warning. */
+    /** The tank stays the target until the attack finishes, including any movement after the warning. */
     public startWarning(target: LivingEntity, duration = Infinity, move = false) {
         if (this.rarity===7 || (!move && !this.ordinary) || this.warned === target) return true;
         const tick = this.game.tick;
         if (tick < this.retryAt || this.jammed || this.healthData.health <= 0) return false;
-        if (!this.claimWarning(target)) {
-            this.retryAt = tick + aggression.retry;
-            return false;
-        }
-        this.endWarning();
         this.warned = target;
         this.warningEnd = tick + duration;
         return true;
     }
 
-    public claimWarning(target: LivingEntity) {
-        if (this.rarity===7) return true;
-        const count = Mob.warnings.get(target) ?? 0;
-        if (count>=aggression.warnings) return false;
-        Mob.warnings.set(target,count+1);
-        return true;
-    }
-    public freeWarning(target: LivingEntity) {
-        if (this.rarity===7) return;
-        const count = Mob.warnings.get(target)!;
-        if (count === 1) Mob.warnings.delete(target);
-        else Mob.warnings.set(target,count-1);
-    }
-    public endWarning() {
-        if (!this.warned) return;
-        this.freeWarning(this.warned);
-        this.warned = undefined;
-    }
+    public endWarning() { this.warned = undefined; }
 
     protected interruptWarning() {
         if (this.kind === "charger" || this.kind === "triangle") this.cancelCharge();
+    }
+
+    private get chargeTicks() {
+        return Math.round(catalog.charge.ticks * (this.scalesRange ? mobChargeScale(this.rarity) : 1));
     }
 
     private canCharge(tick: number) {
@@ -927,7 +974,7 @@ export class Mob extends LivingEntity {
     public cancelCharge() {
         this.moves?.cancelCharge();
         this.endWarning();
-        this.charge = this.game.tick - this.chargeWarn - catalog.charge.ticks;
+        this.charge = this.game.tick - this.chargeWarn - this.chargeTicks;
         this.nameData.name = this.label;
         this.halt();
     }
@@ -951,7 +998,7 @@ export class Mob extends LivingEntity {
 
     /** From the start of the warning through the last step of the charge. */
     public get isBusy() {
-        return !!this.skill?.active || !!this.brain?.busy || !!this.moves?.busy || !!this.thrownShield || this.game.tick - this.charge < this.chargeWarn + catalog.charge.ticks;
+        return !!this.skill?.active || !!this.brain?.busy || !!this.moves?.busy || !!this.thrownShield || this.game.tick - this.charge < this.chargeWarn + this.chargeTicks;
     }
 
     /** Collision resolution sees the step prepared by act() on the previous tick. */
@@ -959,13 +1006,13 @@ export class Mob extends LivingEntity {
         if (this.brain) return this.brain.charging;
         if (this.moves?.charging) return !this.held;
         const step = this.game.tick - this.charge - this.chargeWarn;
-        return step > 0 && step <= catalog.charge.ticks && !this.held;
+        return step > 0 && step <= this.chargeTicks && !this.held;
     }
 
     /** The hull can still be pushing two bodies together just after a dash ends. */
     public get clearingCharge() {
         const step = this.game.tick - this.charge - this.chargeWarn;
-        return step > 0 && step <= catalog.charge.ticks + 10;
+        return step > 0 && step <= this.chargeTicks + 10;
     }
 
     public get inSwarm() { return this.traits.includes("swarm"); }
@@ -991,7 +1038,7 @@ export class Mob extends LivingEntity {
             if (this.skill && !this.skill.trigger(target)) return;
         }
         const warn = this.dodgeTicks(target, catalog.charge.warn);
-        if (!this.startWarning(target, warn + catalog.charge.ticks)) {
+        if (!this.startWarning(target, warn + this.chargeTicks)) {
             // A retaliation may start beyond notice range. Ordinary attempts look again on their usual clock.
             if (retaliation) this.retryCharge = target;
             return;
@@ -1021,7 +1068,6 @@ export class Mob extends LivingEntity {
     }
 
     public adopt(child: Mob, keepMoves = false) {
-        if (this.brain && child.isProjectile()) this.brain.makeRoom();
         child.master = this;
         child.keepsMoves = keepMoves;
         if (!keepMoves) {
@@ -1098,7 +1144,7 @@ export class Mob extends LivingEntity {
         }
         if (requireIdleSinceHit && this.game.tick - this.lastHit < 125) return false;
         if (!requireIdleSinceHit && this.hits.size > 0) return false;
-        const combatRange = this.reachFor(catalog.aggression.range);
+        const combatRange = this.sightRange();
         return !this.nearest(combatRange);
     }
 
@@ -1171,6 +1217,7 @@ export class Mob extends LivingEntity {
     }
 
     protected singleHit?: number;
+    public get isSingleHit() { return this.singleHit !== undefined; }
     private leaving?: Set<ObjectEntity>;
     private armedAt?: number;
     public onWallHit?: (nx: number, ny: number) => boolean | void;
@@ -1183,7 +1230,7 @@ export class Mob extends LivingEntity {
     }
     public arm(hit: number) {
         this.armedAt = this.game.tick;
-        this.singleHit = hit * catalog.damage[this.rarity];
+        this.singleHit = hit * catalog.damage[this.rarity] * catalog.roundHarm;
         this.refraction = "never";
         this.isProjectileFlag = true;
         this.hardness = 0;
@@ -1196,10 +1243,14 @@ export class Mob extends LivingEntity {
             this.hasCustomCollision = true;
         }
     }
-    // Contact rounds derive their threat from HP; extra thickness does not increase hull damage.
-    public override getShieldThreatBase() { return this.singleHit ?? super.getShieldThreatBase() / this.thickness; }
+    // A round spends one contact's damage at the shield, regardless of remaining health.
+    public override getShieldThreatBase() {
+        if (!this.isProjectile()) return super.getShieldThreatBase() / this.thickness;
+        return this.singleHit ?? this.damagePerTick * catalog.roundHarm * Math.min(this.maxDamageMultiplier, TANK_MAX_DAMAGE_MULTIPLIER);
+    }
     public override applyShieldPartialWeaken(share: number) {
-        if (this.singleHit === undefined) super.applyShieldPartialWeaken(share);
+        if (!this.isProjectile()) return super.applyShieldPartialWeaken(share);
+        if (this.singleHit === undefined) this.damagePerTick *= share;
         else this.singleHit *= share;
     }
     public override tryCustomImpact(other: LivingEntity) {
@@ -1227,7 +1278,7 @@ export class Mob extends LivingEntity {
 
     private poison(victim: LivingEntity) {
         if (!victim.isTankLikeTarget()) return;
-        const amount = catalog.venom.poison * catalog.damage[this.rarity] * computeProjectileAttackMultiplier(this);
+        const amount = catalog.venom.poison * catalog.damage[this.rarity] * catalog.roundHarm * computeProjectileAttackMultiplier(this);
         victim.applyEffect("poison", {amount, durationSec:3, sourceActor:this.toCombatActorRef()});
     }
 
@@ -1242,20 +1293,22 @@ export class Mob extends LivingEntity {
             return true;
         }
         if (this.kind === "venomShot") {
-            this.move(this.direction, catalog.venom.speed);
+            this.move(this.direction, this.shellSpeed);
             return true;
         }
         if (this.kind === "venomStar" && tick >= this.nextAttack) {
             const target = this.seek(catalog.swarm.range);
             if (target) {
                 if (this.moves?.fan()) return true;
-                const { count, life } = catalog.venom;
-                if (!this.nextAttack) this.direction = this.lead(target, catalog.venom.speed);
+                const { count, life } = catalog.venom, speed = catalog.venom.speed * this.shotSpeedScale;
+                const shotLife = this.shotLife(catalog.venom.speed * life, speed, life);
+                if (!this.nextAttack) this.direction = this.lead(target, speed);
                 this.reloadVenom();
                 this.positionData.angle = this.direction;
                 for (let i = 0; i < count; ++i) {
                     const shot = this.summon(this.direction+i*2*Math.PI/count, "venomShot");
-                    shot.expires = tick + life;
+                    shot.shellSpeed = speed;
+                    shot.expires = tick + shotLife;
                 }
                 this.direction += Math.PI/count;
             }
@@ -1315,9 +1368,9 @@ export class Mob extends LivingEntity {
         }
     }
 
-    public shot(angle: number, kind: "mine" | "missile" | "shell" | "minion" | "stone" | "venomShot", speed: number = catalog.ruins.speed, look = "") {
+    public shot(angle: number, kind: "mine" | "missile" | "shell" | "minion" | "stone" | "venomShot", speed?: number, look = "") {
         const shot = this.summon(angle, kind);
-        shot.shellSpeed = speed;
+        if (speed !== undefined) shot.shellSpeed = speed;
         if (kind === "shell") {
             shot.expires = this.game.tick + catalog.ruins.life;
             shot.setLook(look || shellLook(this.kind));
@@ -1354,9 +1407,9 @@ export class Mob extends LivingEntity {
                 }
                 return true;
             case "missile": {
-                const target = this.nearest(r.range);
+                const target = this.nearest(this.sightRange(r.range));
                 if (target) this.turn(this.aim(target));
-                this.move(this.positionData.angle, r.missileSpeed);
+                this.move(this.positionData.angle, this.shellSpeed);
                 return true;
             }
             case "drone":
@@ -1379,7 +1432,11 @@ export class Mob extends LivingEntity {
         if (this.kind === "shieldBearer") { this.turn(angle); return true; }
         this.positionData.angle = angle;
         if (this.weapon) {
-            if (this.moves || this.ordinary) this.strafe(tick, angle, r.strafe);
+            const stand = this.scalesRange && this.rarity > aggression.far.from ? this.stopRange(aggression.range) : Infinity;
+            const farAway = stand < Infinity &&
+                (target.positionData.x - this.positionData.x) ** 2 + (target.positionData.y - this.positionData.y) ** 2 > stand * stand;
+            if (farAway) this.move(angle, r.strafe);
+            else if (this.moves || this.ordinary) this.strafe(tick, angle, r.strafe);
             else this.move(angle + (tick % 150 < 75 ? 1 : -1)*Math.PI/2, r.strafe);
         }
         if (this.kind === "carrier" || this.kind === "minion") this.move(angle, this.kind === "carrier" ? 2 : 5);
@@ -1399,21 +1456,28 @@ export class Mob extends LivingEntity {
             const weapon = rarities[0];
             const spec = weapon.drone ?? weapon.barrels[0];
             const kind = this.weapon === "factory" ? "minion" : this.weapon === "trapper" ? "mine" : "missile";
-            const shot = this.shot(kind === "minion" ? angle : this.lead(target, kind === "mine" ? r.mineSpeed : r.missileSpeed,0,this.moves && this.positionData.values), kind);
+            const speed = kind === "missile" ? r.missileSpeed * this.shotSpeedScale : undefined;
+            const shot = this.shot(kind === "minion" ? angle : this.lead(target, kind === "mine" ? r.mineSpeed : speed!,0,this.moves && this.positionData.values), kind, speed);
+            if (kind === "missile" && this.rarity > aggression.far.from) shot.lasts(this.shotLife(r.range, speed!, r.missileLife));
             shot.damagePerTick *= spec.dmg;
             shot.scaleRoundHealth(spec.hp);
-            this.moves?.track(shot,target);
         } else if (this.kind === "rocketNest") {
-            const shot = this.shot(this.lead(target,r.missileSpeed,0,this.moves && this.positionData.values),"missile");
-            this.moves?.track(shot,target);
+            const speed = r.missileSpeed * this.shotSpeedScale;
+            const shot = this.shot(this.lead(target,speed,0,this.moves && this.positionData.values),"missile",speed);
+            if (this.rarity > aggression.far.from) shot.lasts(this.shotLife(r.range, speed, r.missileLife));
         } else if (this.kind === "sentry") {
-            const centre = this.lead(target,r.shellSpeed,0,this.moves && this.positionData.values);
+            const speed = r.shellSpeed * this.shotSpeedScale;
+            const centre = this.lead(target,speed,0,this.moves && this.positionData.values);
+            const life = this.shotLife(r.range, speed, r.shellLife);
             for (const offset of [-.1,0,.1]) {
-                const shot = this.shot(centre+offset,"shell",r.shellSpeed);
-                shot.lasts(r.shellLife);
-                this.moves?.track(shot,target);
+                const shot = this.shot(centre+offset,"shell",speed);
+                shot.lasts(life);
             }
-        } else this.shot(angle, "shell");
+        } else {
+            const speed = r.speed * this.shotSpeedScale;
+            const shot = this.shot(angle, "shell", speed);
+            shot.lasts(this.shotLife(r.range, speed, r.life));
+        }
         return true;
     }
 
@@ -1440,7 +1504,7 @@ export class Mob extends LivingEntity {
             this.wallTick = this.game.tick;
             this.tangent = Math.atan2(ny, nx) + this.wallSide * Math.PI / 2;
         }
-        const { ticks } = catalog.charge, warn = this.chargeWarn;
+        const ticks = this.chargeTicks, warn = this.chargeWarn;
         if (this.game.tick - this.charge < warn + ticks && Math.cos(this.direction)*nx + Math.sin(this.direction)*ny < 0) {
             if (!this.charging) this.moves?.cancelCharge();
             this.endWarning();
@@ -1546,7 +1610,7 @@ export class Mob extends LivingEntity {
         if (skipSkill) this.skill?.cancel();
         else if (this.skill?.tick(tick) || tick < this.downUntil) return this.brain?.pause();
         if (this.moves && !this.skill?.active) {
-            if (tick - this.charge === this.chargeWarn + catalog.charge.ticks) this.moves.charged();
+            if (tick - this.charge === this.chargeWarn + this.chargeTicks) this.moves.charged();
             if (this.moves.tick(tick)) return;
         }
         if (this.thrownShield) return this.halt();
@@ -1645,7 +1709,7 @@ export class Mob extends LivingEntity {
             if (target) this.chargeAt(tick, target);
         } else if (this.kind === "triangle" && this.aggressive && this.canCharge(tick) &&
             (this.looking(tick) || tick === this.retryAt || tick - this.charge === this.pace(catalog.charge.cooldown))) {
-            const target = this.alertTarget ?? this.nearest(this.reachFor(aggression.triangle));
+            const target = this.alertTarget ?? this.nearest(this.sightRange(aggression.triangle));
             if (target) this.chargeAt(tick, target);
         }
         if (this.fallen) {
@@ -1653,16 +1717,19 @@ export class Mob extends LivingEntity {
             if (target) {
                 engaged = true;
                 const angle = this.positionData.angle = this.aim(target);
-                if (this.fallen !== "spike" && this.ordinary) this.strafe(tick, angle, catalog.ruins.strafe);
+                const stand = this.fallen !== "spike" && this.ordinary && this.scalesRange && this.rarity > aggression.far.from
+                    ? this.stopRange(aggression.range) : Infinity;
+                const farAway = stand < Infinity &&
+                    (target.positionData.x - this.positionData.x) ** 2 + (target.positionData.y - this.positionData.y) ** 2 > stand * stand;
+                if (this.fallen !== "spike" && this.ordinary && !farAway) this.strafe(tick, angle, catalog.ruins.strafe);
                 else this.move(angle, this.fallen === "spike" ? catalog.swarm.speed : catalog.ruins.strafe);
                 if (this.fallen !== "spike" && tick >= this.nextAttack) {
                     if (this.moves && !this.clearPath(this.positionData.values,target.positionData.values)) this.nextAttack = tick+aggression.look;
-                    else if (this.moves && !this.moves.roomFor(target)) this.nextAttack = tick+aggression.retry;
                     else {
-                        const shot = this.fallen === "ac" ? this.shot(this.lead(target,catalog.ruins.shellSpeed),"shell",catalog.ruins.shellSpeed) : this.shot(angle,"mine");
-                        if (this.fallen === "ac") shot.lasts(catalog.ruins.shellLife);
+                        const speed = catalog.ruins.shellSpeed * this.shotSpeedScale;
+                        const shot = this.fallen === "ac" ? this.shot(this.lead(target,speed),"shell",speed) : this.shot(angle,"mine");
+                        if (this.fallen === "ac") shot.lasts(this.shotLife(catalog.ruins.range, speed, catalog.ruins.shellLife));
                         if (this.moves && shot.hash && !this.clearPath(this.positionData.values,shot.positionData.values)) shot.destroy(false);
-                        else this.moves?.track(shot,target);
                         this.nextAttack = tick + this.pace(catalog.ruins.salvo);
                     }
                 }
@@ -1670,7 +1737,7 @@ export class Mob extends LivingEntity {
         }
         const swarm = catalog.swarm;
         const age = tick - this.charge;
-        const { ticks, speed } = catalog.charge, warn = this.chargeWarn;
+        const ticks = this.chargeTicks, { speed } = catalog.charge, warn = this.chargeWarn;
         if (age < warn + ticks) {
             this.move(this.direction, age < warn ? 0 : speed);
             if (age === warn) this.nameData.name = this.label;
@@ -1680,7 +1747,11 @@ export class Mob extends LivingEntity {
                 this.positionData.y = this.homeY;
                 if (tick >= this.nextAttack && this.summons.size < swarm.limit && !this.jammed) {
                     const target = this.seek(swarm.range);
-                    if (target) { this.summon(this.aim(target)); this.nextAttack = tick + this.pace(swarm.interval); }
+                    if (target) {
+                        const drone = this.summon(this.aim(target));
+                        drone.expires = tick + this.shotLife(aggression.range, swarm.droneSpeed, swarm.lifetime);
+                        this.nextAttack = tick + this.pace(swarm.interval);
+                    }
                 }
             } else if (engaged) return;
             else if (this.traits.includes("swarm") || this.kind === "drone" || this.kind === "cube" || this.kind === "sandWyrm") {

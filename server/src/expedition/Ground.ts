@@ -5,7 +5,7 @@ import { livingInCircle } from "../coretank/abilities/area";
 import type { CombatActorRef } from "../coretank/damage";
 import { applyElementTouch, hasActiveDendroCores, triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../coretank/elementCombat";
 import type LivingEntity from "../Entity/Live";
-import ObjectEntity from "../Entity/Object";
+import ObjectEntity, { type EntityViewBounds } from "../Entity/Object";
 import { NameGroup } from "../Native/FieldGroups";
 import { freeWay, solidContact } from "../Physics/SolidWalls";
 import type { Fields } from "./Fields";
@@ -50,6 +50,56 @@ export function groundElementDue(
     return true;
 }
 
+const PI2 = Math.PI * 2;
+const HALF_PI = Math.PI * 0.5;
+
+export function writeSegmentBounds(out: EntityViewBounds, x: number, y: number, angle: number, length: number, halfW: number): void {
+    const x1 = x + Math.cos(angle) * length;
+    const y1 = y + Math.sin(angle) * length;
+    out.kind = 1;
+    out.x0 = x;
+    out.y0 = y;
+    out.x1 = x1;
+    out.y1 = y1;
+    out.halfW = halfW;
+    out.minX = (x < x1 ? x : x1) - halfW;
+    out.maxX = (x > x1 ? x : x1) + halfW;
+    out.minY = (y < y1 ? y : y1) - halfW;
+    out.maxY = (y > y1 ? y : y1) + halfW;
+}
+
+export function writeSectorBounds(out: EntityViewBounds, x: number, y: number, from: number, span: number, radius: number, pad = 0): void {
+    const a0 = span >= 0 ? from : from + span;
+    const a1 = span >= 0 ? from + span : from;
+    const d = a1 - a0;
+    const ex0 = x + Math.cos(a0) * radius;
+    const ey0 = y + Math.sin(a0) * radius;
+    const ex1 = x + Math.cos(a1) * radius;
+    const ey1 = y + Math.sin(a1) * radius;
+    let minX = x < ex0 ? x : ex0;
+    let maxX = x > ex0 ? x : ex0;
+    let minY = y < ey0 ? y : ey0;
+    let maxY = y > ey0 ? y : ey0;
+    if (ex1 < minX) minX = ex1;
+    if (ex1 > maxX) maxX = ex1;
+    if (ey1 < minY) minY = ey1;
+    if (ey1 > maxY) maxY = ey1;
+    if (((-a0) % PI2 + PI2) % PI2 <= d) maxX = x + radius;
+    if (((HALF_PI - a0) % PI2 + PI2) % PI2 <= d) maxY = y + radius;
+    if (((Math.PI - a0) % PI2 + PI2) % PI2 <= d) minX = x - radius;
+    if (((Math.PI + HALF_PI - a0) % PI2 + PI2) % PI2 <= d) minY = y - radius;
+    out.kind = 0;
+    out.x0 = x;
+    out.y0 = y;
+    out.x1 = x;
+    out.y1 = y;
+    out.halfW = pad;
+    out.minX = minX - pad;
+    out.maxX = maxX + pad;
+    out.minY = minY - pad;
+    out.maxY = maxY + pad;
+}
+
 /**
  * Something a mob leaves on the ground for a while. It has no health and nothing collides with it, so that shots pass it
  * for free. It ends with its time, or with the spawns that its mob belonged to.
@@ -62,6 +112,7 @@ export abstract class Ground extends ObjectEntity {
     /** Clients draw it by its name, `ground:<kind>`. */
     constructor(protected zone: Fields, kind: "mud" | "cloud" | "ice" | "fire" | PatchKind | `grave:${Species}` | `pit:${string}`, { x, y }: Spot, radius: number, private lasts: number, private group?: Group) {
         super(zone.game);
+        this.inCollisionGrid = false;
         this.nameData.values.name = `ground:${kind}`;
         this.nameData.values.flags = NameFlags.hiddenName;
         this.relationsData.values.team = zone;
@@ -102,13 +153,46 @@ export abstract class Ground extends ObjectEntity {
 
 /** Size and angle are the full footprint. Width carries elapsed time, including for a player arriving mid-warning. */
 export class Mark extends Ground {
+    private readonly viewMode: 0 | 1 | 2 = 0;
+    private readonly viewHalfW: number = 0;
+    private readonly prismSide: 1 | -1 = 1;
+
     constructor(zone: Fields, kind: string, p: Spot, size: number, angle: number, private duration: number, public readonly caster: Mob) {
         super(zone, `pit:${kind}`, p, size, Infinity, caster.group);
         this.positionData.values.angle = angle;
         this.physicsData.values.width = 0;
+        const sep = kind.indexOf(":");
+        const head = sep < 0 ? kind : kind.slice(0, sep);
+        if (head === "lane" || head === "shot" || head === "dash" || head === "spear" || head === "shadow") {
+            const rest = sep < 0 ? "" : kind.slice(sep + 1);
+            const nextSep = rest.indexOf(":");
+            const w = Number(nextSep < 0 ? rest : rest.slice(0, nextSep));
+            this.viewMode = 1;
+            this.viewHalfW = w > 0 ? w * 0.5 : 32;
+            this.hasCustomViewBounds = true;
+        } else if (head === "aim" || head === "follow" || head === "bend" || head === "beam") {
+            this.viewMode = 1;
+            this.viewHalfW = 32;
+            this.hasCustomViewBounds = true;
+        } else if (head === "prism") {
+            this.viewMode = 2;
+            this.prismSide = kind.endsWith(":-1") ? -1 : 1;
+            this.hasCustomViewBounds = true;
+        }
     }
 
     public extend(ticks: number) { this.duration += ticks; }
+
+    public override writeViewBounds(out: EntityViewBounds) {
+        const { x, y, angle } = this.positionData.values;
+        const len = this.physicsData.values.size;
+        if (this.viewMode === 1 || this.nameData.values.name === "ground:pit:beam") {
+            writeSegmentBounds(out, x, y, angle, len, this.viewHalfW || 32);
+        } else if (this.viewMode === 2) {
+            const reach = Math.max(len, this.caster.attackRange(catalog.prism.reach));
+            writeSectorBounds(out, x, y, angle, this.prismSide * 2 * catalog.prism.half, reach, 32);
+        }
+    }
 
     protected act(age: number) {
         if (age >= this.duration) this.destroy(false);
@@ -137,6 +221,11 @@ export class Trail extends Ground {
         super(zone, `${trailKind}:${width}`, p, 0, ticks, owner.group);
         this.groundKind = resolveGroundKind(this.nameData.values.name);
         this.positionData.values.angle = angle;
+        this.hasCustomViewBounds = true;
+    }
+    public override writeViewBounds(out: EntityViewBounds) {
+        const { x, y, angle } = this.positionData.values;
+        writeSegmentBounds(out, x, y, angle, this.physicsData.values.size, this.width * 0.5);
     }
     protected act(age: number) {
         const {x,y,angle} = this.positionData.values, c = Math.cos(angle), s = Math.sin(angle);
@@ -356,6 +445,7 @@ export class IceBlock extends Ground {
     constructor(zone: Fields, at: Spot, group?: Group, private caster?: Mob) {
         const { block, warn, melt } = catalog.icewright;
         super(zone, "ice", at, block, warn + melt, group);
+        this.inCollisionGrid = true;
         this.physicsData.values.width = block;
         // On nobody's side: a wall lets the shots of its own team live
         this.relationsData.values.team = null;

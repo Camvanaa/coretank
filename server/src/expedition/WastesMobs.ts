@@ -31,8 +31,7 @@ abstract class Passable extends Mob {
     }
 
     protected override otherCollisionDamage(other: LivingEntity) {
-        // Solid deployables still settle every tick, unlike tank hulls.
-        return other.isProjectile() ? this.damagePerTick : this.damagePerTick / catalog.contact.every;
+        return other.isProjectile() ? this.damagePerTick : this.damagePerTick * catalog.contact.hazardShare;
     }
 }
 
@@ -174,7 +173,7 @@ export class Antlion extends Passable {
             return this.set("rest", rest);
         }
         if (this.jaws === "rest" && tick < this.due) return;
-        const isAble = !this.held && !this.jammed, prey = isAble && (this.alertTarget ?? this.nearest(this.skill ? this.reachFor(catalog.superSkills.antlion.range) : radius));
+        const isAble = !this.held && !this.jammed, prey = isAble && (this.alertTarget ?? this.nearest(this.skill ? this.attackRange(catalog.superSkills.antlion.range) : radius));
         if (this.jaws === "open") {
             if (prey) this.turn(this.aim(prey), .08);
             const target = prey && this.nearest(bite);
@@ -204,6 +203,11 @@ export class Snowball extends Mob {
     public get isLarge() { return this.grown >= catalog.snowball.large; }
     public get isRolling() { return this.rolling>0 && !this.held; }
     public get headingAngle() { return this.course; }
+
+    public override scaleBodyHealth(factor: number): void {
+        super.scaleBodyHealth(factor);
+        this.fresh.health = this.healthData.values.maxHealth;
+    }
 
     protected override get walkingSpeed() { return mix(catalog.snowball.speed[0], catalog.snowball.speed[1], this.grown); }
     protected override onReturn() { this.rolling = 0; }
@@ -306,7 +310,7 @@ class Icewright extends Mob {
 
     protected override act(tick: number) {
         const { range, keep, speed, warn, melt, rest, reload, life } = catalog.icewright, target = this.seek(range);
-        const near = this.reachFor(keep[0]), far = this.reachFor(keep[1]);
+        const near = this.reachFor(keep[0]), far = this.stopRange(keep[1]);
         if (!target) return super.act(tick);
         const { x, y } = this.positionData.values, to = target.positionData.values;
         const angle = this.aim(target), distance = Math.hypot(to.x - x, to.y - y);
@@ -322,7 +326,9 @@ class Icewright extends Mob {
         }
         if (tick < this.nextAttack || tick < this.covered || this.zone.map.walls.crosses(x, y, to.x, to.y)) return;
         this.nextAttack = tick + this.pace(reload);
-        this.shot(this.lead(target, catalog.ruins.shellSpeed), "shell", catalog.ruins.shellSpeed).lasts(life);
+        const shotSpeed = catalog.ruins.shellSpeed * this.shotSpeedScale;
+        const shotLife = this.shotSpeedScale > 1 ? this.shotLife(range, shotSpeed, life) : life;
+        this.shot(this.lead(target, shotSpeed), "shell", shotSpeed).lasts(shotLife);
     }
 
     /**

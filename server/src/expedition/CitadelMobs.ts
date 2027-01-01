@@ -1,6 +1,6 @@
 import { VisualEventKind } from "../../../shared/src";
 import { weaponAffinity } from "../../../shared/src/catalog/affinities";
-import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobChargeScale, type Species } from "../../../shared/src/catalog/expedition";
 import { withinSpawnRange } from "../../../shared/src/expedition";
 import { HealthFlags, PositionFlags } from "../Const/Enums";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
@@ -10,11 +10,12 @@ import { computeProjectileAttackMultiplier, computeProjectileShieldThreat, doesP
 import type LivingEntity from "../Entity/Live";
 import type { ReceiveDamageOptions } from "../Entity/Live";
 import type ObjectEntity from "../Entity/Object";
+import type { EntityViewBounds } from "../Entity/Object";
 import Trap from "../Entity/Tank/Projectile/Trap";
 import { TOP, blastShare, fly, markLanding } from "../Entity/Tank/Projectile/lob";
 import type { VectorAbstract } from "../Physics/Vector";
 import { freeWay, solidContact } from "../Physics/SolidWalls";
-import { Fire, Grave, Mark } from "./Ground";
+import { Fire, Grave, Mark, writeSectorBounds, writeSegmentBounds } from "./Ground";
 import { Mob } from "./Mob";
 
 const alive = (unit: LivingEntity) => unit.hash !== 0 && !unit.deletionAnimation && unit.healthData.values.health > 0;
@@ -182,7 +183,6 @@ export class Mirror extends Mob {
 export class Wraith extends CitadelMob {
     public dashStart = { x:this.homeX, y:this.homeY };
     private returningDash = false;
-    private static readonly attackers = new WeakMap<LivingEntity, Set<Wraith>>();
     private target?: LivingEntity;
     private since = -Infinity;
     private shownUntil = 0;
@@ -244,9 +244,11 @@ export class Wraith extends CitadelMob {
         this.nameData.name = this.label;
     }
 
+    public get dashTicks() { return Math.round(catalog.wraith.dash * (this.scalesRange ? mobChargeScale(this.rarity) : 1)); }
+
     public override onSolidWallContact(...contact: Parameters<Mob['onSolidWallContact']>) {
         super.onSolidWallContact(...contact);
-        if (this.from) this.since = this.game.tick - catalog.wraith.warn - catalog.wraith.dash;
+        if (this.from) this.since = this.game.tick - catalog.wraith.warn - this.dashTicks;
     }
     public override get hullAbsorption() { return this.stationary ? 0 : super.hullAbsorption; }
 
@@ -257,7 +259,7 @@ export class Wraith extends CitadelMob {
     }
 
     protected override act(tick: number) {
-        const { sight, near, warn, dash, speed, cooldown, most } = catalog.wraith;
+        const { sight, near, warn, dash, speed, cooldown } = catalog.wraith;
         if (this.returningDash) {
             if (this.skill?.active || tick<this.retryAt) return this.halt();
             if (this.followUp()) return;
@@ -271,7 +273,7 @@ export class Wraith extends CitadelMob {
             const age = tick - this.since;
             if (age < warn) return;
             if (this.from) this.strike(this.from);
-            if (age < warn + dash) {
+            if (age < warn + this.dashTicks) {
                 const { x, y, angle } = this.positionData.values;
                 this.from = { x, y };
                 this.nameData.name = this.label;
@@ -288,12 +290,10 @@ export class Wraith extends CitadelMob {
             this.restingUntil = 0;
             this.nameData.name = this.label;
         }
-        const target = tick >= this.nextAttack && tick >= this.retryAt && !this.held && !this.jammed && this.seek(sight);
-        if (target && (!this.moves || this.sees(target))) {
-            let group = Wraith.attackers.get(target);
-            if (!group) Wraith.attackers.set(target, group = new Set());
-            if (group.size < most && (!this.skill || this.skill.trigger(target)) && this.startWarning(target)) {
-                group.add(this);
+        const target = this.seek(sight);
+        const dashRange = Math.max(this.chargeRange(dash * speed), this.reachFor(catalog.aggression.range));
+        if (target && apart(this, target) <= dashRange && tick >= this.nextAttack && tick >= this.retryAt && !this.held && !this.jammed && (!this.moves || this.sees(target))) {
+            if ((!this.skill || this.skill.trigger(target)) && this.startWarning(target)) {
                 this.target = target;
                 this.dashStart = { x:this.positionData.x,y:this.positionData.y };
                 this.since = tick;
@@ -305,6 +305,10 @@ export class Wraith extends CitadelMob {
             }
         }
         this.show(tick < this.shownUntil || this.zone.targets.some(tank => apart(this, tank) <= this.reachFor(near)));
+        if (target && apart(this, target) > dashRange) {
+            this.move(this.positionData.angle = this.aim(target), catalog.species.wraith.drift);
+            return;
+        }
         super.act(tick);
     }
 
@@ -312,7 +316,7 @@ export class Wraith extends CitadelMob {
         this.halt();
         if (!this.moves || this.jammed || this.held) return false;
         if (this.skill?.active) { this.returningDash = true; return true; }
-        const target = this.moveTarget();
+        const target = this.moveTarget(Math.max(this.dashTicks * catalog.wraith.speed, catalog.aggression.range));
         if (!target) return false;
         this.returningDash = false;
         if (this.moves.event(target)) return true;
@@ -342,7 +346,6 @@ export class Wraith extends CitadelMob {
 
     private release() {
         this.endWarning();
-        if (this.target) Wraith.attackers.get(this.target)?.delete(this);
         this.target = undefined;
     }
 
@@ -361,13 +364,15 @@ export class Wraith extends CitadelMob {
 class Catapult extends CitadelMob {
     protected override act(tick: number) {
         const { speed, reload } = catalog.catapult, target = this.seek(catalog.catapult.range[1]);
-        const near = this.reachFor(catalog.catapult.range[0]), far = this.reachFor(catalog.catapult.range[1]), back = this.reachFor(catalog.catapult.back);
+        const near = this.reachFor(catalog.catapult.range[0]), far = this.attackRange(catalog.catapult.range[1]), back = this.reachFor(catalog.catapult.back);
         if (tick >= this.nextAttack) this.nameData.name = this.label;
         if (!target) return super.act(tick);
         const away = apart(this, target);
         const angle = this.aim(target);
         this.turn(angle, .05);
-        if (away >= back && this.ordinary) this.strafe(tick, angle, speed);
+        const stand = this.scalesRange && this.rarity > catalog.aggression.far.from ? this.stopRange(catalog.catapult.back) : Infinity;
+        if (away > stand) this.move(angle, speed);
+        else if (away >= back && this.ordinary) this.strafe(tick, angle, speed);
         else this.move(angle + Math.PI, away < back ? speed : 0);
         if (tick < this.nextAttack || tick < this.retryAt) return;
         if (!this.looking(tick) && !(this.ordinary && (tick === this.nextAttack || tick === this.retryAt))) return;
@@ -382,19 +387,21 @@ class Catapult extends CitadelMob {
         }
         if (away>far) return;
         const prey = away >= near ? target : this.nearest(far, this.zone.targets.filter(tank => apart(this, tank) >= near));
-        if (!prey || !this.startWarning(prey, catalog.catapult.flight)) return;
+        if (!prey) return;
+        const flight = this.lobTicks(catalog.catapult.flight, catalog.catapult.range[1], apart(this, prey));
+        if (!this.startWarning(prey, flight)) return;
         this.nextAttack = tick + this.pace(reload);
         this.nameData.name = `${this.label}:empty`;
         const stone = this.shot(this.aim(prey), "stone") as Stone;
         this.setFree(stone);
-        stone.throwTo(prey.positionData.values);
+        stone.throwTo(prey.positionData.values, false, flight);
         if (!stone.hash) this.endWarning();
     }
 }
 
 /** The stone of a Catapult: like the shell of a Mortar it touches nothing before it comes down. */
 export class Stone extends CitadelMob {
-    private way?: { from: VectorAbstract; to: VectorAbstract; since: number };
+    private way?: { from: VectorAbstract; to: VectorAbstract; since: number; flight: number };
     private harmless = false;
     private landing?: Mark;
     public disarm() {
@@ -411,11 +418,12 @@ export class Stone extends CitadelMob {
         this.styleData.values.zIndex = TOP;
     }
 
-    public throwTo({ x, y }: VectorAbstract, cancellable = false) {
-        const { flight, radius } = catalog.catapult, { x: fromX, y: fromY } = this.positionData.values;
+    public throwTo({ x, y }: VectorAbstract, cancellable = false, flight: number = catalog.catapult.flight) {
+        const { radius } = catalog.catapult, { x: fromX, y: fromY } = this.positionData.values;
         if (!this.hash) return;
         if (this.zone.domeGrid.freeWay(fromX,fromY,x,y) < 1 || this.zone.map.walls.isWall(x,y) || solidContact(this.game,x,y,0)) return this.destroy(false);
-        this.way = { from: { x: fromX, y: fromY }, to: { x, y }, since: this.game.tick };
+        this.lasts(Math.max(catalog.swarm.lifetime, flight + 2));
+        this.way = { from: { x: fromX, y: fromY }, to: { x, y }, since: this.game.tick, flight };
         if (cancellable && this.master) this.landing = new Mark(this.zone,"circle:drop",this.way.to,radius,0,flight,this.master);
         else markLanding(this, this.way.to, radius, flight);
     }
@@ -426,14 +434,14 @@ export class Stone extends CitadelMob {
 
     protected override act(tick: number) {
         if (!this.way) return;
-        const { flight, radius, falloff, harm } = catalog.catapult, { from, to, since } = this.way, t = Math.min(1, (tick - since) / flight);
+        const { radius, falloff, harm } = catalog.catapult, { from, to, since, flight } = this.way, t = Math.min(1, (tick - since) / flight);
         fly(this, from, to, t, this.radius);
         this.positionData.angle += .15;
         if (t < 1) return;
         if (this.harmless || this.zone.map.walls.isWall(to.x,to.y) || solidContact(this.game,to.x,to.y,0)) return this.destroy(false);
         this.game.emitVisualEvent({ kind: VisualEventKind.BlastRing, ...to, radius, color: 0xd9d4e6, durationMs: 360 });
         for (const tank of this.zone.targets.slice()) {
-            if (apart(this, tank) <= radius + tank.physicsData.values.size) this.blow(tank, harm * this.damagePerTick * blastShare(this, radius, falloff, tank));
+            if (apart(this, tank) <= radius + tank.physicsData.values.size) this.blow(tank, harm * this.damagePerTick * catalog.roundHarm * blastShare(this, radius, falloff, tank));
         }
         this.destroy(false);
     }
@@ -449,7 +457,7 @@ export class Cluster extends CitadelMob {
     public override onPassiveDamaged(amount: number,source: LivingEntity | null,actor: CombatActorRef | null) {
         super.onPassiveDamaged(amount,source,actor);
         if (!this.moves || !actor?.ownerTank || amount<=0 || this.game.tick<this.rayAt || !this.canTrigger || this.skill?.active) return;
-        if (!this.moveTarget(catalog.mobMoves.cluster.range)) return;
+        if (!this.moveTarget(catalog.mobMoves.cluster.range, undefined, 0, true)) return;
         this.moves.requestEvent();
     }
 
@@ -589,9 +597,10 @@ class Prism extends CitadelMob {
     }
 
     private begin(aim: number, tick: number, reverse = 0) {
-        const { sweep, half, bend: far } = catalog.prism, reach = this.reachFor(catalog.prism.reach), { x, y } = this.positionData.values;
+        const { sweep, half } = catalog.prism, reach = this.attackRange(catalog.prism.reach), far = this.attackRange(catalog.prism.bend), { x, y } = this.positionData.values;
         const warn = reverse || catalog.prism.warn;
         this.state = "warns";
+        this.hasCustomViewBounds = true;
         if (this.ordinary) this.move(0, 0);
         this.due = tick + warn;
         this.side = reverse ? (this.side === 1 ? -1 : 1) : this.zone.random() < .5 ? 1 : -1;
@@ -632,7 +641,7 @@ class Prism extends CitadelMob {
 
     /** How far the beam gets in a direction, and the Crystal Cluster that it ends in. */
     private beamReach(angle: number): { length: number; cluster?: Cluster } {
-        const reach = this.reachFor(catalog.prism.reach), { x, y } = this.positionData.values, dx = Math.cos(angle), dy = Math.sin(angle);
+        const reach = this.attackRange(catalog.prism.reach), { x, y } = this.positionData.values, dx = Math.cos(angle), dy = Math.sin(angle);
         let length = this.beamLength(x, y, angle, reach), found: Cluster | undefined;
         for (const cluster of this.clusters) {
             if (!alive(cluster)) continue;
@@ -671,10 +680,22 @@ class Prism extends CitadelMob {
     }
     public override stopSweep() { this.end(this.game.tick); }
     protected override interruptWarning() { this.stopSweep(); }
+    public override writeViewBounds(out: EntityViewBounds) {
+        const { x, y, angle } = this.positionData.values;
+        const body = this.physicsData.values.size;
+        if (this.state === "sweeps") {
+            writeSegmentBounds(out, x, y, angle, this.physicsData.values.width, Math.max(body, 32));
+        } else {
+            const reach = Math.max(this.attackRange(catalog.prism.reach), this.physicsData.values.width);
+            writeSectorBounds(out, x, y, this.from, this.side * 2 * catalog.prism.half, reach, body);
+        }
+    }
+
     private end(tick: number) {
         this.endWarning();
         this.clearExtra();
         this.state = "waits";
+        this.hasCustomViewBounds = false;
         this.nextAttack = tick + this.pace(catalog.prism.rest);
         this.colours = this.jammed ? 0 : tick+Math.ceil((this.nextAttack-tick)/2);
         this.nameData.name = this.label;

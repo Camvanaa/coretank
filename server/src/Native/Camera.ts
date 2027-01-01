@@ -584,7 +584,8 @@ export default class ClientCamera extends CameraEntity {
         const snapState = entities.snapState;
         const snapX = entities.snapX;
         const snapY = entities.snapY;
-        const snapHalfExt = entities.snapHalfExt;
+        const snapHalfX = entities.snapHalfX;
+        const snapHalfY = entities.snapHalfY;
         const snapVisFlags = entities.snapVisFlags;
         const snapRootId = entities.snapRootId;
         const camVals = this.cameraData.values;
@@ -626,11 +627,12 @@ export default class ClientCamera extends CameraEntity {
                     const id = cell[i];
                     if (inRangeStamp[id] === stamp || id === playerId) continue;
 
-                    const h = snapHalfExt[id];
+                    const hx = snapHalfX[id];
                     const px = snapX[id];
-                    if (px - h >= r || px + h <= l) continue;
+                    if (px - hx >= r || px + hx <= l) continue;
+                    const hy = snapHalfY[id];
                     const py = snapY[id];
-                    if (py + h <= t || py - h >= b) continue;
+                    if (py + hy <= t || py - hy >= b) continue;
 
                     const vf = snapVisFlags[id];
                     if ((vf & SnapVisFlags.OpacityZero) !== 0) continue;

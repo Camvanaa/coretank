@@ -9,6 +9,9 @@ import type LivingEntity from "../Entity/Live";
 import type { ReceiveDamageOptions } from "../Entity/Live";
 import type { CombatActorRef } from "../coretank/damage";
 import type ObjectEntity from "../Entity/Object";
+import type TankBody from "../Entity/Tank/TankBody";
+import { EntityTags } from "../Const/Enums";
+import { resolveRoundContact } from "../Physics/HullContact";
 import { freeWay, wallsBetween } from "../Physics/SolidWalls";
 import type { Fields } from "./Fields";
 import { Mark } from "./Ground";
@@ -103,7 +106,8 @@ abstract class Fighter extends Mob {
         const angle = toward(this.at, p), length = distance(this.at, p);
         const t = freeWay(this.game, this.at.x, this.at.y, p.x, p.y);
         const centre = t === 1 ? p : step(this.at, angle, Math.max(0, t*length - 1));
-        this.mark("circle:hold", radius, retiarius.warn, centre);
+        const warn = this.rarity > catalog.aggression.far.from ? this.lobTicks(retiarius.warn, retiarius.range, distance(this.at, centre)) : retiarius.warn;
+        this.mark("circle:hold", radius, warn, centre);
     }
 
     protected land() {
@@ -216,7 +220,7 @@ export abstract class Runner extends Fighter {
         }
         super.applyPhysics();
     }
-    /** The Champion shoves tanks along and hurts them like any touch of a Boss. The others run through them and strike each once. */
+    /** The Champion rebounds tanks on each hull contact. Other runners pass through and strike each tank once. */
     protected get rams() { return !!this.from && this.isBoss; }
     protected override get tankContactDamage(): number {
         return this.from && !this.isBoss ? 0 : super.tankContactDamage;
@@ -330,7 +334,7 @@ class Retiarius extends Runner {
             }
             this.state = "dash";
             this.show("aim");
-            return this.aimDash(target, this.reachFor(retiarius.length), this.dodgeTicks(target, retiarius.aim));
+            return this.aimDash(target, this.chargeRange(retiarius.length), this.dodgeTicks(target, retiarius.aim));
         }
         if (this.state === "dash" && this.run(retiarius.dash, retiarius.harm[this.rarity])) return this.show("dash");
         this.endWarning();
@@ -339,8 +343,8 @@ class Retiarius extends Runner {
         const target = this.inSight(retiarius.range);
         if (!target) return this.wander(tick);
         const p = target.positionData.values, angle = this.positionData.angle = this.aim(target);
-        const d = distance(this.at, p), near = this.reachFor(retiarius.keep[0]), far = this.reachFor(retiarius.keep[1]);
-        if (tick >= this.nextAttack && d <= this.reachFor(retiarius.range) && !this.jammed && !this.held && this.startWarning(target)) {
+        const d = distance(this.at, p), near = this.reachFor(retiarius.keep[0]), far = this.stopRange(retiarius.keep[1]);
+        if (tick >= this.nextAttack && d <= this.attackRange(retiarius.range) && !this.jammed && !this.held && this.startWarning(target)) {
             this.state = "net";
             this.show("net");
             this.nextAttack = tick + this.pace(retiarius.cooldown);
@@ -356,7 +360,8 @@ export class Bolt extends Fighter {
     private struck: WeakSet<LivingEntity> = new WeakSet();
     private volley?: { length: number; angle: number };
     private left: number = ballista.length;
-    public override getShieldThreatBase() { return this.singleHit ?? (this.volley ? this.damagePerTick : this.damagePerTick * ballista.harm[this.rarity]); }
+    private get boltSpeed() { return this.volley ? ballista.speed : ballista.speed * this.shotSpeedScale; }
+    public override getShieldThreatBase() { return this.singleHit ?? (this.volley ? this.damagePerTick : this.damagePerTick * ballista.harm[this.rarity]) * catalog.roundHarm; }
     public override applyShieldPartialWeaken(remainingRatio: number) {
         if (this.singleHit!==undefined) super.applyShieldPartialWeaken(remainingRatio);
         else this.damagePerTick *= remainingRatio;
@@ -372,7 +377,7 @@ export class Bolt extends Fighter {
         this.physicsData.values.absorbtionFactor = this.physicsData.values.pushFactor = 0;
         this.positionData.angle = angle;
         this.left = length;
-        this.move(angle, Math.min(length,ballista.speed));
+        this.move(angle, Math.min(length,this.boltSpeed));
     }
     public override shouldCollideWith(other: ObjectEntity) {
         return !(other instanceof Mob || this.zone.targets.includes(other as LivingEntity));
@@ -391,18 +396,22 @@ export class Bolt extends Fighter {
             }
             if (!this.canStrike(tank,this.volley ? this.from : this.at)) continue;
             this.struck.add(tank);
-            if (this.volley) this.blow(tank,this.damagePerTick,this.from);
-            else this.hit(tank, ballista.harm[this.rarity]);
+            if (!this.volley && !this.sees(p)) continue;
+            const damage = this.getShieldThreatBase();
+            const passed = pastShields(tank, this, damage, this.volley ? this.from : undefined);
+            this.hurt(tank, damage * passed);
+            if (passed && (tank.entityTags & EntityTags.isTank)) resolveRoundContact(tank as TankBody, this, this.from);
         }
         if (this.left <= .001) return this.destroy(false);
         this.from = { x,y };
-        this.move(angle, Math.min(this.left,ballista.speed));
+        this.move(angle, Math.min(this.left,this.boltSpeed));
     }
 }
 
 export class Ballista extends Fighter {
     private tracking = false;
     private prey?: LivingEntity;
+    private get boltLength() { return Math.max(this.attackRange(ballista.length), this.sightRange(ballista.range)); }
     protected override get fixed() { return true; }
     public override get isBusy() { return !!this.skill?.active || !!this.moves?.busy || this.marks.length > 0; }
     public reload() {
@@ -427,12 +436,6 @@ export class Ballista extends Fighter {
         if (this.marks.length && !this.tracking) {
             if (tick < this.due) return;
             const length = this.marks[0].physicsData.size;
-            const prey = this.prey;
-            if (this.moves && prey && !this.moves.roomFor(prey)) {
-                this.clearMarks();
-                this.mark("aim",length,catalog.aggression.retry);
-                return;
-            }
             this.prey = undefined;
             this.endWarning();
             this.clearMarks();
@@ -441,14 +444,13 @@ export class Ballista extends Fighter {
                 this.adopt(bolt);
                 bolt.launch(length,this.at.angle);
                 this.setFree(bolt);
-                if (prey) this.moves?.track(bolt,prey);
             }
             return this.reload();
         }
         if (this.tracking && tick >= this.due) {
             this.tracking = false;
             this.clearMarks();
-            this.mark("aim", this.reach(this.reachFor(ballista.length),catalog.species.bolt.radius), ballista.aim);
+            this.mark("aim", this.reach(this.boltLength,catalog.species.bolt.radius), ballista.aim);
             return this.show("aim");
         }
         const target = this.inSight(ballista.range);
@@ -467,7 +469,7 @@ export class Ballista extends Fighter {
             if (volley) { this.prey = undefined; return; }
         }
         this.turn(this.aim(target),ballista.turn);
-        const boltLength = this.reachFor(ballista.length);
+        const boltLength = this.boltLength;
         if (!this.tracking) {
             this.tracking = true;
             this.mark("follow", boltLength, ballista.follow);
@@ -662,15 +664,17 @@ export class Beastmaster extends Fighter {
         this.show(tick < this.due ? "call" : "");
         const target = this.inSight(beastmaster.range);
         if (!target) return this.wander(tick);
-        const angle = this.positionData.angle = this.aim(target);
-        this.move(angle + Math.PI, distance(this.at,target.positionData.values) < this.reachFor(beastmaster.keep) ? beastmaster.speed : 0);
-        if (tick < this.nextAttack || this.jammed || this.held || !this.startWarning(target, beastmaster.call)) return;
+        const angle = this.positionData.angle = this.aim(target), d = distance(this.at,target.positionData.values);
+        const near = this.reachFor(beastmaster.keep);
+        const stand = this.scalesRange && this.rarity > catalog.aggression.far.from ? this.stopRange(beastmaster.keep) : Infinity;
+        this.move(d < near ? angle + Math.PI : angle, d < near || d > stand ? beastmaster.speed : 0);
+        if (d > this.stopRange(beastmaster.range) || tick < this.nextAttack || this.jammed || this.held || !this.startWarning(target, beastmaster.call)) return;
         this.nextAttack = tick + this.pace(beastmaster.interval);
         this.due = tick + beastmaster.call;
         this.show("call");
         const call = new Mark(this.zone,"call",target.positionData.values,target.physicsData.size,0,beastmaster.call,this);
         if (this.warned) this.marks.push(call);
-        for (const pet of this.summons) if (pet instanceof Beast) pet.crouch(target,pet.reachFor(beast.length));
+        for (const pet of this.summons) if (pet instanceof Beast) pet.crouch(target,pet.chargeRange(beast.length));
     }
 }
 
@@ -678,6 +682,9 @@ export class Beast extends Runner {
     private angry = false;
     private leaping = false;
     public override countsAsKill() { return false; }
+    public override get hunting() {
+        return !this.returning && (this.isBusy || !!this.nearest(this.angry ? Infinity : this.chargeRange(beast.range), this.zone.targets, this.alertTarget));
+    }
     public packRush() { return this.rush(beast.leap,this.damagePerTick*beast.harm[this.rarity]); }
     public override get hullAbsorption() { return this.orders ? 0 : super.hullAbsorption; }
     public override applyPhysics() {
@@ -737,8 +744,8 @@ export class Beast extends Runner {
             this.leaping = this.run(beast.leap*pace,beast.harm[this.rarity]);
             if (this.leaping) return;
         }
-        const target = this.inSight(this.angry ? Infinity : beast.range);
-        if (target && tick >= this.nextAttack && !this.held && !this.jammed) return this.crouch(target,this.reachFor(this.angry ? beast.length : beast.short));
+        const target = this.nearest(this.angry ? Infinity : this.chargeRange(beast.range), this.zone.targets.filter(t => this.sees(t.positionData.values)), this.alertTarget);
+        if (target && tick >= this.nextAttack && !this.held && !this.jammed) return this.crouch(target,this.chargeRange(this.angry ? beast.length : beast.short));
         if (this.angry) return this.move(target ? this.positionData.angle = this.aim(target) : 0, target ? beast.speed*pace : 0);
         if (!this.master) return this.wander(tick);
         const d = distance(this.at,this.master.positionData.values), delta = this.sizeDelta + this.master.sizeDelta;
@@ -791,7 +798,7 @@ export class Champion extends Runner {
         if (this.rams || this.game.tick < this.squeezes) return this.damagePerTick;
         return this.state === "open" || this.state === "rest" ? 0 : super.tankContactDamage;
     }
-    /** Against non-tank bodies its hull hurts only in a dash, and while it squeezes out whoever it has landed on. */
+    /** Against non-tank bodies the hull hurts only during a dash or the landing damage window. */
     protected override otherCollisionDamage(other: LivingEntity) {
         return this.rams || this.game.tick < this.squeezes ? this.damagePerTick : super.otherCollisionDamage(other);
     }

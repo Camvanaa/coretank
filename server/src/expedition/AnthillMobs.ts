@@ -347,7 +347,7 @@ export class SoldierAnt extends AntMob {
         if (this.moves && !this.held && tick >= this.retryAt) {
             const p = this.positionData.values;
             const q = target.positionData.values;
-            const range = this.reachFor(rules.soldierant.range);
+            const range = this.chargeRange(rules.soldierant.range);
             const dx = q.x - p.x;
             const dy = q.y - p.y;
             if (dx * dx + dy * dy <= range * range && this.moves.event(target)) return;
@@ -539,7 +539,7 @@ export class AcidAnt extends AntMob {
         const dy = q.y - p.y;
         const dSq = dx * dx + dy * dy;
         const near = this.reachFor(rules.acidant.near);
-        const far = this.reachFor(rules.acidant.far);
+        const far = this.stopRange(rules.acidant.far);
         const angle = (this.positionData.angle = Math.atan2(dy, dx));
         if (dSq < near * near) this.move(angle + Math.PI, rules.acidant.speed);
         else if (dSq > far * far) this.move(angle, rules.acidant.speed);

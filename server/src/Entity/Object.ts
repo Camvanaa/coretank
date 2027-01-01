@@ -31,6 +31,21 @@ interface ContactSweep {
     closest: VectorAbstract;
 }
 
+/** View-culling geometry for entities whose visual footprint is not a circle of radius `size` around `(x, y)`. */
+export interface EntityViewBounds {
+    /** 0 = axis-aligned box `[minX, maxX] × [minY, maxY]`, 1 = thickened line segment `(x0, y0) → (x1, y1)` with half-width `halfW`. */
+    kind: 0 | 1;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    halfW: number;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+}
+
 /**
  * The animator for how entities delete (the opacity and size fade out).
  */
@@ -129,11 +144,14 @@ export default class ObjectEntity extends Entity {
     public deathAccelFactor = 0.9;
 
     /** Fast-path broadphase/collision flags set by subclasses so normal entities skip virtual dispatch. */
+    public inCollisionGrid = true;
+    public hasCustomViewBounds = false;
     public broadphasePadding = 0;
     public hasCustomCollision = false;
     public hasCustomNarrowPhase = false;
     public isProjectileFlag = false;
     public reflectsOffMirror = false;
+    public writeViewBounds(_out: EntityViewBounds): void {}
     /** Whether a Crystal Cluster (Expedition) lets this shot through and breaks it up: never, once, or not again. */
     public refraction: "never" | "once" | "done" = "never";
     /** How much of its speed into a wall it keeps on the way out: 0 slides along the wall, 1 bounces off it. */
@@ -214,6 +232,11 @@ export default class ObjectEntity extends Entity {
     /** Tank-only weapon effects also apply to mobs and training targets. */
     public isTankLikeTarget(): boolean {
         return (this.entityTags & EntityTags.isTank) !== 0 || this.isDummy();
+    }
+
+    /** Core skills have their own factor against mobs. Dummies stand in for mobs, so that they show the same damage. */
+    public takesMobDamage(): boolean {
+        return (this.entityTags & EntityTags.isMob) !== 0 || this.isDummy();
     }
 
     /** True for enemy units counted by Sandbox DamageMeter (tanks, dummies, deployables, drones/minions; excludes shapes/bullets/shields). */

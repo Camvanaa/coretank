@@ -8,7 +8,7 @@ import Trap from "../Entity/Tank/Projectile/Trap";
 import type { Fields } from "./Fields";
 import type { Mark } from "./Ground";
 import type { Mob } from "./Mob";
-import { Move, room, type Book } from "./MobMoves";
+import { Move, type Book } from "./MobMoves";
 import type { Capacitor, Railgunner, SparkMoth } from "./StormMobs";
 import { BeamSweep, Formation, SuperSkill, Wave, alive, at, distance, inside, offset, type Lane, type Point } from "./SuperSkills";
 
@@ -26,7 +26,7 @@ class Lightning extends Move {
         this.mob.physicsData.width = Math.min(1,elapsed/charge);
         if (left===warn || this.epic && left===warn-gap) {
             const q = at(this.target);
-            if (distance(p,q)>this.reachFor(range) || !this.owner.canReach(this.target)) return;
+            if (distance(p,q)>this.mob.attackRange(range) || !this.owner.canReach(this.target)) return;
             this.circle(this.points[(warn-left)/gap] = q,radius,warn);
             if (left!==warn) return;
             const chainReach = this.reachFor(chain);
@@ -116,27 +116,31 @@ class Crosswind extends Move {
     public override get warn() { return rules.windvane.warn; }
     private angle = this.mob.aim(this.target);
     private gusts: Mark[] = [];
+    /** Only the blades fly farther at high rarities. The gust stays as long as it was. */
+    private get length() { return this.mob.attackRange(rules.windvane.length); }
+    private get gust() { return this.reachFor(rules.windvane.length); }
     protected override begin() {
-        const { half,radius,blades } = rules.windvane, length = this.reachFor(rules.windvane.length);
+        const { half,radius,blades } = rules.windvane, length = this.length;
         this.mob.positionData.angle = this.angle;
-        this.mark(`sector:${half}:hold`,this.origin,length,this.angle,this.warn);
+        this.mark(`sector:${half}:hold`,this.origin,this.gust,this.angle,this.warn);
         if (this.epic) for (const a of this.fan(this.angle,blades,half*rad)) this.flightPath(this.edge(a,radius),a,length,radius);
     }
     protected override run(age: number) {
-        const { half,lasts,blades,hit,speed,radius } = rules.windvane, length = this.reachFor(rules.windvane.length);
+        const { half,lasts,blades,hit,speed,radius } = rules.windvane, length = this.length;
         if (age>=lasts) return false;
         if (!age) {
-            if (this.epic && this.full(blades)) return true;
-            this.gusts.push(this.mark(`sector:${half}:live`,this.origin,length,this.angle,lasts));
+            if (this.epic && this.lost()) return true;
+            this.gusts.push(this.mark(`sector:${half}:live`,this.origin,this.gust,this.angle,lasts));
             const struck = new WeakSet<LivingEntity>();
+            const bladeSpeed = speed * this.mob.shotSpeedScale;
             if (this.epic) for (const a of this.fan(this.angle,blades,half*rad)) {
-                const shot = this.round("shell",this.edge(a,radius),a,hit,Math.ceil(length/speed),"windblade",this.target,radius);
+                const shot = this.round("shell",this.edge(a,radius),a,hit,Math.ceil(length/bladeSpeed),"windblade",radius);
                 if (!shot) continue;
                 shot.onHullHit = tank=>{
                     if (struck.has(tank)) return true;
                     struck.add(tank);
                 };
-                this.fly(shot,a,speed,length);
+                this.fly(shot,a,bladeSpeed,length);
             }
         }
         blowWind(this.zone,this.mob,this.gusts,rules.windvane);
@@ -152,13 +156,17 @@ class Cyclone extends SuperSkill {
     private heading(i: number, age: number) {
         return this.angle+i*2*Math.PI/this.spec.count+this.spec.turn*rad*age/(this.spec.lasts-1);
     }
+    private get bladeLength() {
+        return this.zone.isSpiral ? this.reachFor(this.spec.length) : this.skillLength(this.spec.length);
+    }
+    private get bladeSpeed() { return rules.windvane.speed * this.mob.shotSpeedScale; }
     protected begin(target: LivingEntity) {
         this.angle = this.mob.aim(target);
         const { count,half } = this.spec, length = this.reachFor(this.spec.length);
         for (let i=0;i<count;i++) this.mark(`sector:${half}:hold`,this.origin,length,this.heading(i,0),this.warn);
     }
     private preview(age: number) {
-        const { count,interval,lasts } = this.spec, length = this.reachFor(this.spec.length), r = rules.windvane.radius;
+        const { count,interval,lasts } = this.spec, length = this.bladeLength, r = rules.windvane.radius;
         if (age%interval || age>=lasts) return;
         for (let i=0;i<count;i++) {
             const a = this.heading(i,age);
@@ -173,7 +181,7 @@ class Cyclone extends SuperSkill {
     }
     protected override run(age: number) {
         this.preview(age+this.warn);
-        const { hit,interval,lasts } = this.spec, { speed,radius } = rules.windvane, length = this.reachFor(this.spec.length);
+        const { hit,interval,lasts } = this.spec, { radius } = rules.windvane, speed = this.bladeSpeed, length = this.bladeLength;
         if (age>=lasts) return false;
         this.gusts.forEach((mark,i)=>{
             const a = mark.positionData.angle = this.heading(i,age);
@@ -211,6 +219,7 @@ class Discharge extends Move {
 
 class TripleDischarge extends SuperSkill {
     protected readonly spec = skills.capacitor;
+    protected override get selfCentred() { return true; }
     protected begin() {
         const { width,gap } = this.spec, radii = this.spec.radii.map(r=>this.reachFor(r));
         radii.forEach((r,i)=>this.mark(`band:${100*(r-width/2)/(r+width/2)}`,this.origin,r+width/2,0,this.warn+i*gap));
@@ -237,23 +246,23 @@ class TripleDischarge extends SuperSkill {
 }
 
 class RailShot extends Move {
-    private angle = this.aim(rules.railgunner.shot);
+    private shot = this.rangedShot({ speed: rules.railgunner.shot, hit: rules.railgunner.hit, life: Math.ceil(rules.railgunner.range / rules.railgunner.shot) }, aggression.range);
+    private angle = this.aim(this.shot.speed);
     private from = this.origin;
     private length = 0;
     public override get warn() { return rules.railgunner.warn; }
     protected override begin() {
-        const { range,radius,gap } = rules.railgunner;
+        const { radius,gap } = rules.railgunner;
         this.mob.positionData.angle = this.angle;
         this.from = this.edge(this.angle,radius);
-        this.length = this.mob.reach(range,radius,this.from,this.angle);
+        this.length = this.mob.reach(this.shot.range,radius,this.from,this.angle);
         this.mark(`shot:${2*radius}:full`,this.from,this.length,this.angle,this.warn+(this.epic ? gap : 0));
     }
     protected override run(age: number) {
-        const { radius,shot:speed,hit,gap } = rules.railgunner;
+        const { radius,gap } = rules.railgunner, { speed,hit } = this.shot;
         if (age%gap) return true;
         if (!this.length) return false;
-        if (!room(this.target)) { this.postpone(aggression.retry); return true; }
-        const shot = this.round("shell",this.from,this.angle,hit,Math.ceil(this.length/speed),"railbolt",this.target,radius);
+        const shot = this.round("shell",this.from,this.angle,hit,Math.ceil(this.length/speed),"railbolt",radius);
         if (shot) this.fly(shot,this.angle,speed,this.length);
         return !age && this.epic;
     }
@@ -264,7 +273,8 @@ class Rails extends SuperSkill {
     protected readonly spec = skills.railgunner;
     private paths: (Lane | undefined)[] = [];
     protected begin(target: LivingEntity) {
-        const { radius,range } = rules.railgunner, a = this.mob.positionData.angle = this.mob.aim(target);
+        const { radius } = rules.railgunner, range = this.zone.isSpiral ? rules.railgunner.range : this.skillLength(rules.railgunner.range);
+        const a = this.mob.positionData.angle = this.mob.aim(target);
         this.paths = this.spec.offsets.map((d,i)=>{
             const p = d ? offset(this.origin,a+Math.PI/2,Math.sign(d)*this.reachFor(Math.abs(d))) : this.edge(a,radius);
             if (this.blocked(p,radius,true) || !this.mob.clearPath(this.origin,p)) return;
@@ -278,7 +288,7 @@ class Rails extends SuperSkill {
     protected override run(age: number) {
         const { gap,hit } = this.spec, path = this.paths[age/gap];
         if (path) {
-            const { shot:speed,radius } = rules.railgunner;
+            const { radius } = rules.railgunner, speed = rules.railgunner.shot * this.mob.shotSpeedScale;
             const shot = this.body("shell",path.from,path.angle,hit,Math.ceil(path.length/speed),radius,"railbolt");
             if (shot) this.fly(shot,path.angle,speed,path.length);
         }
@@ -339,6 +349,7 @@ class Jam extends Move {
 
 class Silence extends SuperSkill {
     protected readonly spec = skills.jammer;
+    protected override get selfCentred() { return true; }
     private field = new Pulse(this.mob,this.zone,true,true);
     protected begin() { this.field.show(this.mark.bind(this),this.warn); }
     protected override strike() { this.field.show(this.mark.bind(this),this.spec.lasts,true); return true; }
@@ -381,6 +392,7 @@ class Rumble extends Move {
 
 class Roll extends SuperSkill {
     protected readonly spec = skills.thunderdrum;
+    protected override get selfCentred() { return true; }
     private drums?: Drums;
     protected begin(target: LivingEntity) {
         const { count,turn,gap,hit } = this.spec;
@@ -465,11 +477,11 @@ class Net extends Move {
     }
     protected override strike() {
         if (!this.wire?.connected) return false;
-        this.wire.show(this.mark.bind(this),rules.sparkmoth.lasts,true);
+        this.wire.show(this.mark.bind(this),this.leader.swoopTicks,true);
         return true;
     }
     protected override run(age: number) {
-        const { speed,lasts } = rules.sparkmoth;
+        const { speed } = rules.sparkmoth, lasts = this.leader.swoopTicks;
         const mate = this.partner!, p = at(mate), step = distance(this.previous,this.origin);
         if (age>=lasts || this.mob.held || mate.held || !alive(mate) || mate.jammed) return false;
         // The partner can tick on either side of its leader; move both ends on the same clock.
@@ -593,8 +605,8 @@ class Broadcast extends SuperSkill {
 }
 
 export const stormMoves: Partial<Record<Species,Book>> = {
-    rodder:{timed:[{move:Lightning,interval:rules.rodder.interval,range:rules.rodder.range}]},
-    windvane:{timed:[{move:Crosswind,interval:rules.windvane.interval,range:rules.windvane.length}]},
+    rodder:{timed:[{move:Lightning,interval:rules.rodder.interval,range:rules.rodder.range,ranged:true}]},
+    windvane:{timed:[{move:Crosswind,interval:rules.windvane.interval,range:rules.windvane.length,ranged:true}]},
     capacitor:{event:Discharge}, railgunner:{event:RailShot}, sparkmoth:{event:Net},
     thunderdrum:{timed:[{move:Rumble,interval:rules.thunderdrum.interval,range:rules.thunderdrum.radius}]},
     jammer:{timed:[{move:Jam,interval:rules.jammer.interval,range:rules.jammer.radius}]},

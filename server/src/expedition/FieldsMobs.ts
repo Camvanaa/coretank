@@ -103,7 +103,7 @@ export class Harvester extends Mob {
     private choose() {
         const last = this.attacker;
         this.attacker = undefined;
-        const target = last && this.zone.targets.includes(last) && this.nearest(this.reachFor(catalog.harvester.range), [last]) ||
+        const target = last && this.zone.targets.includes(last) && this.nearest(this.sightRange(catalog.harvester.range), [last]) ||
             this.aggressive && (this.seek(catalog.aggression.harvester) ?? this.spiralPursuitTarget(this.game.tick));
         if (target) {
             const way = this.free(this.aim(target));
@@ -194,11 +194,6 @@ class Snarevine extends Mob {
             if (!target || !this.reaches(target, range) || !this.startWarning(target)) return;
             if (this.moves?.epic) {
                 const second = this.moveTarget(catalog.snarevine.range,target);
-                if (second && !this.claimWarning(second)) {
-                    this.endWarning();
-                    this.retryAt = tick+catalog.aggression.retry;
-                    return;
-                }
                 this.extra = new SecondVine(this,this.zone,target,second);
             }
             this.prey = target;
@@ -262,7 +257,7 @@ export class Gunboat extends Mob {
         }
         const target = this.seek(range);
         if (!target) return this.cruise(tick,speed);
-        const angle = this.lead(target, catalog.ruins.shellSpeed, warn), side = Math.sin(angle - this.positionData.values.angle) < 0 ? -1 : 1;
+        const angle = this.lead(target, catalog.ruins.shellSpeed * this.shotSpeedScale, warn), side = Math.sin(angle - this.positionData.values.angle) < 0 ? -1 : 1;
         const off = this.held ? Infinity : this.turn(angle - side * Math.PI / 2, turn);
         if (off < .05 && tick >= this.nextAttack && this.startWarning(target)) {
             this.salvo = { due: tick + warn, angle: this.positionData.values.angle + side * Math.PI / 2 };
@@ -293,12 +288,14 @@ export class Gunboat extends Mob {
 
     private fire(angle: number) {
         const { guns, life } = catalog.gunboat, { x, y, angle: heading } = this.positionData.values, { size } = this.physicsData.values;
+        const speed = catalog.ruins.shellSpeed * this.shotSpeedScale;
+        const shotLife = this.shotLife(Math.max(catalog.gunboat.range, catalog.aggression.range), speed, life);
         for (const gun of guns) {
-            const shell = this.shot(angle, "shell", catalog.ruins.shellSpeed);
+            const shell = this.shot(angle, "shell", speed);
             shell.positionData.x = x + size * (Math.cos(angle) + gun * Math.cos(heading));
             shell.positionData.y = y + size * (Math.sin(angle) + gun * Math.sin(heading));
             if (shell.hash && this.zone.domeGrid.freeWay(x,y,shell.positionData.x,shell.positionData.y,shell.physicsData.size) < 1) shell.destroy(false);
-            shell.lasts(life);
+            shell.lasts(shotLife);
         }
     }
 
@@ -407,7 +404,7 @@ class Boulder extends Mob {
             if (this.rollX || this.rollY) this.ready = tick + roll.rest;
             this.rollX = this.rollY = 0;
             this.bounced = false;
-            const target = tick >= this.ready && this.aggressive && !this.held && (tick === this.ready || this.looking(tick)) && (this.alertTarget ?? this.nearest(this.reachFor(roll.range)));
+            const target = tick >= this.ready && this.aggressive && !this.held && (tick === this.ready || this.looking(tick)) && (this.alertTarget ?? this.nearest(this.sightRange(roll.range)));
             if (!target) {
                 const far = tick >= this.ready && !this.held ? this.spiralPursuitTarget(tick) : undefined;
                 if (far) {

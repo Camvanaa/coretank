@@ -2,7 +2,7 @@ import { EXPEDITION as catalog, type Species } from "../../../shared/src/catalog
 import type LivingEntity from "../Entity/Live";
 import type { Mob } from "./Mob";
 import type { Cluster, Mirror, Stone, Wraith } from "./CitadelMobs";
-import { Bombs, LineOfCircles, Lob, Move, room, type Book } from "./MobMoves";
+import { Bombs, LineOfCircles, Lob, Move, type Book } from "./MobMoves";
 import { Dash, alive, at, distance, offset, type Lane, type Point } from "./SuperSkills";
 import { Fire, Trail, type Mark } from "./Ground";
 
@@ -10,7 +10,8 @@ const { mobMoves: rules, aggression } = catalog;
 const turn = Math.PI*2;
 
 class Wall extends Move {
-    private angle = this.aim(rules.ac.speed);
+    private shot = this.rangedShot(rules.ac);
+    private angle = this.aim(this.shot.speed);
     private side = this.zone.random()<.5 ? -1 : 1;
     private row: Point[] = [];
     private next = 0;
@@ -29,7 +30,7 @@ class Wall extends Move {
             const d = i-(spec.count-1)/2;
             if (d*this.side>0 && d*this.side<=spec.gap) continue;
             const p = offset(this.edge(this.angle,this.size("shell")),this.angle+Math.PI/2,d*spec.spacing);
-            if (this.mob.clearPath(this.origin,p) && this.flightPath(p,this.angle,spec.speed*spec.life,this.size("shell"),true)) this.row.push(p);
+            if (this.mob.clearPath(this.origin,p) && this.flightPath(p,this.angle,this.shot.range,this.size("shell"),true)) this.row.push(p);
         }
     }
     protected override run() {
@@ -39,12 +40,7 @@ class Wall extends Move {
             if (!this.row.length) return false;
         }
         if (this.now<this.next) return true;
-        if (room(this.target)<this.row.length) {
-            this.next = this.now+aggression.retry;
-            for (const p of this.row) this.mark(`shot:${2*this.size("shell")}:full`,p,this.mob.reach(rules.ac.speed*rules.ac.life,this.size("shell"),p,this.angle),this.angle,aggression.retry);
-            return true;
-        }
-        for (const p of this.row) this.shoot(this.angle,rules.ac,"",p);
+        for (const p of this.row) this.shoot(this.angle,this.shot,"",p);
         if (this.second || !this.epic) return false;
         this.second = true;
         this.row = [];
@@ -69,7 +65,7 @@ class Rams extends Move {
         this.stopped = false;
         this.dueAt = this.now+this.warn;
         const a = this.mob.positionData.angle = this.mob.aim(this.target);
-        this.path = this.lane(this.origin,a,this.reachFor(rules.spike.length),2*this.mob.physicsData.size,this.warn,"dash");
+        this.path = this.lane(this.origin,a,this.mob.chargeRange(rules.spike.length),2*this.mob.physicsData.size,this.warn,"dash");
     }
     protected override run() {
         if (this.mob.held) return false;
@@ -89,6 +85,7 @@ class Traps extends Lob {
     protected kind = "mine" as const;
     protected spec = rules.megaTrapper;
     protected look = "mega";
+    protected override get baseRange() { return aggression.range; }
     protected override get radius() { return this.size(this.kind)*this.spec.scale; }
     public override ready() {
         const p = at(this.target), a = this.mob.aim(this.target);
@@ -108,6 +105,7 @@ class Traps extends Lob {
 }
 
 class Spin extends Move {
+    private shot = this.rangedShot(rules.alphaPentagon);
     private angle = this.mob.positionData.angle;
     private next = 0;
     public override get warn() { return rules.alphaPentagon.warn; }
@@ -115,7 +113,7 @@ class Spin extends Move {
         const spec = rules.alphaPentagon, r = this.size("shell");
         for (let i=0;i<spec.count;i++) {
             const a = this.angle+turn*i/spec.count;
-            this.flight(a,spec,this.edge(a,r));
+            this.flight(a,this.shot,this.edge(a,r));
         }
     }
     protected override run(age: number) {
@@ -123,12 +121,11 @@ class Spin extends Move {
         if (age>=spec.lasts) return false;
         if (this.now<this.next) return true;
         if (!this.owner.canReach(this.target)) return false;
-        if (room(this.target)<spec.count) { this.next = this.now+aggression.retry; return true; }
         this.mob.positionData.angle = this.angle;
         const r = this.size("shell");
         for (let i=0;i<spec.count;i++) {
             const a = this.angle+turn*i/spec.count;
-            this.shoot(a,spec,"",this.edge(a,r));
+            this.shoot(a,this.shot,"",this.edge(a,r));
         }
         this.angle += spec.turn;
         this.next = this.now+spec.every;
@@ -148,19 +145,20 @@ class Quake extends Move {
 }
 
 class Splinters extends Move {
+    private shot = this.rangedShot(rules.mirror);
     private angles: number[] = [];
     public override get warn() { return rules.mirror.warn; }
     public override ready() { return (this.mob as Mirror).hasGlass; }
     protected override begin() {
         const spec = rules.mirror, r = this.size("shell");
-        this.angles = this.fan(this.aim(spec.speed),spec.count,spec.half);
-        for (const a of this.angles) this.flight(a,spec,this.edge(a,r));
+        this.angles = this.fan(this.aim(this.shot.speed),spec.count,spec.half);
+        for (const a of this.angles) this.flight(a,this.shot,this.edge(a,r));
     }
     protected override run() {
         if (!this.ready()) return false;
-        if (this.full(this.angles.length)) return true;
+        if (this.lost()) return true;
         const r = this.size("shell");
-        for (const a of this.angles) this.shoot(a,rules.mirror,"glass",this.edge(a,r));
+        for (const a of this.angles) this.shoot(a,this.shot,"glass",this.edge(a,r));
         return false;
     }
 }
@@ -169,14 +167,8 @@ class Shatter extends Move {
     protected override get elementMove() { return "shatter"; }
     protected override strike() {
         const spec = rules.shatter, r = this.size("shell");
-        const angles = this.fan(this.mob.positionData.angle,spec.count,spec.half);
-        const starts = angles.map(a => ({ a, from: this.edge(a,r) }));
-        this.owner.defer(()=>{
-            if (!this.owner.canReach(this.target)) return true;
-            if (room(this.target)<starts.length) return false;
-            for (const { a,from } of starts) this.shoot(a,spec,"glass",from);
-            return true;
-        });
+        if (!this.owner.canReach(this.target)) return false;
+        for (const a of this.fan(this.mob.positionData.angle,spec.count,spec.half)) this.shoot(a,spec,"glass",this.edge(a,r));
         return false;
     }
 }
@@ -216,7 +208,7 @@ class ReturnDash extends Move {
         if (left!==this.aimTicks) return;
         if (!this.owner.canReach(this.target) || this.mob.held) return this.cancel();
         const angle = this.mob.positionData.angle = this.mob.aim(this.target);
-        const { dash,speed } = catalog.wraith;
+        const { speed } = catalog.wraith, dash = this.wraith.dashTicks;
         this.path = this.lane(this.origin,angle,dash*speed,this.mob.physicsData.size*2,left,"dash");
     }
     protected override run(age: number) {
@@ -224,7 +216,7 @@ class ReturnDash extends Move {
         if (this.resting) return this.images.length>0;
         if (!this.path || this.mob.held) return false;
         this.dash ??= new Dash(this.mob,this.zone,this.path);
-        if (this.dash.step(catalog.wraith.speed,(tank,p)=>this.hit(tank,rules.wraith.hit,p)) && !this.stopped && age<catalog.wraith.dash) return true;
+        if (this.dash.step(catalog.wraith.speed,(tank,p)=>this.hit(tank,rules.wraith.hit,p)) && !this.stopped && age<this.wraith.dashTicks) return true;
         this.leave(this.path.from);
         this.rest();
         return this.images.length>0;
@@ -241,20 +233,23 @@ class ReturnDash extends Move {
 abstract class Siege extends Bombs {
     protected kind = "shell" as const;
     protected look = "stone";
+    protected override get baseRange() { return catalog.catapult.range[1]; }
     private singles: Stone[] = [];
     private extra = false;
-    private waiting = false;
-    public override ready() { return this.sites.length ? super.ready() : room(this.target)>0 && this.canLand(at(this.target)); }
+    public override ready() { return this.sites.length ? super.ready() : this.canLand(at(this.target)); }
     private single(ahead: boolean) {
         const p = at(this.target), v = this.target.velocity;
-        if (ahead) { p.x += v.x*this.warn; p.y += v.y*this.warn; }
+        if (ahead) {
+            const lead = Math.min(this.warn, rules.catapult.warn);
+            p.x += v.x*lead; p.y += v.y*lead;
+        }
         if (!this.canLand(p)) return;
+        const flight = this.mob.lobTicks(catalog.catapult.flight, catalog.catapult.range[1], distance(this.origin, p));
         const stone = this.mob.shot(this.mob.aim(this.target),"stone") as Stone;
         this.mob.setFree(stone);
         if (!stone.hash) return;
-        this.owner.track(stone,this.target);
         this.singles.push(stone);
-        stone.throwTo(p,true);
+        stone.throwTo(p,true,flight);
     }
     protected override begin() {
         if (this.sites.length) super.begin();
@@ -264,22 +259,12 @@ abstract class Siege extends Bombs {
         super.warning(left);
         if (this.epic && !this.extra && this.warn-left===rules.catapult.again) {
             this.extra = true;
-            this.waiting = true;
-            this.owner.defer(()=>{
-                const near = this.reachFor(catalog.catapult.range[0]), far = this.reachFor(catalog.catapult.range[1]);
-                if (!this.active || !this.mob.visible(this.target,far) || distance(this.origin,at(this.target))<near || !this.owner.flightClear(this.origin,at(this.target))) {
-                    this.waiting = false;
-                    return true;
-                }
-                if (!room(this.target)) return false;
-                this.waiting = false;
-                this.single(true);
-                return true;
-            });
+            const near = this.reachFor(catalog.catapult.range[0]), far = this.mob.attackRange(catalog.catapult.range[1]);
+            if (this.active && this.mob.visible(this.target,far) && distance(this.origin,at(this.target))>=near && this.owner.flightClear(this.origin,at(this.target))) this.single(true);
         }
     }
     protected override strike() { super.strike(); return true; }
-    protected override run() { return this.waiting || this.singles.some(alive); }
+    protected override run() { return this.singles.some(alive); }
     protected override end(cut: boolean) { if (cut) for (const stone of this.singles) stone.disarm(); }
 }
 class Single extends Siege { protected spec = rules.catapult; }
@@ -308,10 +293,9 @@ class Rays extends Move {
     private tanks: LivingEntity[] = [];
     private lines: Lane[] = [];
     public override get warn() { return rules.cluster.warn; }
-    public override get warnedTanks() { return this.tanks; }
     public override get alongside() { return true; }
     public override ready() {
-        const p = this.origin, range = this.reachFor(rules.cluster.range);
+        const p = this.origin, range = this.mob.attackRange(rules.cluster.range);
         this.tanks = this.zone.targets.filter(t=>this.mob.visible(t,range) && this.mob.clearPath(p,at(t)))
             .sort((a,b)=>distance(p,at(a))-distance(p,at(b))).slice(0,this.epic ? 2 : 1);
         if (!this.tanks.length) return false;
@@ -320,7 +304,7 @@ class Rays extends Move {
     }
     protected override begin() {
         (this.mob as Cluster).rayAt = this.now+rules.cluster.interval;
-        const { width,half } = rules.cluster, range = this.reachFor(rules.cluster.range), angles = this.tanks.map(t=>this.mob.aim(t));
+        const { width,half } = rules.cluster, range = this.mob.attackRange(rules.cluster.range), angles = this.tanks.map(t=>this.mob.aim(t));
         if (this.epic && angles.length===1) angles.push(angles[0]+half);
         this.lines = angles.map(a=>this.lane(this.origin,a,range,width));
     }
@@ -335,17 +319,13 @@ class Spectrum extends Move {
     public override get moving() { return true; }
     protected override strike() {
         const {speeds,life,sides,angle,hit} = rules.prism, count = this.epic ? sides : 1;
-        const until = this.now+Math.floor(this.mob.pace(catalog.prism.rest)/2);
-        this.owner.defer(()=>{
-            if (this.now>=until || !this.owner.canReach(this.target)) return true;
-            if (room(this.target)<count*speeds.length) return false;
-            const heading = this.aim(speeds[1]), r = this.size("shell");
-            for (let i=0;i<count;i++) {
-                const a = heading+(i-(count-1)/2)*angle, from = this.edge(a,r);
-                for (let k=0;k<speeds.length;k++) this.shoot(a,{speed:speeds[k],life,hit},Spectrum.looks[k],from);
-            }
-            return true;
-        });
+        if (!this.owner.canReach(this.target)) return false;
+        const heading = this.aim(speeds[1]*this.mob.shotSpeedScale), r = this.size("shell");
+        const shots = speeds.map(speed => this.rangedShot({ speed, life, hit }));
+        for (let i=0;i<count;i++) {
+            const a = heading+(i-(count-1)/2)*angle, from = this.edge(a,r);
+            for (let k=0;k<shots.length;k++) this.shoot(a,shots[k],Spectrum.looks[k],from);
+        }
         return false;
     }
 }
@@ -354,7 +334,7 @@ class Flame extends Move {
     public override get warn() { return rules.ember.warn; }
     private line!: Lane;
     protected override begin() {
-        const { width } = rules.ember, length = this.reachFor(rules.ember.length);
+        const { width } = rules.ember, length = this.mob.attackRange(rules.ember.length);
         this.line = this.lane(this.origin,this.mob.positionData.angle = this.mob.aim(this.target),length,width);
     }
     protected override strike() {
@@ -385,12 +365,12 @@ export const citadelMoves: Partial<Record<Species,Book>> = {
         {move:Rams,variant:"spike",interval:rules.fallenTank.interval},
         {move:Traps,variant:"megaTrapper",interval:rules.fallenTank.interval},
     ]},
-    alphaPentagon: {timed:[{move:Spin,interval:rules.alphaPentagon.interval},{move:Quake,interval:rules.alphaQuake.interval,epic:true}]},
+    alphaPentagon: {timed:[{move:Spin,interval:rules.alphaPentagon.interval},{move:Quake,interval:rules.alphaQuake.interval,range:aggression.range,epic:true}]},
     mirror: {event:Shatter,timed:[{move:Splinters,interval:rules.mirror.interval}]},
     wraith: {event:ReturnDash},
-    catapult: {volley:(_,i)=>[Single,Scatter,Incendiary][i%3],volleyRange:catalog.catapult.range[1],overWalls:true},
+    catapult: {volley:(_,i)=>[Single,Scatter,Incendiary][i%3],volleyRange:catalog.catapult.range[1],volleyRanged:true,overWalls:true},
     cluster: {event:Rays},
     prism: {event:Spectrum},
-    ember: {timed:[{move:Flame,interval:rules.ember.interval,range:catalog.ember.ring}]},
-    tombstone: {timed:[{move:Hands,interval:rules.tombstone.interval,range:rules.tombstone.range}]},
+    ember: {timed:[{move:Flame,interval:rules.ember.interval,range:catalog.ember.ring,ranged:true}]},
+    tombstone: {timed:[{move:Hands,interval:rules.tombstone.interval,range:rules.tombstone.range,ranged:true}]},
 };

@@ -137,7 +137,7 @@ export const EXPEDITION = {
     // Ticks, units/tick and multiples of damage[rarity]. Fractional deadlines round up on the shared clock.
     superSkills: {
         range: 1300, retaliation: 2200, memory: 250, first: 30, haste: .7, recovery: 50, vulnerable: .25,
-        rarity: 5, safe: 200, maxShots: 60, maxPatches: 10, waveGap: 50 * Math.PI / 180,
+        rarity: 5, safe: 200, waveGap: 50 * Math.PI / 180,
         passive: ["square", "pentagon", "marble", "thicket", "boulder", "alphaPentagon", "sporecap", "barrel", "cluster",
             "tombstone", "triangle", "harvester", "shieldBearer", "mirror", "frostCrystal", "courier"],
         sporecap: { every: 50, warn: 20, loss: .02, limit: 6, speed: 6, lasts: 200, radius: 120, grow: 320, death: 520, hit: 5 },
@@ -251,12 +251,13 @@ export const EXPEDITION = {
         speed: { square: 5, pentagon: 3.5, marble: 7, alphaPentagon: 2.5, mirror: 2.5, thunderdrum: 3.8, capacitor: 3.4 },
         boulder: { range: 600, speed: 8, rest: 50 },
         alert: { range: 700, ticks: 250, interval: 25 },
-        pace: [1, 1, 1, 1, 1, .75, .64, .64], leadFrom: 5, lead: 20, strafe: [40, 80], warnings: 6, retry: 10,
+        pace: [1, 1, 1, 1, 1, .75, .64, .64], leadFrom: 5, lead: 20, strafe: [40, 80], retry: 10,
+        far: { from: 2, span: 4, power: 1.5, ultra: 2500, cap: 3000, stop: 1200, shotSpeed: 1.35, shotSpeedCap: 1.4, charge: 1.5 },
     },
     swarm: { min: 3, max: 5, range: 920, speed: 8, droneSpeed: 10, lifetime: 200, interval: 65, limit: 4 },
     // Ordinary attacks: ticks, units/tick, radians and multiples of damage[rarity]. Only intervals follow pace.
     mobMoves: {
-        epic: 3, rounds: 40, life: 70, refresh: 2, dodgeSpeed: 13.2,
+        epic: 3, life: 70, refresh: 2, dodgeSpeed: 13.2,
         square: { interval: 70, warn: 8, count: 4, speed: 20, life: 36, hit: 3, again: 8 },
         triangle: { count: 3, half: .5235987755982988, speed: 17, life: 54, hit: 3, wait: 10, warn: 16 },
         pentagon: { interval: 110, warn: 20, count: 5, length: 420, width: 80, hit: 6, again: 15, outer: 560 },
@@ -360,7 +361,7 @@ export const EXPEDITION = {
     // Boss moves: ticks, units/tick, radians and multiples of damage[rarity]. Cooldowns start at the warning.
     bossMoves: {
         near: 380, far: 1400, keep: 500, speed: 9, gap: [12,8,4], heavy: [3,4], rest: 45, vulnerable: .25,
-        maxShots: 120, superShare: .7,
+        superShare: .7,
         fire: {
             herald: { interval: [45,38,30], count: 3, spread: .1, speed: 25, life: 75, hit: 4, warn: 13 },
             guardian: { interval: [45,38,30], count: [3,3,5], spread: .1, speed: 25, life: 75, hit: 4 },
@@ -556,7 +557,7 @@ export const EXPEDITION = {
     mirror: { half: Math.PI / 3, glass: .25, bite: 1/8, cracked: .5, brokenTicks: 150, turn: .012, forget: 250, gap: 1, most: 8, speed: 14, life: 75, fan: .25 },
     // A shadow until a tank is `near`, it attacks or it takes damage. At most `most` warn or dash at one tank;
     // `cooldown` runs from the start of the warning. A dash hits each tank once for `harm` times its damage
-    wraith: { sight: 600, near: 350, shade: .28, shownTicks: 100, warn: 25, dash: 20, speed: 36, rest: 50, cooldown: 150, harm: 5, most: 2 },
+    wraith: { sight: 600, near: 350, shade: .28, shownTicks: 100, warn: 25, dash: 20, speed: 36, rest: 50, cooldown: 150, harm: 5 },
     // A shot that passes becomes three, `angle` radians apart, each with a `share` of its damage. The cluster takes a share `wear`
     // of that damage itself. Of what it broke up at most `most` shots are in the air at a time; more pass through whole
     cluster: { angle: .2, share: .4, wear: .3, most: 36 },
@@ -571,8 +572,10 @@ export const EXPEDITION = {
     tombstone: { radius: 700, due: 38, health: .5 },
     // How hard mobs without damage are on the shots that hit them, before rarity
     wear: 2,
-    // Hull against mob body: minimum time between hits in ticks, maximum space between edges in world units.
-    contact: { every: 4, gap: 2 },
+    // Default body absorption, tank kick, warning margin and damage share for passable bodies.
+    contact: { give: .3, kick: 8, gap: 2, hazardShare: .25 },
+    // Round radius multiplier for contact mass.
+    roundContact: { mass: 4 },
     // Whatever moves a tank from outside never adds up to more than this share of its own drive
     maxPush: .75,
     ice: { radius: 450, duration: 50, slow: .4, cooldown: 100 },
@@ -584,7 +587,10 @@ export const EXPEDITION = {
         block: 6, maxDensity: 12, base: 9.5, perPlayer: 1, cap: 6, cost: { normal: 1, swarm: 2, elite: 4 },
         enter: [2600, 1500], exit: [3300, 2200], retire: 300, safe: 1400, clearance: 600,
         chase: 2500, turnBack: 2000, home: 600, homeSpeed: 6, homeTicks: 1000, wallClearTicks: 25,
-        initial: .6, refill: [7,25], respawn: [50,150], scatter: [250,400], attempts: 32,
+        refill: [7,25], respawn: [50,150], scatter: [250,400], attempts: 32,
+        // Shared quota pools built from blocks: size limits, max difficulty gap for folding small ones,
+        // minimum cells for a standalone Ultra pool, idle ticks before full reset, and per-tick spawn cap.
+        region: { maxBlocks: 16, minBlocks: 4, maxDiff: 1, pureMinCells: 150, reset: 1500, perTick: 4 },
         // An Ultra dead end holds one group per `cells` ground cells, refills faster and nearer to players,
         // and splits on the block grid above `whole` cells, folding fragments under `scrap` into neighbours.
         pure: { cells: 6, whole: 72, scrap: 12, refill: [3, 8], respawn: [5, 15], safe: 800 },
@@ -664,12 +670,15 @@ export const EXPEDITION = {
         ] },
     ],
     xp: [2, 5, 13, 45, 200, 1000, 16000, 450000],
-    // #142: Unusual through Ultra exceeded their time bands. Only body health may fall, by at most 40%.
-    hp: [1, 1.32, 3, 9.6, 45, 330, 5400, 240000].map(n => n * 2.8),
+    // Body health scale by rarity; Ultra (x3) and Super (x2) are scaled up outside Deep Spiral (reverted via highRarityHp).
+    highRarityHp: { 6: 3, 7: 2 },
+    hp: [1, 1.32, 3, 9.6, 45, 330, 16200, 480000].map(n => n * 2.8),
     shotHp: [1, 2.5, 6.2, 16, 39, 98, 244, 610].map(n => n * 2.8),
     // Flying rounds double the base floor (4.345 * 5^r); mines and summons keep 2.1725 * 5^r.
     roundHp: [4.345, 21.725, 108.625, 543.125, 2715.625, 13578.125, 67890.625, 339453.125],
     unitRoundHp: [2.1725, 10.8625, 54.3125, 271.5625, 1357.8125, 6789.0625, 33945.3125, 169726.5625],
+    roundBulk: 5,
+    roundHarm: .6,
     // Default look name for untagged `shell` rounds, by firing species.
     shellLooks: {
         square: "tile",
@@ -756,6 +765,40 @@ export function mobReach(kind: Species, curSize: number, baseRange: number): num
     return baseRange + mobSizeDelta(kind, curSize);
 }
 
+function farProgress(rarity: number): number {
+    const { from, span, power } = EXPEDITION.aggression.far;
+    const t = Math.max(0, (rarity - from) / span);
+    return t > 0 ? t ** power : 0;
+}
+
+/** High-rarity sight and ranged attack distance curve: 2500 at Ultra, 3000 at Super, never below `base`. */
+export function mobFarRange(base: number, rarity: number): number {
+    const { from, span, ultra, cap } = EXPEDITION.aggression.far;
+    if (rarity > from + span) return Math.max(base, cap);
+    return base < ultra ? base + (ultra - base) * farProgress(rarity) : base;
+}
+
+/** Stand-off distance curve for ranged kiting mobs: advances up to 1200 at Ultra/Super, never below `base`. */
+export function mobStopRange(base: number, rarity: number): number {
+    const { stop } = EXPEDITION.aggression.far;
+    const f = farProgress(rarity);
+    return f > 0 ? Math.max(base, Math.min(stop, base + (stop - base) * Math.min(1, f))) : base;
+}
+
+/** Projectile speed multiplier for extended-range attacks: up to 1.35 at Ultra, 1.4 at Super. */
+export function mobShotSpeedScale(rarity: number): number {
+    const { shotSpeed, shotSpeedCap } = EXPEDITION.aggression.far;
+    const f = farProgress(rarity);
+    return f > 0 ? Math.min(shotSpeedCap, 1 + (shotSpeed - 1) * f) : 1;
+}
+
+/** Charge and leap distance multiplier: smoothly approaches 1.5 at Ultra/Super. */
+export function mobChargeScale(rarity: number): number {
+    const { charge } = EXPEDITION.aggression.far;
+    const f = farProgress(rarity);
+    return f > 0 ? 1 + (charge - 1) * Math.min(1, f) : 1;
+}
+
 export type MobAuraKind = "sandstorm" | "antlion" | "magnet" | "magnetStorm" | "heatsink";
 
 /** Edge-compensated aura radius shared by server physics, client prediction, and client rendering. */
@@ -779,10 +822,15 @@ export function roundFloor(kind: Species, rarity: number): number {
     return (flyingRounds.has(kind) ? EXPEDITION.roundHp : EXPEDITION.unitRoundHp)[rarity];
 }
 
+/** Whether `kind` is a mob projectile, mine, or summoned unit using shot health and harm rules. */
+export function isRoundSpecies(kind: Species): boolean {
+    return shots.has(kind);
+}
+
 /** How many times the health its shape gives it a mob's shot, mine or drone really has. */
 export function roundThickness(kind: Species, rarity: number): number {
     if (!shots.has(kind)) return 1;
-    return Math.max(1, roundFloor(kind, rarity) / (EXPEDITION.species[kind].hp * EXPEDITION.shotHp[rarity]));
+    return EXPEDITION.roundBulk * Math.max(1, roundFloor(kind, rarity) / (EXPEDITION.species[kind].hp * EXPEDITION.shotHp[rarity]));
 }
 
 export function mobHealth(kind: Species, rarity: number): number {

@@ -165,7 +165,7 @@ export const SirenKit: CoreKit = {
                     target.applyFieldExtraVuln(t6Vuln, tickIntervalTicks + 6, tick);
                 }
 
-                const mobMul = (target.entityTags & EntityTags.isMob) !== 0 ? mobDamageFactor : 1;
+                const mobMul = target.takesMobDamage() ? mobDamageFactor : 1;
                 let rawDamage = baseRaw * mobMul * tank.damageFactor(target, "skill") * target.damageReduction;
                 const elemHit = rawDamage > 0 && target.canReceiveElements()
                     ? evaluateElementHit(tank, target, tick, {

@@ -282,7 +282,7 @@ export class SkillProjectile extends LivingEntity {
 
         const ownerLiving = this.resolveCombatOwnerLiving();
         const atkSummary = ownerLiving?.effects.summary;
-        const mobFactor = (other.entityTags & EntityTags.isMob) !== 0 ? this.mobDamageFactor : 1;
+        const mobFactor = other.takesMobDamage() ? this.mobDamageFactor : 1;
         let rawDamage = this.remainingHitDamage * mobFactor * this.damageFactor(other, "skill") * other.damageReduction;
         const elemHit = rawDamage > 0 && other.canReceiveElements()
             ? evaluateElementHit(this, other, this.game.tick, {

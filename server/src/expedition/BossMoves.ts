@@ -1712,11 +1712,6 @@ export class BossMoves {
         this.burnt.set(tank,this.now+booster.fire.interval);
         return true;
     }
-    public makeRoom() {
-        if (this.mob.followers.size<rules.maxShots) return;
-        const shots = [...this.mob.followers].filter(m=>m.isProjectile() && alive(m));
-        if (shots.length>=rules.maxShots) (shots.find(m=>m.kind!=="mine") ?? shots[0]).destroy(false);
-    }
     private inside(p: Point) {
         if (!this.pit) return this.zone.map.inBossArena(p.x,p.y);
         return isChampionCell(this.zone.map.at(p.x,p.y));

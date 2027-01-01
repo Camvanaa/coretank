@@ -29,7 +29,17 @@ interface Block {
     /** A lake: its mob, and how many it holds, whoever is there. */
     lake?: { mob:Species; most:number };
     pure?: boolean;
-    groups:Group[]; last:number; next:number; replacements?:number;
+    groups:Group[]; last:number; next:number;
+    owed:number; rolled:number; lastBudget:number; replacements?:number;
+}
+/** A pool of blocks that share one quota ceiling; replacements re-draw across the whole pool. */
+interface Region {
+    blocks:Block[];
+    pure:boolean;
+    initialized:boolean;
+    last:number;
+    respawns:{ block:Block; group:Group }[];
+    cursor:number;
 }
 
 function draw<T>(items: readonly T[], weight: (item:T) => number, random: () => number) {
@@ -43,6 +53,8 @@ const entries = new Map<string, typeof catalog.zones[number]['mobs'][number]>(ca
 export class Population {
     private readonly map;
     private readonly blocks: Block[] = [];
+    private readonly lakes: Block[] = [];
+    private readonly regions: Region[] = [];
     private pending = false;
     private quietUntil = 0;
     private readonly supers: {group:Group; born:number; roots:Mob[]; claims:Map<string,{name:string;damage:number}>; berth?:Block}[] = [];
@@ -65,6 +77,9 @@ export class Population {
             const bx = Math.floor((c.x - startX) / side), by = Math.floor((c.y - startY) / side);
             if (bx >= 0 && bx < cols && by >= 0 && by < rows) (buckets[by * cols + bx] ??= []).push(c);
         }
+        type GridBlock = { bx:number; by:number; block:Block; area:Area };
+        const gridBlocks: (GridBlock | undefined)[] = new Array(rows * cols);
+        const ordinary: GridBlock[] = [];
         for (let by = 0; by < rows; by++) {
             const y = startY + by * side;
             for (let bx = 0; bx < cols; bx++) {
@@ -73,14 +88,97 @@ export class Population {
                 const x = startX + bx * side;
                 // The part of the budget its areas allow, and less where the ground is too small to hold it all
                 const share = cells.reduce((sum,c) => sum + c.area.density, 0) / Math.max(cells.length, rules.fullBlock);
-                this.blocks.push({x,y,width:side,height:side,cells,share,groups:[],last:-Infinity,next:0});
+                const block: Block = {x,y,width:side,height:side,cells,share,groups:[],last:-Infinity,next:0,owed:0,rolled:0,lastBudget:0};
+                this.blocks.push(block);
+                if (!share) continue;
+                const counts = new Map<Area, number>();
+                for (const c of cells) if (c.area.density > 0) counts.set(c.area, (counts.get(c.area) ?? 0) + 1);
+                let area = cells[0].area, best = -1;
+                for (const [candidate, count] of counts) if (count > best) { best = count; area = candidate; }
+                const entry: GridBlock = {bx,by,block,area};
+                gridBlocks[by * cols + bx] = entry;
+                ordinary.push(entry);
             }
+        }
+        const { maxBlocks, minBlocks, maxDiff, pureMinCells } = rules.region;
+        const makeRegion = (blocks: Block[], pure: boolean): Region =>
+            ({blocks,pure,initialized:false,last:-Infinity,respawns:[],cursor:0});
+        const visited = new Set<GridBlock>();
+        const grouped: { list: GridBlock[]; diff: number }[] = [];
+        for (const startBlock of ordinary) {
+            if (visited.has(startBlock)) continue;
+            const list = [startBlock];
+            visited.add(startBlock);
+            for (let i = 0; i < list.length; i++) {
+                const { bx, by } = list[i];
+                for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]] as const) {
+                    const nx = bx + dx, ny = by + dy;
+                    if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+                    const next = gridBlocks[ny * cols + nx];
+                    if (next && !visited.has(next) && next.area === startBlock.area) {
+                        visited.add(next);
+                        list.push(next);
+                    }
+                }
+            }
+            grouped.push({list, diff: startBlock.area.difficulty});
+        }
+        const adjacent = (a: GridBlock[], b: GridBlock[]) =>
+            a.some(u => b.some(v => Math.abs(u.bx - v.bx) + Math.abs(u.by - v.by) === 1));
+        let merged = true;
+        while (merged) {
+            merged = false;
+            grouped.sort((a, b) => a.list.length - b.list.length);
+            for (let i = 0; i < grouped.length; i++) {
+                const small = grouped[i];
+                if (small.list.length >= minBlocks) break;
+                let best = -1, bestDiff = Infinity, bestOver = true, bestSize = Infinity;
+                for (let j = 0; j < grouped.length; j++) {
+                    if (i === j || !adjacent(small.list, grouped[j].list)) continue;
+                    const dd = Math.abs(grouped[j].diff - small.diff);
+                    if (dd > maxDiff + 1e-9) continue;
+                    const over = grouped[j].list.length + small.list.length > maxBlocks;
+                    if (dd < bestDiff - 1e-9 || (Math.abs(dd - bestDiff) <= 1e-9 && ((!over && bestOver) || (over === bestOver && grouped[j].list.length < bestSize)))) {
+                        best = j; bestDiff = dd; bestOver = over; bestSize = grouped[j].list.length;
+                    }
+                }
+                if (best >= 0) {
+                    grouped[best].list.push(...small.list);
+                    grouped.splice(i, 1);
+                    merged = true;
+                    break;
+                }
+            }
+        }
+        const splitRegion = (list: GridBlock[]): GridBlock[][] => {
+            const count = Math.ceil(list.length / maxBlocks);
+            if (count <= 1) return [list];
+            const divide = (items: GridBlock[], parts: number): GridBlock[][] => {
+                if (parts <= 1) return [items];
+                let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+                for (const { bx, by } of items) {
+                    if (bx < minX) minX = bx;
+                    if (bx > maxX) maxX = bx;
+                    if (by < minY) minY = by;
+                    if (by > maxY) maxY = by;
+                }
+                const byX = maxX - minX >= maxY - minY;
+                const sorted = [...items].sort((a, b) => byX ? a.bx - b.bx || a.by - b.by : a.by - b.by || a.bx - b.bx);
+                const first = Math.floor(parts / 2), cut = Math.floor(items.length * first / parts);
+                return [...divide(sorted.slice(0, cut), first), ...divide(sorted.slice(cut), parts - first)];
+            };
+            return divide(list, count);
+        };
+        for (const entry of grouped) {
+            for (const part of splitRegion(entry.list)) this.regions.push(makeRegion(part.map(g => g.block), false));
         }
         const separate = (cells:Cell[], options:Pick<Block,'lake'|'pure'>) => {
             const [xs,ys] = [cells.map(c => c.x), cells.map(c => c.y)], half = this.map.size/2;
             const x = Math.min(...xs)-half, y = Math.min(...ys)-half;
-            this.blocks.push({x,y,width:Math.max(...xs)+half-x,height:Math.max(...ys)+half-y,cells,share:1,
-                ...options,groups:[],last:-Infinity,next:0});
+            const block: Block = {x,y,width:Math.max(...xs)+half-x,height:Math.max(...ys)+half-y,cells,share:1,
+                ...options,groups:[],last:-Infinity,next:0,owed:0,rolled:0,lastBudget:0};
+            this.blocks.push(block);
+            return block;
         };
         // Split large Ultra areas on the ordinary block grid and fold tiny fragments into a neighbour of the same area.
         const splitPure = (cells:Cell[]) => {
@@ -119,11 +217,57 @@ export class Population {
             }
             return parts;
         };
-        for (const {mob,most,cells} of this.map.lakes) separate(cells,{lake:{mob:mob as Species,most}});
-        for (const area of zone.map.areas) if (fillsAtOnce(area)) {
-            const cells = this.map.cells.filter(c => ground(c) && c.area === area);
-            if (cells.length) for (const part of splitPure(cells)) separate(part,{pure:true});
+        for (const {mob,most,cells} of this.map.lakes) this.lakes.push(separate(cells,{lake:{mob:mob as Species,most}}));
+        const pureByKey = new Map<number, Cell>();
+        const mapCols = this.map.tiles[0].length;
+        for (const c of this.map.cells) if (ground(c) && fillsAtOnce(c.area)) pureByKey.set(c.row * mapCols + c.col, c);
+        const pureVisited = new Set<number>();
+        const pureRegions: { blocks: Block[]; cells: number }[] = [];
+        for (const [key, startCell] of pureByKey) {
+            if (pureVisited.has(key)) continue;
+            const comp = [startCell];
+            pureVisited.add(key);
+            for (let i = 0; i < comp.length; i++) {
+                const { col, row } = comp[i];
+                for (const [dc, dr] of [[1,0],[-1,0],[0,1],[0,-1]] as const) {
+                    const nc = col + dc, nr = row + dr;
+                    if (nc < 0 || nc >= mapCols || nr < 0) continue;
+                    const nKey = nr * mapCols + nc;
+                    if (pureVisited.has(nKey)) continue;
+                    const next = pureByKey.get(nKey);
+                    if (next) {
+                        pureVisited.add(nKey);
+                        comp.push(next);
+                    }
+                }
+            }
+            pureRegions.push({blocks: splitPure(comp).map(part => separate(part, {pure: true})), cells: comp.length});
         }
+        const regionCenter = (blocks: Block[]): Point => {
+            let sx = 0, sy = 0, n = 0;
+            for (const b of blocks) for (const c of b.cells) { sx += c.x; sy += c.y; n++; }
+            return {x: sx / n, y: sy / n};
+        };
+        while (pureRegions.length > 1) {
+            let small = -1, minCells = Infinity;
+            for (let i = 0; i < pureRegions.length; i++) {
+                if (pureRegions[i].cells < pureMinCells && pureRegions[i].cells < minCells) {
+                    minCells = pureRegions[i].cells;
+                    small = i;
+                }
+            }
+            if (small < 0) break;
+            const src = pureRegions.splice(small, 1)[0], from = regionCenter(src.blocks);
+            let best = 0, bestDist = Infinity;
+            for (let i = 0; i < pureRegions.length; i++) {
+                const to = regionCenter(pureRegions[i].blocks);
+                const dist = (to.x - from.x)**2 + (to.y - from.y)**2;
+                if (dist < bestDist) { bestDist = dist; best = i; }
+            }
+            pureRegions[best].blocks.push(...src.blocks);
+            pureRegions[best].cells += src.cells;
+        }
+        for (const { blocks } of pureRegions) this.regions.push(makeRegion(blocks, true));
     }
 
     private between([min,max]: readonly number[]) {
@@ -186,59 +330,224 @@ export class Population {
         const players = Array.from(this.room.players.values(), p => p.positionData.values);
         const density = Math.min(rules.maxDensity,this.room.settings.density);
         if (density && players.length && this.zone.mobs.length) this.sendCourier(players);
-        for (const block of this.blocks) {
-            const {width,height,lake,pure} = block, spare = lake || pure ? 1 : this.spare;
+        for (const block of this.lakes) this.tickLake(block, tick, players, density);
+        for (const region of this.regions) this.tickRegion(region, tick, players, density);
+    }
+
+    private tickLake(block:Block, tick:number, players:Point[], density:number) {
+        const {width,height,lake} = block;
+        let active = false;
+        for (const {x,y} of players) {
+            const dx = x-block.x, dy = y-block.y;
+            const gapX = Math.max(0,-dx,dx-width), gapY = Math.max(0,-dy,dy-height);
+            if (withinSpawnRange(gapX,gapY,rules.exit)) block.last = tick;
+            active ||= withinSpawnRange(gapX,gapY,rules.enter);
+        }
+        const retiring = tick-block.last >= rules.retire;
+        let used = this.supers[0]?.berth === block ? 1 : 0;
+        for (let i = block.groups.length-1; i >= 0; i--) {
+            const grp = block.groups[i];
+            if (!retiring && !grp.due && !grp.members.some(m => m.hash && m.healthData.values.health > 0)) {
+                grp.due = tick + this.between(rules.respawn);
+                grp.members = [];
+            }
+            if (retiring) {
+                const {members,ground} = grp;
+                if (members.some(m => m.hash && players.some(p => withinSpawnRange(
+                    p.x-m.positionData.x, p.y-m.positionData.y, rules.exit)))) continue;
+                for (const it of [...members,...ground]) if (it.hash) it.destroy(false);
+                block.groups.splice(i,1);
+                continue;
+            }
+            if (grp.due && tick >= grp.due) {
+                block.groups.splice(i,1);
+                block.replacements = (block.replacements ?? 0) + 1;
+            }
+            else used += grp.cost;
+        }
+        if (retiring) {
+            if (!block.groups.length) block.next = block.replacements = 0;
+            return;
+        }
+        if (!active || tick < block.next) return;
+        const budget = density ? lake!.most : 0;
+        if (budget-used < 1) return;
+        const target = block.next ? used+1 : budget;
+        while (used < target && budget-used >= 1) {
+            const grp = this.place(block.cells,players,budget-used,block,lake!.mob);
+            if (!grp) break;
+            if (grp.persistent) {
+                // The Super still occupies a berth while it is outside the normal retirement clock.
+                if (lake!.mob === "torpedoboat") { this.supers[0].berth = block; used++; }
+                continue;
+            }
+            block.groups.push(grp);
+            used += grp.cost;
+        }
+        block.next = tick + this.between(rules.refill);
+    }
+
+    private drawBlock(region:Region, budgets:number[]): Block | undefined {
+        let total = 0;
+        for (let i = 0; i < budgets.length; i++) total += budgets[i];
+        if (total <= 0) return;
+        let roll = this.room.random() * total;
+        let fallback: Block | undefined;
+        for (let i = 0; i < region.blocks.length; i++) {
+            const weight = budgets[i];
+            if (weight <= 0) continue;
+            fallback = region.blocks[i];
+            if ((roll -= weight) < 0) return fallback;
+        }
+        return fallback;
+    }
+
+    private tickRegion(region:Region, tick:number, players:Point[], density:number) {
+        if (!region.initialized && !players.length) return;
+        const {blocks,pure} = region, n = blocks.length;
+        const budgets = new Array<number>(n);
+        const actives = new Array<boolean>(n);
+        let anyActive = false, regionCap = 0, cells = 0;
+        for (let i = 0; i < n; i++) {
+            const block = blocks[i], {width,height} = block;
             let active = false, count = 0;
             for (const {x,y} of players) {
                 const dx = x-block.x, dy = y-block.y;
-                if (dx >= -side && dx < 2*side && dy >= -side && dy < 2*side) count++;
+                if (!pure && dx >= -side && dx < 2*side && dy >= -side && dy < 2*side) count++;
                 const gapX = Math.max(0,-dx,dx-width), gapY = Math.max(0,-dy,dy-height);
-                if (withinSpawnRange(gapX,gapY,rules.exit)) block.last = tick;
+                if (withinSpawnRange(gapX,gapY,rules.exit)) block.last = region.last = tick;
                 active ||= withinSpawnRange(gapX,gapY,rules.enter);
             }
-            const retiring = tick-block.last >= rules.retire;
-            let used = this.supers[0]?.berth === block ? 1 : 0;
-            for (let i = block.groups.length-1; i >= 0; i--) {
-                const group = block.groups[i];
-                if (!retiring && !group.due && !group.members.some(m => m.hash && m.healthData.values.health > 0)) {
-                    group.due = tick + this.between(pure ? rules.pure.respawn : rules.respawn);
-                    group.members = [];
+            cells += block.cells.length;
+            // Round over the whole pool: many small chambers would otherwise each round up.
+            const budget = pure
+                ? (density ? Math.round(cells/rules.pure.cells) - regionCap : 0)
+                : Math.floor(density * block.share * (rules.base + rules.perPlayer*Math.min(count,rules.cap)));
+            budgets[i] = budget;
+            actives[i] = active;
+            anyActive ||= active;
+            regionCap += budget;
+        }
+        if (!region.initialized) {
+            if (!anyActive || !regionCap) return;
+            region.initialized = true;
+            region.last = tick;
+            for (let i = 0; i < n; i++) {
+                const block = blocks[i];
+                block.owed = budgets[i];
+                block.rolled = 0;
+                block.lastBudget = budgets[i];
+                block.next = 0;
+            }
+        }
+        for (let i = 0; i < n; i++) {
+            const block = blocks[i];
+            const retiring = tick - block.last >= rules.retire;
+            for (let j = block.groups.length-1; j >= 0; j--) {
+                const grp = block.groups[j];
+                if (!grp.members.some(m => m.hash && m.healthData.values.health > 0)) {
+                    grp.due = tick + this.between(pure ? rules.pure.respawn : rules.respawn);
+                    grp.members = [];
+                    if (retiring) {
+                        for (const it of grp.ground) if (it.hash) it.destroy(false);
+                        grp.ground.clear();
+                    }
+                    region.respawns.push({block, group: grp});
+                    block.groups.splice(j,1);
+                    continue;
                 }
                 if (retiring) {
-                    const {members,ground} = group;
+                    const {members,ground} = grp;
                     // A chase can continue outside the block. Keep just that group while somebody is still near it.
                     if (members.some(m => m.hash && players.some(p => withinSpawnRange(
                         p.x-m.positionData.x, p.y-m.positionData.y, rules.exit)))) continue;
                     for (const it of [...members,...ground]) if (it.hash) it.destroy(false);
-                    block.groups.splice(i,1);
-                    continue;
+                    block.groups.splice(j,1);
+                    block.owed += grp.cost;
                 }
-                if (group.due && tick >= group.due) {
-                    block.groups.splice(i,1);
-                    block.replacements = (block.replacements ?? 0) + 1;
-                }
-                else used += group.cost;
             }
             if (retiring) {
-                if (!block.groups.length) block.next = block.replacements = 0;
+                for (const entry of region.respawns) {
+                    if (entry.block === block && entry.group.ground.size) {
+                        for (const it of entry.group.ground) if (it.hash) it.destroy(false);
+                        entry.group.ground.clear();
+                    }
+                }
+                if (!block.groups.length) block.next = 0;
+            }
+        }
+        if (tick - region.last >= rules.region.reset && !blocks.some(b => b.groups.length)) {
+            region.initialized = false;
+            region.respawns.length = 0;
+            region.cursor = 0;
+            for (const block of blocks) block.owed = block.rolled = block.lastBudget = block.next = 0;
+            return;
+        }
+        let allocated = 0;
+        for (const block of blocks) {
+            allocated += block.owed;
+            for (const grp of block.groups) allocated += grp.cost;
+        }
+        for (const entry of region.respawns) allocated += entry.group.cost;
+        for (let i = region.respawns.length-1; i >= 0; i--) {
+            const entry = region.respawns[i];
+            if (tick < entry.group.due!) continue;
+            region.respawns.splice(i,1);
+            const cost = entry.group.cost;
+            allocated -= cost;
+            const grant = Math.min(cost, Math.max(0, regionCap - allocated));
+            if (grant <= 0) continue;
+            const dest = this.drawBlock(region, budgets);
+            if (!dest) continue;
+            dest.owed += grant;
+            allocated += grant;
+            if (!this.supers.length && tick >= this.quietUntil && !this.pending) {
+                const cell = pure
+                    ? dest.cells[Math.floor(this.room.random()*dest.cells.length)]
+                    : draw(dest.cells, c => c.area.density, this.room.random);
+                if (cell) this.pending ||= this.rollSuper(cell, true);
+            }
+            dest.rolled++;
+        }
+        let surplus = regionCap - allocated;
+        if (surplus > 0) {
+            for (let i = 0; i < n && surplus > 0; i++) {
+                const gain = budgets[i] - blocks[i].lastBudget;
+                if (gain > 0) {
+                    const add = Math.min(surplus, gain);
+                    blocks[i].owed += add;
+                    surplus -= add;
+                }
+            }
+            while (surplus > 0) {
+                const dest = this.drawBlock(region, budgets);
+                if (!dest) break;
+                dest.owed += 1;
+                surplus -= 1;
+            }
+        }
+        for (let i = 0; i < n; i++) blocks[i].lastBudget = budgets[i];
+        if (!anyActive || !density) return;
+        const spare = pure ? 1 : this.spare;
+        let placedCount = 0, idle = 0;
+        while (placedCount < rules.region.perTick && idle < n) {
+            const idx = region.cursor % n;
+            region.cursor = (idx + 1) % n;
+            const block = blocks[idx];
+            if (!actives[idx] || tick < block.next || block.owed < spare) { idle++; continue; }
+            const grp = this.place(block.cells, players, block.owed, block);
+            if (!grp) {
+                block.next = tick + this.between(pure ? rules.pure.refill : rules.refill);
+                idle++;
                 continue;
             }
-            if (!active || tick < block.next) continue;
-            const budget = pure ? density && Math.round(block.cells.length/rules.pure.cells) : lake ? density && lake.most : Math.floor(density * block.share * (rules.base + rules.perPlayer*Math.min(count,rules.cap)));
-            if (budget-used < spare) continue;
-            const target = block.next ? used+1 : pure ? budget : Math.ceil(budget*rules.initial);
-            while (used < target && budget-used >= spare) {
-                const group = this.place(block.cells,players,budget-used,block,lake?.mob);
-                if (!group) break;
-                if (group.persistent) {
-                    // The Super still occupies a berth while it is outside the normal retirement clock.
-                    if (lake?.mob === "torpedoboat") { this.supers[0].berth = block; used++; }
-                    continue;
-                }
-                block.groups.push(group);
-                used += group.cost;
-            }
-            block.next = tick + this.between(pure ? rules.pure.refill : rules.refill);
+            placedCount++;
+            idle = 0;
+            if (grp.persistent) continue;
+            block.groups.push(grp);
+            block.owed -= grp.cost;
+            if (block.rolled > 0) block.rolled--;
+            if (block.rolled > block.owed) block.rolled = block.owed;
         }
     }
 
@@ -332,8 +641,10 @@ export class Population {
                 : pack || kind === 'sparkmoth' || kind === 'scarab' ? rules.cost.swarm : pair ? 2*rules.cost.normal : rules.cost.normal;
             if (cost > available || entry?.elite && c.area.difficulty < 1) continue;
             const tick = this.room.game.tick;
-            if (!this.supers.length && tick >= this.quietUntil) this.pending ||= this.rollSuper(c,!!block?.replacements);
-            if (block?.replacements) block.replacements--;
+            if (!block?.rolled) {
+                if (!this.supers.length && tick >= this.quietUntil) this.pending ||= this.rollSuper(c,!!block?.replacements);
+                if (block?.replacements) block.replacements--;
+            }
             const count = kind === 'sparkmoth' || kind === 'cindermite' ? catalog.mobMoves[kind].count
                 : kind === 'scarab' ? PYRAMID_MOVES.scarab.count
                 : pack ? this.between([catalog.swarm.min,catalog.swarm.max]) : pair ? 2 : 1;

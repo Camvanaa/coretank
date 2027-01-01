@@ -6,7 +6,7 @@ import {
 } from "../../../../../shared/src";
 import type { Affinity } from "../../../../../shared/src/catalog/affinities";
 import { tps as SERVER_TPS } from "../../../config";
-import { Color, EntityTags, StyleFlags } from "../../../Const/Enums";
+import { Color, StyleFlags } from "../../../Const/Enums";
 import { Entity } from "../../../Native/Entity";
 import type LivingEntity from "../../../Entity/Live";
 import ObjectEntity from "../../../Entity/Object";
@@ -155,7 +155,7 @@ export const ScorpionKit: CoreKit = {
 
             const sourceActor = tank.toCombatActorRef();
             const atk = tank.effects.summary;
-            const mobMul = (victim.entityTags & EntityTags.isMob) !== 0 ? mobDamageFactor : 1;
+            const mobMul = victim.takesMobDamage() ? mobDamageFactor : 1;
             let rawDamage = stingerDamage * tank.skillDamage * mobMul * tank.damageFactor(victim, "skill") * victim.damageReduction;
 
             const elemHit = rawDamage > 0 && victim.canReceiveElements()

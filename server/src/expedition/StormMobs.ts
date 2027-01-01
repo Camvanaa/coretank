@@ -1,4 +1,4 @@
-import { EXPEDITION as catalog, mobRadius, type Species } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION as catalog, mobChargeScale, mobRadius, type Species } from "../../../shared/src/catalog/expedition";
 import type LivingEntity from "../Entity/Live";
 import { Mob } from "./Mob";
 import { alive, at, distance, offset } from "./SuperSkills";
@@ -35,7 +35,7 @@ export class Capacitor extends StormMob {
     protected override act(tick: number) {
         if (this.jammed) this.drain();
         if (tick>=this.dischargeAt && tick>=this.retryAt) {
-            const target = this.moveTarget();
+            const target = this.moveTarget(aggression.range);
             if (target && this.moves?.event(target)) return;
             this.retryAt = tick+aggression.retry;
         }
@@ -135,6 +135,10 @@ export class SparkMoth extends StormMob {
         }
         super.delete();
     }
+    public get swoopTicks() {
+        const base = rules.sparkmoth.lasts;
+        return this.scalesRange ? Math.round(base * mobChargeScale(this.rarity)) : base;
+    }
     private startPairs(tick: number, flock: SparkMoth[], target: LivingEntity) {
         const pairs = flock.filter(m=>!(m.slot!%2) && m.mate && m.moves && m.canTrigger && !m.isBusy);
         if (!pairs.length) { this.nextAttack = tick+aggression.look; return; }
@@ -147,8 +151,8 @@ export class SparkMoth extends StormMob {
             if (!both) break;
         }
         if (started) this.pair++;
-        const { warn,lasts,interval } = rules.sparkmoth;
-        const due = tick+(started ? warn+lasts+this.pace(interval,true) : aggression.retry);
+        const { warn,interval } = rules.sparkmoth;
+        const due = tick+(started ? warn+this.swoopTicks+this.pace(interval,true) : aggression.retry);
         for (const m of flock) m.nextAttack = due;
     }
     protected override act(tick: number) {
@@ -158,7 +162,7 @@ export class SparkMoth extends StormMob {
         if (flock[0]===this && this.moves && this.canTrigger) {
             if (!this.nextAttack) this.nextAttack = tick+this.id%6;
             if (tick>=this.nextAttack) {
-                const prey = this.moveTarget();
+                const prey = this.moveTarget(this.scalesRange ? aggression.range * mobChargeScale(this.rarity) : aggression.range);
                 if (prey) this.startPairs(tick,flock,prey);
                 else this.nextAttack = tick+aggression.look;
                 if (this.moves.busy) return;

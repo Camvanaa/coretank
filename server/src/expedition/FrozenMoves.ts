@@ -8,7 +8,7 @@ import type { Fields } from "./Fields";
 import type { IceDiver, IceSkiff, Torpedo } from "./FrozenMobs";
 import { Mark, Trail, groundElementDue } from "./Ground";
 import type { Mob } from "./Mob";
-import { Move, room, type Book, type MobMoves } from "./MobMoves";
+import { Move, type Book, type MobMoves } from "./MobMoves";
 import { Dash, SuperSkill, Wave, alive, at, distance, inside, offset, type Lane, type Point } from "./SuperSkills";
 
 const { mobMoves: rules, superSkills: skills } = catalog;
@@ -35,18 +35,25 @@ export function raiseIce(zone: Fields, owner: Mob, p: Point, lasts: number, wall
 
 abstract class FrozenMove extends Move {
     public empowered = false;
-    protected waitFor(count: number) {
-        if (room(this.target)>=count) return false;
-        this.postpone(catalog.aggression.retry);
-        return true;
-    }
 }
 
 /** Both versions share their footprint and hit rules. Only the Super owns the independent encounter clock. */
-function skill(Type: new (owner: MobMoves,target: LivingEntity)=>FrozenMove, spec: { every: number; warn: number }) {
+function skill(
+    Type: new (owner: MobMoves,target: LivingEntity)=>FrozenMove,
+    spec: { every: number; warn: number },
+    range?: "own" | ((mob: Mob) => number)
+) {
     return class extends SuperSkill {
         protected readonly spec = spec;
         private move?: FrozenMove;
+        public override get warn() { return this.move?.warn ?? this.spec.warn; }
+        protected override get selfCentred() { return range === "own"; }
+        protected override get lockRange() {
+            return typeof range !== "function" || this.mob.isBoss || this.zone.isSpiral ? super.lockRange : range(this.mob);
+        }
+        protected override get retaliationRange() {
+            return typeof range === "function" ? Math.max(this.lockRange, this.reachFor(skills.retaliation)) : super.retaliationRange;
+        }
         public override get holds() { return !!this.move?.holds; }
         public override get replacesContact() { return !!this.move?.charging; }
         public override wall(x: number,y: number) {
@@ -78,10 +85,14 @@ class Spires extends FrozenMove {
     private steps: (Lane | undefined)[] = [];
     private struck = new WeakSet<LivingEntity>();
     protected override begin() {
-        const { length,count,angle,gap } = this.spec, { width } = rules.iciclespire;
+        const { length: baseLength,count,angle,gap } = this.spec, { width } = rules.iciclespire;
         const heading = this.mob.positionData.angle = this.mob.aim(this.target);
         const forks = this.empowered ? [0,-1,1] : this.epic ? [0,1] : [0];
-        const baseStart = this.delta, totalLen = baseStart+length;
+        const baseStart = this.delta;
+        const totalLen = this.empowered && !this.zone.isSpiral
+            ? Math.max(this.mob.attackRange(baseLength), this.mob.sightRange(skills.range))
+            : this.mob.attackRange(baseLength);
+        const length = totalLen - baseStart;
         const lines = forks.map(side=>{
             const a = heading+side*angle*rad;
             return { angle:a, reach:this.mob.reach(totalLen,width/2,this.origin,a,true) };
@@ -112,7 +123,7 @@ class Spires extends FrozenMove {
 export class MineBurst extends Move {
     public scatter(p: Point, struck: WeakSet<LivingEntity>) {
         const { count,flight,shard,life } = rules.seamine, r = this.size("shell"), size = this.mob.physicsData.size;
-        for (let i=0;i<count && room(this.target);i++) {
+        for (let i=0;i<count;i++) {
             const a = i*turn/count, d = this.mob.reach(size,Math.max(r,2),p,a);
             const from = offset(p,a,d<size ? Math.max(0,d-1) : size);
             const shot = this.shoot(a,{speed:flight,hit:shard,life},"icicle",from);
@@ -123,7 +134,10 @@ export class MineBurst extends Move {
 
 class Minefield extends FrozenMove {
     protected override get elementMove() { return "seamine:mine"; }
-    public override get warn() { return skills.seamine.warn; }
+    private airTime?: number;
+    public override get warn() {
+        return this.airTime ??= this.mob.lobTicks(skills.seamine.warn, skills.range, distance(this.origin, at(this.target)));
+    }
     private sites = new Map<number,{p: Point; mine: Mob}>();
     protected override begin() {
         const { count,gap,radius,spread,hit } = skills.seamine, centre = at(this.target), from = this.origin, since = this.now;
@@ -167,7 +181,7 @@ class Breach extends FrozenMove {
     private chase() {
         this.diver.dive(true);
         this.dueAt = Infinity;
-        this.chaseUntil = this.now+rules.icediver.chase;
+        this.chaseUntil = this.now+(this.empowered ? rules.icediver.chase : this.diver.diveTicks);
     }
     protected override begin() {
         this.left = this.empowered ? skills.icediver.count : this.epic ? 2 : 1;
@@ -195,7 +209,6 @@ class Breach extends FrozenMove {
         if (this.moving) { this.pursue(); return this.active; }
         if (this.now<this.dueAt) return true;
         const { count,flight,shard,life } = rules.icediver;
-        if (!this.empowered && this.waitFor(count)) { this.dueAt += catalog.aggression.retry; return true; }
         const struck = new WeakSet<LivingEntity>();
         this.impact([this.origin],this.breachRadius,this.spec.hit,t=>struck.add(t));
         if (!this.empowered) for (let i=0;i<count;i++) {
@@ -204,7 +217,7 @@ class Breach extends FrozenMove {
             if (shot) shot.onHullHit = oneImpact(struck);
         }
         if (!this.active || !--this.left) return false;
-        const prey = this.mob.moveTarget(this.empowered ? skills.range : catalog.aggression.range);
+        const prey = this.mob.moveTarget(this.empowered ? skills.range : this.diver.diveRange);
         if (!prey || !this.mob.startWarning(prey,Infinity,true)) return false;
         this.target = prey;
         this.chase();
@@ -233,7 +246,6 @@ class Smash extends FrozenMove {
     }
     protected override run(age: number) {
         if (this.empowered && age && age<skills.hullcracker.again) return true;
-        if (!this.empowered && this.epic && this.waitFor(1)) return true;
         const { half,hit } = this.spec, length = this.length, { wear,push,speed,life,plate } = rules.hullcracker;
         const struck = new WeakSet<LivingEntity>();
         for (const tank of this.zone.targets.slice()) {
@@ -288,25 +300,27 @@ class Horn extends FrozenMove {
 
 class Salvo extends FrozenMove {
     private get spec() { return this.empowered ? skills.torpedoboat : rules.torpedoboat; }
+    private get speedScale() { return this.empowered ? 1 : this.mob.shotSpeedScale; }
     public override get warn() { return this.spec.warn; }
     private paths: Lane[] = [];
     protected override begin() {
-        const { spread } = this.spec, { length,top } = rules.torpedo, r = this.size("torpedo");
+        const { spread } = this.spec, { length: baseLength,top } = rules.torpedo, r = this.size("torpedo");
+        const length = !this.empowered ? Math.max(baseLength, this.mob.attackRange(rules.torpedoboat.range))
+            : this.zone.isSpiral ? baseLength : Math.max(this.mob.attackRange(baseLength), this.mob.sightRange(skills.range));
         const count = this.epic && !this.empowered ? rules.torpedoboat.extra : this.spec.count;
-        const heading = this.mob.positionData.angle = this.aim(top);
+        const heading = this.mob.positionData.angle = this.aim(top * this.speedScale);
         for (const angle of this.fan(heading,count,spread*(count-1)/2)) {
             const path = this.flightPath(this.edge(angle,r),angle,length,r);
             if (path) this.paths.push(path);
         }
     }
     protected override run() {
-        if (!this.empowered && this.waitFor(this.paths.length)) return true;
         const { hit,peak } = this.spec, intercept = oneImpact();
         for (const {from,angle,length} of this.paths) {
             const shot = this.empowered ? this.body("torpedo",from,angle,hit,1) : this.round("torpedo",from,angle,hit,1);
             if (shot) {
                 shot.onHullHit = intercept;
-                (shot as Torpedo).launch(peak/hit,length);
+                (shot as Torpedo).launch(peak/hit,length,this.speedScale);
             }
         }
         return false;
@@ -319,14 +333,14 @@ class Glide extends Move {
     private side: Lane[] = [];
     private fired = false;
     private struck = new WeakSet<LivingEntity>();
-    private retry = 0;
+    private get dashLength() { return this.mob.chargeRange(rules.iceskiff.length); }
     public override get warn() { return this.mob.dodgeTicks(this.target,rules.iceskiff.warn); }
     public override get moving() { return !!this.dash; }
     public override get charging() { return this.moving; }
-    public override ready() { return !this.mob.held && room(this.target)>=4; }
+    public override ready() { return !this.mob.held; }
     protected override begin() {
-        const { length,spread,life,speed } = rules.iceskiff, angle = this.mob.positionData.angle;
-        this.line = this.lane(this.origin,angle,length,2*this.mob.physicsData.size,this.warn,"dash");
+        const { spread,life,speed } = rules.iceskiff, angle = this.mob.positionData.angle;
+        this.line = this.lane(this.origin,angle,this.dashLength,2*this.mob.physicsData.size,this.warn,"dash");
         const p = offset(this.origin,angle,this.line.length/2);
         for (const sign of [-1,1]) for (const a of this.fan(angle+sign*Math.PI/2,2,spread)) {
             const r = this.size("shell"), reach = this.mob.reach(speed*life,r,p,a);
@@ -341,17 +355,10 @@ class Glide extends Move {
     }
     protected override run() {
         if (this.mob.held || this.age>=skills.iceskiff.limit) return false;
-        const { speed,dart,length,width,lasts,slow } = rules.iceskiff;
+        const { speed,dart,width,lasts,slow } = rules.iceskiff;
         this.dash ??= new Dash(this.mob,this.zone,this.line);
         const moved = distance(this.line.from,this.origin), slide = catalog.species.iceskiff.drift;
         if (!this.fired && moved>=this.line.length/2) {
-            if (this.now<this.retry) return true;
-            if (room(this.target)<this.side.length) {
-                this.retry = this.now+catalog.aggression.retry;
-                this.mob.halt();
-                for (const l of this.side) this.mark(`shot:${l.width}`,l.from,l.length,l.angle,catalog.aggression.retry);
-                return true;
-            }
             this.fired = true;
             for (const path of this.side) {
                 const shot = this.round("shell",path.from,path.angle,dart,1,"icicle");
@@ -364,7 +371,7 @@ class Glide extends Move {
         if (this.dash.step(slide,(tank,p)=>{
             if (!this.struck.has(tank) && this.hit(tank,rules.iceskiff.hit,p)) this.struck.add(tank);
         })) return true;
-        if (this.line.length<length) (this.mob as IceSkiff).beach();
+        if (this.line.length<this.dashLength) (this.mob as IceSkiff).beach();
         if (this.epic && moved>0) {
             const trailWidth = 2*this.reachFor(width/2);
             const trail = new Trail(this.zone,this.line.from,this.line.angle,trailWidth,lasts,this.mob,(tank,p)=>{
@@ -471,9 +478,9 @@ class Carve extends FrozenMove {
 }
 
 export const frozenMoves: Partial<Record<Species,Book>> = {
-    iciclespire: {timed:[{move:Spires,interval:rules.iciclespire.interval,range:rules.iciclespire.length}]},
+    iciclespire: {timed:[{move:Spires,interval:rules.iciclespire.interval,range:rules.iciclespire.length,ranged:true}]},
     seamine: {}, icediver: {event:Breach},
-    iceskiff: {timed:[{move:Glide,interval:rules.iceskiff.interval}]},
+    iceskiff: {timed:[{move:Glide,interval:rules.iceskiff.interval,target:mob=>mob.moveTarget(mob.chargeRange(catalog.aggression.range)-mob.sizeDelta)}]},
     hullcracker: {timed:[{move:Smash,interval:rules.hullcracker.interval,range:rules.hullcracker.range}]},
     foghorn: {timed:[{move:Horn,interval:rules.foghorn.interval,range:rules.foghorn.radius}]},
     torpedoboat: {event:Salvo},
@@ -481,6 +488,7 @@ export const frozenMoves: Partial<Record<Species,Book>> = {
 
 export const frozenSkills: Partial<Record<Species,new (mob: Mob,zone: Fields)=>SuperSkill>> = {
     iciclespire: skill(Spires,skills.iciclespire), seamine: skill(Minefield,skills.seamine),
-    icediver: skill(Breach,skills.icediver), iceskiff: skill(Carve,skills.iceskiff),
-    hullcracker: skill(Smash,skills.hullcracker), foghorn: skill(Horn,skills.foghorn), torpedoboat: skill(Salvo,skills.torpedoboat),
+    icediver: skill(Breach,skills.icediver,"own"), iceskiff: skill(Carve,skills.iceskiff,mob=>mob.chargeRange(skills.range)),
+    hullcracker: skill(Smash,skills.hullcracker,"own"), foghorn: skill(Horn,skills.foghorn,"own"),
+    torpedoboat: skill(Salvo,skills.torpedoboat),
 };

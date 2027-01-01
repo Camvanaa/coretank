@@ -10,7 +10,7 @@ import type { Fields } from "./Fields";
 import { oneImpact } from "./FrozenMoves";
 import type { Mark } from "./Ground";
 import type { Mob } from "./Mob";
-import { Move, room, type Book } from "./MobMoves";
+import { Move, type Book } from "./MobMoves";
 import { SecondDynasty } from "./Pharaoh";
 import { Jackal, Obelisk, Sandglass, Sarcophagus, Scarab } from "./PyramidMobs";
 import { BeamSweep, Dash, Formation, SuperSkill, alive, at, distance, inside, offset, ramFrom, type Lane, type Point } from "./SuperSkills";
@@ -103,7 +103,7 @@ class ScarabCharge extends Move {
         this.line = this.lane(
             this.origin,
             heading,
-            this.reachFor(rules.scarab.length),
+            this.mob.chargeRange(rules.scarab.length),
             2 * this.mob.physicsData.size,
             this.warn,
             "dash"
@@ -220,7 +220,7 @@ class ScarabWheel extends Formation {
         }
         // Cramped room fallback: launch Super Scarab solo from its current position.
         const selfLen = this.mob.reach(2 * radius, this.mob.physicsData.size, this.origin, this.mob.aim(target), true);
-        if (selfLen >= 120) {
+        if (selfLen >= 120 && (this.zone.isSpiral || distance(this.origin, centre) <= 2 * radius)) {
             this.slots = [{ from: this.origin, angle: this.mob.aim(target), size: this.mob.physicsData.size }];
             this.pack = [this.mob];
             return true;
@@ -308,21 +308,21 @@ class ScarabWheel extends Formation {
 
 class BandageShot extends Move {
     public override get warn() { return rules.mummy.warn; }
+    private shot = this.rangedShot(rules.mummy);
     private line?: Lane;
 
-    public override ready() { return room(this.target) > 0; }
-
     protected override begin() {
-        const { speed, life } = rules.mummy;
+        const { speed, range } = this.shot;
         const angle = this.mob.positionData.angle = this.aim(speed);
         const r = this.size("shell");
-        this.line = this.flightPath(this.edge(angle, r), angle, speed * life, r);
+        this.line = this.flightPath(this.edge(angle, r), angle, range, r);
     }
 
     protected override run() {
         if (!this.line) return false;
-        if (this.full(1)) return true;
-        const { speed, life, hit, slow, slowTicks } = rules.mummy;
+        if (this.lost()) return true;
+        const { slow, slowTicks } = rules.mummy;
+        const { speed, life, hit } = this.shot;
         const shot = this.round("shell", this.line.from, this.line.angle, hit, life, "bandage");
         if (shot) {
             shot.onHullHit = tank => {
@@ -346,12 +346,13 @@ class BandageBind extends SuperSkill {
 
     protected begin(target: LivingEntity) {
         const { count, half, speed, life, pullTicks } = this.spec;
-        const heading = this.mob.positionData.angle = this.mob.lead(target, speed, this.warn, this.origin);
+        const shot = this.skillShot(speed, life);
+        const heading = this.mob.positionData.angle = this.mob.lead(target, shot.speed, this.warn, this.origin);
         const r = this.size("shell");
         this.paths = [];
         for (let i = 0; i < count; i++) {
             const angle = heading + half * (2 * i / (count - 1) - 1);
-            const line = this.flightPath(this.edge(angle, r), angle, speed * life, r);
+            const line = this.flightPath(this.edge(angle, r), angle, shot.range, r);
             if (line) this.paths.push(line);
         }
         this.mark("ring:hold", this.origin, this.reachFor(this.spec.pullRadius), 0, this.warn + pullTicks);
@@ -359,16 +360,17 @@ class BandageBind extends SuperSkill {
 
     protected override strike() {
         const { speed, life, hit, slow, slowTicks } = this.spec;
+        const scaled = this.skillShot(speed, life);
         const intercept = oneImpact();
         for (const line of this.paths) {
-            const shot = this.body("shell", line.from, line.angle, hit, life, undefined, "bandage");
+            const shot = this.body("shell", line.from, line.angle, hit, scaled.life, undefined, "bandage");
             if (!shot) continue;
             shot.onHullHit = tank => {
                 if (intercept(tank)) return true;
                 tank.applyEffect("slow", { amount: slow, durationSec: slowTicks / SERVER_TPS, sourceKey: "mummy:bandage" });
                 return false;
             };
-            this.fly(shot, line.angle, speed, line.length);
+            this.fly(shot, line.angle, scaled.speed, line.length);
         }
         return true;
     }
@@ -471,6 +473,7 @@ class CoffinPull extends Move {
 class TombDevour extends SuperSkill {
     protected override get elementMove() { return "sarcophagus:slam"; }
     protected readonly spec = skills.sarcophagus;
+    protected override get selfCentred() { return true; }
 
     protected begin() {
         (this.mob as Sarcophagus).setAction("open");
@@ -526,7 +529,7 @@ class SunBeam extends Move {
 
     protected override begin() {
         const { turn: sweep, width } = rules.obelisk;
-        const length = this.reachFor(rules.obelisk.length);
+        const length = this.mob.attackRange(rules.obelisk.length);
         this.heading = this.mob.positionData.angle = this.mob.aim(this.target);
         const arms = this.epic ? 2 : 1;
         for (let i = 0; i < arms; i++) {
@@ -545,7 +548,7 @@ class SunBeam extends Move {
 
     protected override run(age: number) {
         const { turn: sweep, width, lasts, hit } = rules.obelisk;
-        const length = this.reachFor(rules.obelisk.length);
+        const length = this.mob.attackRange(rules.obelisk.length);
         const arms = this.epic ? 2 : 1;
         if (age >= lasts) return false;
         const from = this.origin;
@@ -601,7 +604,7 @@ class SolarCross extends SuperSkill {
 
     protected begin(target: LivingEntity) {
         const { arms, turn: sweep, width } = this.spec;
-        const length = this.reachFor(this.spec.length);
+        const length = this.skillLength(this.spec.length);
         this.heading = this.mob.positionData.angle = this.mob.aim(target);
         this.rays = [];
         this.struck = new WeakSet();
@@ -622,7 +625,7 @@ class SolarCross extends SuperSkill {
 
     protected override run(age: number) {
         const { arms, turn: sweep, width, lasts, hit } = this.spec;
-        const length = this.reachFor(this.spec.length);
+        const length = this.skillLength(this.spec.length);
         if (age >= lasts) return false;
         const from = this.origin;
         const a = this.mob.positionData.angle = this.heading + (age / (lasts - 1) - 0.5) * sweep * rad;
@@ -761,6 +764,8 @@ class JackalTriple extends SuperSkill {
     protected override get elementMove() { return "jackal:lunge"; }
     protected readonly spec = skills.jackal;
     public override get warn() { return this.spec.fade + this.spec.warn; }
+    protected override get lockRange() { return this.zone.isSpiral ? super.lockRange : this.mob.chargeRange(catalog.superSkills.range); }
+    protected override get retaliationRange() { return Math.max(this.lockRange, this.reachFor(catalog.superSkills.retaliation)); }
     private get jackal() { return this.mob as Jackal; }
     private prey!: LivingEntity;
     private vanishOrigin: Point = { x: 0, y: 0 };
@@ -999,6 +1004,7 @@ class TimeDilation extends Move {
 class HourglassCollapse extends SuperSkill {
     protected override get elementMove() { return "sandglass:burst"; }
     protected readonly spec = skills.sandglass;
+    protected override get selfCentred() { return true; }
     private centre: Point = { x: 0, y: 0 };
     private radius = 0;
     private innerRadius = 0;
@@ -1082,10 +1088,10 @@ class HourglassCollapse extends SuperSkill {
 
 export const pyramidMoves: Partial<Record<Species, Book>> = {
     scarab: { event: ScarabCharge },
-    mummy: { timed: [{ move: BandageShot, interval: rules.mummy.interval, epic: true, range: rules.mummy.range }] },
+    mummy: { timed: [{ move: BandageShot, interval: rules.mummy.interval, epic: true, range: rules.mummy.range, ranged: true }] },
     sarcophagus: { timed: [{ move: CoffinPull, interval: rules.sarcophagus.interval, range: rules.sarcophagus.range }] },
-    obelisk: { timed: [{ move: SunBeam, interval: rules.obelisk.interval, range: rules.obelisk.range }] },
-    jackal: { timed: [{ move: AmbushLunge, interval: rules.jackal.interval, range: rules.jackal.range }] },
+    obelisk: { timed: [{ move: SunBeam, interval: rules.obelisk.interval, range: rules.obelisk.range, ranged: true }] },
+    jackal: { timed: [{ move: AmbushLunge, interval: rules.jackal.interval, target: mob => mob.moveTarget(mob.chargeRange(rules.jackal.range) - mob.sizeDelta) }] },
     sandglass: { timed: [{ move: TimeDilation, interval: rules.sandglass.interval, range: rules.sandglass.range }] },
 };
 

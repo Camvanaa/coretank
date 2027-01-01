@@ -1,5 +1,6 @@
 import type LivingEntity from "../Entity/Live";
 import type ObjectEntity from "../Entity/Object";
+import type TankBody from "../Entity/Tank/TankBody";
 import type { Mob } from "../expedition/Mob";
 import type { TargetDummy } from "../coretank/sandbox/TargetDummy";
 import { EntityTags } from "../Const/Enums";
@@ -10,27 +11,17 @@ import { sweptCircleIntersectsOBB } from "../coretank/shields/geometry";
 
 export type HullTarget = Mob | TargetDummy;
 
-/** Only actual hulls and bodies that share the mob contact clock. */
+/** Only actual hulls, mob bodies and training dummies. */
 export function hullMob(a: ObjectEntity, b: ObjectEntity): HullTarget | undefined {
     const other = a.entityTags & EntityTags.isTank ? b : b.entityTags & EntityTags.isTank ? a : undefined;
     if (other && (other.entityTags & EntityTags.isMob ? !other.isProjectile() : other.isDummy())) return other as HullTarget;
 }
 
-const contacts = new WeakMap<LivingEntity, WeakMap<HullTarget, number>>();
-
-/** Separation doesn't reset the clock. Neither a dead tank nor a retired mob is kept alive by it. */
-export function contactDue(tank: LivingEntity, mob: HullTarget) {
-    const tick = tank.game.tick;
-    let last = contacts.get(tank);
-    if (!last) contacts.set(tank, last = new WeakMap());
-    if (tick - (last.get(mob) ?? -Infinity) < catalog.contact.every) return false;
-    last.set(mob, tick);
-    return true;
-}
+const SEPARATION_EPSILON = 1e-7;
 
 /** Move along the contact normal, returning the part a wall or shore prevented. */
 function separate(body: LivingEntity, nx: number, ny: number, distance: number, fromCable = false) {
-    if (distance <= 1e-7) return 0;
+    if (distance <= SEPARATION_EPSILON) return 0;
     const pos = body.positionData.values, { x, y } = pos;
     body.positionData.moveBy(nx * distance, ny * distance);
     const wall = resolveSolidWalls(body, x, y, true);
@@ -107,20 +98,61 @@ export function resolveMobContact(first: Mob, second: Mob) {
     }
 }
 
-/** The most that a shield swung into a body, or a Boss that rams it or lands on it, moves it aside in a tick. */
-const SWING = 48;
-
-/** A closing pair shares its normal speed and sheds the overlap. Tangential motion is free. */
 export function resolveHullContact(tank: LivingEntity, mob: HullTarget) {
     if (!tank.hash || !mob.hash || tank.deletionAnimation || mob.deletionAnimation) return;
     if (!mob.physicsData.values.pushFactor) return; // Sandstorm and Antlion
-    const p = tank.positionData.values, q = mob.positionData.values;
-    const dx = q.x - p.x, dy = q.y - p.y, distance = Math.hypot(dx, dy);
-    const nx = distance ? dx / distance : 1, ny = distance ? dy / distance : 0;
-    const depth = tank.physicsData.values.size + mob.physicsData.values.size - distance;
-    if (depth < -catalog.contact.gap) return;
-    const most = mob.isExpeditionBoss() ? SWING : Infinity;
-    push(tank, mob, mob.hullAbsorption, nx, ny, Math.min(depth, most), most);
+    const give = "orders" in mob && mob.orders ? 0 : mob.hullAbsorption / catalog.contact.give;
+    resolveContact(tank, mob, tank.physicsData.values.absorbtionFactor, give / mob.physicsData.values.size ** 2, "hull");
+}
+
+/** A bolt tests its flight segment after moving. Use the incoming side for its single hit. */
+export function resolveRoundContact(tank: TankBody, round: Mob, from?: { x: number; y: number }) {
+    const mass = (catalog.roundContact.mass * round.physicsData.values.size) ** 2;
+    // applyPhysics replaces the tank's previous velocity with this tick's stride.
+    const velocity = tank.dash?.running ? tank.dash.stride : tank.velocity;
+    resolveContact(tank, round, tank.externalKnockbackFactor, 1 / mass, from || round.isSingleHit ? "single" : "round", velocity, from);
+}
+
+/** Inverse masses divide both the overlap and the rebound. The normal points towards the tank. */
+function resolveContact(tank: LivingEntity, other: HullTarget, f: number, O: number, kind: "hull" | "round" | "single",
+    v: { x: number; y: number } = tank.velocity, q: { x: number; y: number } = other.positionData.values) {
+    const R = tank.physicsData.values.size, T = f / R ** 2;
+    if (!T && !O) return;
+    const p = tank.positionData.values;
+    const { x, y } = p, dx = x - q.x, dy = y - q.y, distance = Math.sqrt(dx * dx + dy * dy);
+    const nx = distance ? dx / distance : -1, ny = distance ? dy / distance : 0;
+    const depth = R + other.physicsData.values.size - distance;
+    if (kind === "hull" && depth <= 0) return;
+    let a = T / (T + O), b = 1 - a;
+    const w = other.velocity;
+    const normal = (w.x - v.x) * nx + (w.y - v.y) * ny;
+    const closing = Math.max(0, normal);
+    if (kind !== "single") {
+        if (shedOverlap(tank, other, a, b) && (p.x - x) * nx + (p.y - y) * ny < depth * a - SEPARATION_EPSILON) {
+            f = a = 0;
+            b = 1;
+        }
+        const rebound = 2 * closing * b;
+        if (O && rebound) {
+            // Dummies never yield. A rolling body carries the impulse in its own motion instead of pushX/Y.
+            const mob = other as Mob;
+            if (kind === "hull") {
+                mob.drag(-nx * rebound, -ny * rebound, !mob.onHullPush);
+                mob.onHullPush?.(-nx, -ny, rebound);
+            } else if (mob.kind === "mine" || mob.isDrone()) mob.drag(-nx * rebound, -ny * rebound);
+            else {
+                const wx = w.x - nx * rebound, wy = w.y - ny * rebound;
+                const stopped = Math.hypot(wx, wy) <= SEPARATION_EPSILON;
+                const x = stopped ? -nx : wx, y = stopped ? -ny : wy;
+                mob.deflect(Math.atan2(w.x * y - w.y * x, w.x * x + w.y * y));
+                // deflect rotates w in place at its original speed. Only the difference decays.
+                mob.drag(wx - w.x, wy - w.y);
+            }
+        }
+    }
+    const push = 2 * closing * a + (distance > 0 && normal >= 0 ? catalog.contact.kick * f : 0);
+    tank.velocity.x += nx * push;
+    tank.velocity.y += ny * push;
 }
 
 /** A stationary plate with two usable faces. Keep the arrival side even for a dash across the whole plate. */
@@ -150,7 +182,10 @@ export function resolveCableContact(body: LivingEntity, nx: number, ny: number, 
     return true;
 }
 
-/** A solid shield is part of the hull behind it: tank and body share its overlap and their closing speed in the same way. */
+/** The most a shield swung into a body moves it aside in a tick. */
+const SWING = 48;
+
+/** A solid shield shares its overlap and closing speed with the body it touches. */
 export function resolveShieldContact(shield: ShieldEntity, body: LivingEntity) {
     const tank = shield.ownerTank;
     if (!shield.isActive || !tank.hash || !body.hash || tank.deletionAnimation || body.deletionAnimation) return;
@@ -158,7 +193,7 @@ export function resolveShieldContact(shield: ShieldEntity, body: LivingEntity) {
     if (hit) push(tank, body, "hullAbsorption" in body ? (body as HullTarget).hullAbsorption : body.physicsData.values.absorbtionFactor, hit.nx, hit.ny, Math.min(hit.depth, SWING));
 }
 
-function push(tank: LivingEntity, mob: LivingEntity, b: number, nx: number, ny: number, depth: number, most = Infinity) {
+function push(tank: LivingEntity, mob: LivingEntity, b: number, nx: number, ny: number, depth: number) {
     const p = tank.positionData.values, q = mob.positionData.values, v = tank.velocity, w = mob.velocity;
     let a = tank.physicsData.values.absorbtionFactor;
     // A tank pinned against the shore cannot yield along this normal. Let the attacker
@@ -169,7 +204,7 @@ function push(tank: LivingEntity, mob: LivingEntity, b: number, nx: number, ny: 
     }
     if (a + b === 0) return;
     if (depth > 0) splitOverlap(tank, mob, nx, ny, depth, a, b);
-    const closing = Math.min(most, (v.x - w.x) * nx + (v.y - w.y) * ny);
+    const closing = (v.x - w.x) * nx + (v.y - w.y) * ny;
     if (closing > 0) {
         const impulse = closing / (a + b);
         v.x -= nx * impulse * a;
@@ -188,6 +223,6 @@ function push(tank: LivingEntity, mob: LivingEntity, b: number, nx: number, ny: 
             v.x -= nx * stopped;
             v.y -= ny * stopped;
         }
-        if ("onHullPush" in mob) (mob as Mob).onHullPush(nx, ny, impulse * b);
+        if ("onHullPush" in mob) (mob as Mob).onHullPush?.(nx, ny, impulse * b);
     }
 }

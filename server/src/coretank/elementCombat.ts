@@ -824,18 +824,19 @@ let throttledHitCursor = 0;
  *   Ricochet, Trap, etc.) never reuse stale first-hit multipliers and re-evaluate `Gauge.hit()` fresh.
  * - Persistent drones/minions throttle rapid re-hits under `DRONE_CONTACT_RETRIGGER_TICKS` (0.4s)
  *   with `multiplier = 1` (never reusing stale multiplier).
- * - Timed hull contacts (`timedContact === true`) and non-projectiles evaluate each contact directly.
+ * - Hull hits use their own application ICD. Without one, continuous contact counts as one hit.
  */
 export function evaluateCollisionElementHit(
     source: LivingEntity,
     target: LivingEntity,
     tick: number,
-    timedContact: boolean,
+    hullContact: boolean,
     options?: EvaluateHitOptions
 ): ElementHitEvaluation | null {
     if (!target.canReceiveElements()) return null;
 
-    if (!timedContact && source.isProjectileFlag) {
+    const hullAffinity = hullContact && resolveEntityAttackAffinity(source, options);
+    if (source.isProjectileFlag || hullAffinity && hullAffinity.ticks === 0 && hullAffinity.hits === 1) {
         const targetKey = target.hash * 0x10000 + target.id;
         const map = projectileContactCache.get(source);
         const prev = map?.get(targetKey);

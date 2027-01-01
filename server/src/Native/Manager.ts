@@ -18,7 +18,7 @@
 
 import GameServer from "../Game";
 
-import ObjectEntity from "../Entity/Object";
+import ObjectEntity, { type EntityViewBounds } from "../Entity/Object";
 import LivingEntity from "../Entity/Live";
 import type TankBody from "../Entity/Tank/TankBody";
 import type { IceCable } from "../Entity/Tank/Projectile/IceAnchor";
@@ -26,13 +26,12 @@ import type { IceCable } from "../Entity/Tank/Projectile/IceAnchor";
 import CollisionManager from "../Physics/CollisionManager";
 import HashGrid from "../Physics/HashGrid";
 import { canHitWalls, resolveSolidWalls } from "../Physics/SolidWalls";
-import { contactDue, hullMob, resolveHullContact, resolveMobContact, resolveShieldContact, type HullTarget } from "../Physics/HullContact";
+import { hullMob, resolveHullContact, resolveMobContact, resolveRoundContact, resolveShieldContact, type HullTarget } from "../Physics/HullContact";
 import type { ShieldEntity } from "../coretank/shields/ShieldBase";
 import { clearElementWorld, tickElementWorld } from "../coretank/elementCombat";
 import { hasElementSyncState } from "../coretank/elementPacket";
 import { flushMobCritPopups } from "../coretank/sandbox/TargetDummy";
 import type { Mob } from "../expedition/Mob";
-import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
 
 import { CameraEntity } from "./Camera";
 import { Entity } from "./Entity";
@@ -112,7 +111,11 @@ export default class EntityManager {
     public snapState: Uint8Array;
     public snapX: Float32Array;
     public snapY: Float32Array;
-    public snapHalfExt: Float32Array;
+    public snapHalfX: Float32Array;
+    public snapHalfY: Float32Array;
+    private readonly viewBoundsScratch: EntityViewBounds = {
+        kind: 0, x0: 0, y0: 0, x1: 0, y1: 0, halfW: 0, minX: 0, maxX: 0, minY: 0, maxY: 0,
+    };
     public snapVisFlags: Uint8Array;
     public snapRootId: Int32Array;
     public activeEffectEntityIds: Int32Array;
@@ -146,7 +149,8 @@ export default class EntityManager {
         this.snapState = new Uint8Array(cap);
         this.snapX = new Float32Array(cap);
         this.snapY = new Float32Array(cap);
-        this.snapHalfExt = new Float32Array(cap);
+        this.snapHalfX = new Float32Array(cap);
+        this.snapHalfY = new Float32Array(cap);
         this.snapVisFlags = new Uint8Array(cap);
         this.snapRootId = new Int32Array(cap);
         this.activeEffectEntityIds = new Int32Array(cap);
@@ -281,7 +285,10 @@ export default class EntityManager {
         const lastId = this.lastId;
         const snapX = this.snapX;
         const snapY = this.snapY;
-        const snapHalfExt = this.snapHalfExt;
+        const snapHalfX = this.snapHalfX;
+        const snapHalfY = this.snapHalfY;
+        const viewBoundsScratch = this.viewBoundsScratch;
+        const viewCellSize = 1 << VIEW_CELL_SHIFT;
         const snapVisFlags = this.snapVisFlags;
         const snapRootId = this.snapRootId;
         const snapState = this.snapState;
@@ -347,40 +354,127 @@ export default class EntityManager {
                     }
                 }
                 if (obj.isPhysical && (!hasPreTick || preTickStamp[id] === tick)) {
-                    const pos = obj.positionData.values;
-                    const phys = obj.physicsData.values;
-                    const halfExt = phys.sides === 2
-                        ? (phys.size > phys.width ? phys.size : phys.width) * 0.5
-                        : phys.size;
-                    const px = pos.x;
-                    const py = pos.y;
-                    snapX[id] = px;
-                    snapY[id] = py;
-                    snapHalfExt[id] = halfExt;
+                    if (!obj.hasCustomViewBounds) {
+                        const pos = obj.positionData.values;
+                        const phys = obj.physicsData.values;
+                        const halfExt = phys.sides === 2
+                            ? (phys.size > phys.width ? phys.size : phys.width) * 0.5
+                            : phys.size;
+                        const px = pos.x;
+                        const py = pos.y;
+                        snapX[id] = px;
+                        snapY[id] = py;
+                        snapHalfX[id] = halfExt;
+                        snapHalfY[id] = halfExt;
 
-                    let cx0 = (px - halfExt - leftX) >> VIEW_CELL_SHIFT;
-                    let cx1 = (px + halfExt - leftX) >> VIEW_CELL_SHIFT;
-                    let cy0 = (py - halfExt - topY) >> VIEW_CELL_SHIFT;
-                    let cy1 = (py + halfExt - topY) >> VIEW_CELL_SHIFT;
-                    if (cx0 < 0) cx0 = 0; else if (cx0 >= cols) cx0 = cols - 1;
-                    if (cx1 < 0) cx1 = 0; else if (cx1 >= cols) cx1 = cols - 1;
-                    if (cy0 < 0) cy0 = 0; else if (cy0 >= rows) cy0 = rows - 1;
-                    if (cy1 < 0) cy1 = 0; else if (cy1 >= rows) cy1 = rows - 1;
+                        let cx0 = (px - halfExt - leftX) >> VIEW_CELL_SHIFT;
+                        let cx1 = (px + halfExt - leftX) >> VIEW_CELL_SHIFT;
+                        let cy0 = (py - halfExt - topY) >> VIEW_CELL_SHIFT;
+                        let cy1 = (py + halfExt - topY) >> VIEW_CELL_SHIFT;
+                        if (cx0 < 0) cx0 = 0; else if (cx0 >= cols) cx0 = cols - 1;
+                        if (cx1 < 0) cx1 = 0; else if (cx1 >= cols) cx1 = cols - 1;
+                        if (cy0 < 0) cy0 = 0; else if (cy0 >= rows) cy0 = rows - 1;
+                        if (cy1 < 0) cy1 = 0; else if (cy1 >= rows) cy1 = rows - 1;
 
-                    for (let cy = cy0; cy <= cy1; ++cy) {
-                        const rowBase = cy * cols;
-                        for (let cx = cx0; cx <= cx1; ++cx) {
-                            const key = rowBase + cx;
-                            let cell = viewGridCells[key];
-                            if (cell === undefined) {
-                                cell = [id];
-                                viewGridCells[key] = cell;
-                                viewGridActive[activeCellCount++] = key;
-                            } else {
-                                if (cell.length === 0) {
+                        for (let cy = cy0; cy <= cy1; ++cy) {
+                            const rowBase = cy * cols;
+                            for (let cx = cx0; cx <= cx1; ++cx) {
+                                const key = rowBase + cx;
+                                let cell = viewGridCells[key];
+                                if (cell === undefined) {
+                                    cell = [id];
+                                    viewGridCells[key] = cell;
                                     viewGridActive[activeCellCount++] = key;
+                                } else {
+                                    if (cell.length === 0) {
+                                        viewGridActive[activeCellCount++] = key;
+                                    }
+                                    cell.push(id);
                                 }
-                                cell.push(id);
+                            }
+                        }
+                    } else {
+                        obj.writeViewBounds(viewBoundsScratch);
+                        const minX = viewBoundsScratch.minX;
+                        const maxX = viewBoundsScratch.maxX;
+                        const minY = viewBoundsScratch.minY;
+                        const maxY = viewBoundsScratch.maxY;
+                        snapX[id] = (minX + maxX) * 0.5;
+                        snapY[id] = (minY + maxY) * 0.5;
+                        snapHalfX[id] = (maxX - minX) * 0.5;
+                        snapHalfY[id] = (maxY - minY) * 0.5;
+
+                        let cy0 = (minY - topY) >> VIEW_CELL_SHIFT;
+                        let cy1 = (maxY - topY) >> VIEW_CELL_SHIFT;
+                        if (cy0 < 0) cy0 = 0; else if (cy0 >= rows) cy0 = rows - 1;
+                        if (cy1 < 0) cy1 = 0; else if (cy1 >= rows) cy1 = rows - 1;
+
+                        if (viewBoundsScratch.kind === 1) {
+                            const sx0 = viewBoundsScratch.x0;
+                            const sy0 = viewBoundsScratch.y0;
+                            const sdx = viewBoundsScratch.x1 - sx0;
+                            const sdy = viewBoundsScratch.y1 - sy0;
+                            const shw = viewBoundsScratch.halfW;
+                            for (let cy = cy0; cy <= cy1; ++cy) {
+                                let rowMinX: number;
+                                let rowMaxX: number;
+                                if (sdy === 0 || cy0 === cy1) {
+                                    rowMinX = minX;
+                                    rowMaxX = maxX;
+                                } else {
+                                    const bandTop = cy === 0 ? -Infinity : topY + cy * viewCellSize - shw;
+                                    const bandBot = cy === rows - 1 ? Infinity : topY + (cy + 1) * viewCellSize + shw;
+                                    let t0 = (bandTop - sy0) / sdy;
+                                    let t1 = (bandBot - sy0) / sdy;
+                                    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+                                    if (t0 < 0) t0 = 0; else if (t0 > 1) t0 = 1;
+                                    if (t1 < 0) t1 = 0; else if (t1 > 1) t1 = 1;
+                                    const xa = sx0 + sdx * t0;
+                                    const xb = sx0 + sdx * t1;
+                                    rowMinX = (xa < xb ? xa : xb) - shw;
+                                    rowMaxX = (xa > xb ? xa : xb) + shw;
+                                }
+                                let cx0 = (rowMinX - leftX) >> VIEW_CELL_SHIFT;
+                                let cx1 = (rowMaxX - leftX) >> VIEW_CELL_SHIFT;
+                                if (cx0 < 0) cx0 = 0; else if (cx0 >= cols) cx0 = cols - 1;
+                                if (cx1 < 0) cx1 = 0; else if (cx1 >= cols) cx1 = cols - 1;
+                                const rowBase = cy * cols;
+                                for (let cx = cx0; cx <= cx1; ++cx) {
+                                    const key = rowBase + cx;
+                                    let cell = viewGridCells[key];
+                                    if (cell === undefined) {
+                                        cell = [id];
+                                        viewGridCells[key] = cell;
+                                        viewGridActive[activeCellCount++] = key;
+                                    } else {
+                                        if (cell.length === 0) {
+                                            viewGridActive[activeCellCount++] = key;
+                                        }
+                                        cell.push(id);
+                                    }
+                                }
+                            }
+                        } else {
+                            let cx0 = (minX - leftX) >> VIEW_CELL_SHIFT;
+                            let cx1 = (maxX - leftX) >> VIEW_CELL_SHIFT;
+                            if (cx0 < 0) cx0 = 0; else if (cx0 >= cols) cx0 = cols - 1;
+                            if (cx1 < 0) cx1 = 0; else if (cx1 >= cols) cx1 = cols - 1;
+                            for (let cy = cy0; cy <= cy1; ++cy) {
+                                const rowBase = cy * cols;
+                                for (let cx = cx0; cx <= cx1; ++cx) {
+                                    const key = rowBase + cx;
+                                    let cell = viewGridCells[key];
+                                    if (cell === undefined) {
+                                        cell = [id];
+                                        viewGridCells[key] = cell;
+                                        viewGridActive[activeCellCount++] = key;
+                                    } else {
+                                        if (cell.length === 0) {
+                                            viewGridActive[activeCellCount++] = key;
+                                        }
+                                        cell.push(id);
+                                    }
+                                }
                             }
                         }
                     }
@@ -397,14 +491,24 @@ export default class EntityManager {
 
     private readonly hullContacts: { tank: LivingEntity; mob: HullTarget }[] = [];
     private readonly shieldContacts: { shield: ShieldEntity; body: LivingEntity }[] = [];
+    /** A hull and its plates are one body: together they settle with a mob once a tick. */
+    private readonly settledHulls = new Set<number>();
     /** HashGrid already deduplicates pairs. Keep the two references inline, without a pair object. */
     private readonly mobContacts: Mob[] = [];
+    private readonly roundContacts: (TankBody | Mob)[] = [];
     private readonly contactSweep = { hit: false, start: { x: 0, y: 0 }, closest: { x: 0, y: 0 } };
+
+    private settleHull(tank: LivingEntity, mob: HullTarget, cover?: ShieldEntity) {
+        const pair = tank.id * 0x10000 + mob.id;
+        if (this.settledHulls.has(pair)) return;
+        this.settledHulls.add(pair);
+        LivingEntity.handleCollision(tank, mob, true, cover);
+    }
 
     public handleCollision = (entityA: ObjectEntity, entityB: ObjectEntity) => {
         const mob = hullMob(entityA, entityB);
         const sweep = this.contactSweep;
-        if (!ObjectEntity.isColliding(entityA, entityB, mob ? catalog.contact.gap : 0, sweep)) return;
+        if (!ObjectEntity.isColliding(entityA, entityB, 0, sweep)) return;
         // A hull or plate can protrude through a dome even when neither centre crosses it.
         const grid = this.game.arena.domeGrid;
         if (grid) {
@@ -414,12 +518,15 @@ export default class EntityManager {
         if (mob) {
             const tank = (mob === entityA ? entityB : entityA) as TankBody;
             if (tank.isPhased()) return;
+            // isColliding includes tangency. A hull hit needs overlap, including on a swept pass.
+            const p = tank.positionData.values, q = sweep.hit ? sweep.closest : mob.positionData.values;
+            if ((p.x - q.x) ** 2 + (p.y - q.y) ** 2 >= (tank.physicsData.values.size + mob.physicsData.values.size) ** 2) return;
             if (!sweep.hit && !tank.dash?.running && !tank.isKitDashing()) this.hullContacts.push({ tank, mob });
             if (!mob.isPhased()) {
                 // Preserve a plate contact at the end too, regardless of grid pair order.
                 const cover = (sweep.hit ? tank.solidAgainst(mob, sweep.closest) : undefined) ?? tank.solidAgainst(mob);
                 if (!cover && "onTankContact" in mob) mob.onTankContact(tank);
-                if (contactDue(tank, mob)) LivingEntity.handleCollision(entityA as LivingEntity, entityB as LivingEntity, true, cover);
+                this.settleHull(tank, mob, cover);
             }
             return;
         }
@@ -429,7 +536,8 @@ export default class EntityManager {
             if (shield.isShield() && !body.isProjectile()) {
                 const { ownerTank } = shield, target = hullMob(ownerTank, body);
                 this.shieldContacts.push({ shield, body });
-                if (!target || contactDue(ownerTank, target)) LivingEntity.handleCollision(ownerTank, body, !!target, shield);
+                if (target) this.settleHull(ownerTank, target, shield);
+                else LivingEntity.handleCollision(ownerTank, body, false, shield);
                 return;
             }
         }
@@ -448,12 +556,22 @@ export default class EntityManager {
         // resolve the shield first (TankBody has a lower entity ID than its shields in HashGrid).
         if (LivingEntity.isLive(entityA) && LivingEntity.isLive(entityB)) {
             const start = sweep.hit ? sweep.start : undefined;
-            if ((entityB.isProjectileFlag || start && entityB.isProjectile()) &&
+            const tank = entityA.entityTags & EntityTags.isTank ? entityA : entityB.entityTags & EntityTags.isTank ? entityB : undefined;
+            const other = tank === entityA ? entityB : entityA;
+            const round = tank && (other.entityTags & EntityTags.isMob) && other.isProjectile() ? other as Mob : undefined;
+            if (round && tank?.isPhased()) return;
+            if ((entityB === round || entityB.isProjectileFlag || start && entityB.isProjectile()) &&
                 (entityA.plates?.tryInterceptBeforeHull(entityB, entityA.game.tick, start) || entityA.shieldProvider?.tryInterceptBeforeHull(entityB, entityA.game.tick, start))) {
                 return;
             }
-            if ((entityA.isProjectileFlag || start && entityA.isProjectile()) &&
+            if ((entityA === round || entityA.isProjectileFlag || start && entityA.isProjectile()) &&
                 (entityB.plates?.tryInterceptBeforeHull(entityA, entityB.game.tick, start) || entityB.shieldProvider?.tryInterceptBeforeHull(entityA, entityB.game.tick, start))) {
+                return;
+            }
+            if (tank && round) {
+                LivingEntity.handleCollision(entityA, entityB);
+                // Only a successful single hit deletes the round here. Check before testing another pair.
+                if (!sweep.hit && (!round.isSingleHit || !round.hash)) this.roundContacts.push(tank as TankBody, round);
                 return;
             }
         }
@@ -524,7 +642,7 @@ export default class EntityManager {
                 }
                 const body = entity as ObjectEntity;
                 if (body.entityTags & (EntityTags.isTank | EntityTags.isMob)) this.contactBodies.push(body);
-                this.collisionManager.insert(body);
+                if (body.inCollisionGrid) this.collisionManager.insert(body);
             }
         }
     }
@@ -647,6 +765,10 @@ export default class EntityManager {
         // A hull can displace one attacker into another; settle the mob pairs last.
         for (const { tank, mob } of this.hullContacts) resolveHullContact(tank, mob);
         this.hullContacts.length = 0;
+        this.settledHulls.clear();
+        const rounds = this.roundContacts;
+        for (let i = 0; i < rounds.length; i += 2) resolveRoundContact(rounds[i] as TankBody, rounds[i + 1] as Mob);
+        rounds.length = 0;
         for (const { shield, body } of this.shieldContacts) resolveShieldContact(shield, body);
         this.shieldContacts.length = 0;
         const pairs = this.mobContacts;

@@ -177,7 +177,7 @@ export const CondorKit: CoreKit = {
 
                 markResonant(owner, target, tick);
 
-                const mobMul = (target.entityTags & EntityTags.isMob) !== 0 ? mobDamageFactor : 1;
+                const mobMul = target.takesMobDamage() ? mobDamageFactor : 1;
                 let rawDamage = rawBase * mobMul * owner.damageFactor(target, "skill") * target.damageReduction;
                 const elemHit = rawDamage > 0 && target.canReceiveElements()
                     ? evaluateElementHit(owner, target, tick, {

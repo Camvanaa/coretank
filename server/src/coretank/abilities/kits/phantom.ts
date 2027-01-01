@@ -304,7 +304,7 @@ export class PhantomDecoy extends Deployable {
             if (!Entity.exists(target) || target.deletionAnimation || target.healthData.values.health <= 0.0001) {
                 continue;
             }
-            const mobFactor = (target.entityTags & EntityTags.isMob) !== 0 ? this.mobDamageFactor : 1;
+            const mobFactor = target.takesMobDamage() ? this.mobDamageFactor : 1;
             let rawDamage = rawBase * mobFactor * owner.damageFactor(target, "skill") * target.damageReduction;
             const elemHit =
                 rawDamage > 0 && target.canReceiveElements()
