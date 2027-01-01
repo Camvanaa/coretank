@@ -18,7 +18,7 @@
 
 import GameServer from "../Game";
 
-import ObjectEntity, { type EntityViewBounds } from "../Entity/Object";
+import ObjectEntity, { type ContactSweep, type EntityViewBounds } from "../Entity/Object";
 import LivingEntity from "../Entity/Live";
 import type TankBody from "../Entity/Tank/TankBody";
 import type { IceCable } from "../Entity/Tank/Projectile/IceAnchor";
@@ -26,8 +26,9 @@ import type { IceCable } from "../Entity/Tank/Projectile/IceAnchor";
 import CollisionManager from "../Physics/CollisionManager";
 import HashGrid from "../Physics/HashGrid";
 import { canHitWalls, resolveSolidWalls } from "../Physics/SolidWalls";
-import { hullMob, resolveHullContact, resolveMobContact, resolveRoundContact, resolveShieldContact, type HullTarget } from "../Physics/HullContact";
+import { hullMob, resolveHullContact, resolveMobContact, resolveRoundContact, resolveShieldContact, resolvePlateRebound, type HullTarget } from "../Physics/HullContact";
 import type { ShieldEntity } from "../coretank/shields/ShieldBase";
+import { RoundPath, type RoundRebound } from "../coretank/shields/RoundPath";
 import { clearElementWorld, tickElementWorld } from "../coretank/elementCombat";
 import { hasElementSyncState } from "../coretank/elementPacket";
 import { flushMobCritPopups } from "../coretank/sandbox/TargetDummy";
@@ -496,7 +497,21 @@ export default class EntityManager {
     /** HashGrid already deduplicates pairs. Keep the two references inline, without a pair object. */
     private readonly mobContacts: Mob[] = [];
     private readonly roundContacts: (TankBody | Mob)[] = [];
-    private readonly contactSweep = { hit: false, start: { x: 0, y: 0 }, closest: { x: 0, y: 0 } };
+    private readonly paths = new Map<Mob, RoundPath>();
+    private readonly rebounds: RoundRebound[] = [];
+    private readonly contactSweep: ContactSweep = { hit: false, start: { x: 0, y: 0 }, closest: { x: 0, y: 0 } };
+
+    private roundPath(round: Mob) {
+        let path = this.paths.get(round);
+        if (!path) this.paths.set(round, path = new RoundPath(round));
+        return path;
+    }
+
+    private hitHull = (tank: LivingEntity, round: Mob, swept: boolean) => {
+        LivingEntity.handleCollision(tank, round);
+        // A single-hit payload is consumed only when the path to the hull is clear.
+        if (!swept && !round.diveTarget && (!round.isSingleHit || !round.hash)) this.roundContacts.push(tank as TankBody, round);
+    };
 
     private settleHull(tank: LivingEntity, mob: HullTarget, cover?: ShieldEntity) {
         const pair = tank.id * 0x10000 + mob.id;
@@ -533,6 +548,10 @@ export default class EntityManager {
         // A steel shield keeps bodies out as the hull does, and stands in for it
         if (entityA.hasCustomNarrowPhase || entityB.hasCustomNarrowPhase) {
             const shield = (entityA.hasCustomNarrowPhase ? entityA : entityB) as ShieldEntity, body = (entityA.hasCustomNarrowPhase ? entityB : entityA) as LivingEntity;
+            if (sweep.shieldHit) {
+                this.roundPath(body as Mob).addShield(shield, sweep.shieldHit);
+                return;
+            }
             if (shield.isShield() && !body.isProjectile()) {
                 const { ownerTank } = shield, target = hullMob(ownerTank, body);
                 this.shieldContacts.push({ shield, body });
@@ -552,26 +571,23 @@ export default class EntityManager {
             return;
         }
 
-        // When an enemy projectile reaches a shielded tank on the same tick it overlaps an active shield,
-        // resolve the shield first (TankBody has a lower entity ID than its shields in HashGrid).
+        // The grid reports each plate exactly once. Defer mob rounds until all contacts are known;
+        // only player shots need the older pre-hull absorption pass.
         if (LivingEntity.isLive(entityA) && LivingEntity.isLive(entityB)) {
             const start = sweep.hit ? sweep.start : undefined;
             const tank = entityA.entityTags & EntityTags.isTank ? entityA : entityB.entityTags & EntityTags.isTank ? entityB : undefined;
             const other = tank === entityA ? entityB : entityA;
             const round = tank && (other.entityTags & EntityTags.isMob) && other.isProjectile() ? other as Mob : undefined;
-            if (round && tank?.isPhased()) return;
-            if ((entityB === round || entityB.isProjectileFlag || start && entityB.isProjectile()) &&
+            if (tank && round) {
+                if (!tank.isPhased()) this.roundPath(round).addHull(tank, sweep.hit);
+                return;
+            }
+            if ((entityB.isProjectileFlag || start && entityB.isProjectile()) &&
                 (entityA.plates?.tryInterceptBeforeHull(entityB, entityA.game.tick, start) || entityA.shieldProvider?.tryInterceptBeforeHull(entityB, entityA.game.tick, start))) {
                 return;
             }
-            if ((entityA === round || entityA.isProjectileFlag || start && entityA.isProjectile()) &&
+            if ((entityA.isProjectileFlag || start && entityA.isProjectile()) &&
                 (entityB.plates?.tryInterceptBeforeHull(entityA, entityB.game.tick, start) || entityB.shieldProvider?.tryInterceptBeforeHull(entityA, entityB.game.tick, start))) {
-                return;
-            }
-            if (tank && round) {
-                LivingEntity.handleCollision(entityA, entityB);
-                // Only a successful single hit deletes the round here. Check before testing another pair.
-                if (!sweep.hit && (!round.isSingleHit || !round.hash)) this.roundContacts.push(tank as TankBody, round);
                 return;
             }
         }
@@ -761,11 +777,18 @@ export default class EntityManager {
         for (const id of this.cameras) (this.inner[id] as CameraEntity).prepareDash(tick);
         for (const area of this.weaponAreas) area.beforeContacts(tick);
         this.collisionManager.forEachCollisionPair(this.handleCollision, true);
+        for (const path of this.paths.values()) {
+            const rebound = path.settle(this.hitHull);
+            if (rebound) this.rebounds.push(rebound);
+        }
+        this.paths.clear();
         // Finish testing every pair at its original position before separating any hulls.
         // A hull can displace one attacker into another; settle the mob pairs last.
         for (const { tank, mob } of this.hullContacts) resolveHullContact(tank, mob);
         this.hullContacts.length = 0;
         this.settledHulls.clear();
+        for (const hit of this.rebounds) resolvePlateRebound(hit);
+        this.rebounds.length = 0;
         const rounds = this.roundContacts;
         for (let i = 0; i < rounds.length; i += 2) resolveRoundContact(rounds[i] as TankBody, rounds[i + 1] as Mob);
         rounds.length = 0;

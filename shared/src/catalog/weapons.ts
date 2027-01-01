@@ -1079,8 +1079,8 @@ const profiles: readonly WeaponProfile[] = [
         id: "shieldplate",
         name: { zh: "盾牌", en: "Shield Plate" },
         description: {
-            zh: "不攻击。在挂点方向张开弧形钢板，挡住子弹、无人机和爆炸，也能挡住并推开敌人。损毁后停用 {plate.restSec} 秒；{plate.delaySec} 秒没有受击后，每秒恢复 {plate.regen}% 耐久。两块盾牌重叠的部分只有较强的一块有效。",
-            en: "Does not shoot. An arc of steel on the side of its mount stops shots, drones and explosions, and keeps enemies out and pushes them away. Broken, it is gone for {plate.restSec}s; not hit for {plate.delaySec}s, it recovers {plate.regen}% of its health every second. Where two overlap, only the stronger one stands.",
+            zh: "弧形钢板拦截弹体和无人机，抵挡爆炸并推开敌人。多块盾牌可同时拦截同一枚怪物弹体，拦截伤害随剩余耐久等比例降低。损毁后停用 {plate.restSec} 秒。连续 {plate.delaySec} 秒未受击后，每秒恢复 {plate.regen}% 耐久。",
+            en: "An arc of steel intercepts shots and drones, blocks blasts and pushes enemies away. Overlapping plates can hit the same monster projectile. Each deals damage in proportion to its remaining HP. Rebuilds in {plate.restSec}s. After {plate.delaySec}s without a hit, restores {plate.regen}% HP per second.",
         },
         prototype: "—",
         kind: "shield",

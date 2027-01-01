@@ -1,7 +1,6 @@
 import type { CoreId } from "../catalog/cores";
 import { WEAPON_BY_ID, atRarity, type BarrelLayerDef, type BarrelPartDef, type PlateParams, type WeaponDef, type WeaponRarityDef } from "../catalog/weapons";
 import type { LoadoutWeapon } from "./schema";
-import { expedition } from "../catalog/multipliers";
 
 export const BASE_BODY_RADIUS = 50;
 export const TURRET_RING_RATIO = 0.8;
@@ -142,28 +141,12 @@ export interface PlateSector {
     readonly centerDeg: number;
     readonly halfDeg: number;
 }
-/** Less than this is not worth a plate. */
-const MIN_PLATE_DEG = 10;
-
-/** Where the Shield Plates of a loadout stand. The strongest comes first, and each weaker one only covers what is left of its arc. */
-export function computePlateSectors(weapons: readonly LoadoutWeapon[], mode = expedition): PlateSector[] {
-    const plates = weapons.flatMap(({ kind, rarity, mount }, weaponIndex) => {
-        const def = WEAPON_BY_ID[kind], health = def?.rarities[rarity]?.health;
-        return def?.plate && health && mount !== undefined ? [{ weaponIndex, mount, health: health * mode.plate[rarity], half: def.plate.halfArcDeg }] : [];
+/** Each mount keeps its entire arc, including the part covered by another plate. */
+export function computePlateSectors(weapons: readonly LoadoutWeapon[]): PlateSector[] {
+    return weapons.flatMap(({ kind, mount }, weaponIndex) => {
+        const plate = WEAPON_BY_ID[kind]?.plate;
+        return plate && mount !== undefined ? [{ weaponIndex, centerDeg: mount, halfDeg: plate.halfArcDeg }] : [];
     });
-    const placed: PlateSector[] = [];
-    for (const { weaponIndex, mount, half } of plates.sort((a, b) => b.health - a.health || a.weaponIndex - b.weaponIndex)) {
-        let from = -half, to = half;
-        for (const { centerDeg, halfDeg } of placed) {
-            const middle = normalizeSignedAngleDeg(centerDeg - mount), start = middle - halfDeg, end = middle + halfDeg;
-            if (end <= from || start >= to) continue;
-            // Of the two parts that are left, the larger one
-            if (start - from > to - end) to = start;
-            else from = Math.min(to, end);
-        }
-        if (to - from >= MIN_PLATE_DEG) placed.push({ weaponIndex, centerDeg: mount + (from + to) / 2, halfDeg: (to - from) / 2 });
-    }
-    return placed;
 }
 
 /** The arm that carries a Shield Plate, straight outwards from the tank: how far away its middle is, its length and width. */

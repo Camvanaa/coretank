@@ -1099,6 +1099,7 @@ export const en: Readonly<Record<MessageKey, string>> = {
     "hangar.statReload": "Reload",
     "hangar.statRadius": "Radius",
     "hangar.statPlate": "Plate health",
+    "hangar.statPlateIntercept": "Interception at full HP",
     "hangar.statPlateArc": "Arc",
     "hangar.statPlateRest": "Gone when broken",
     "hangar.statBodyBonus": "Ramming damage",

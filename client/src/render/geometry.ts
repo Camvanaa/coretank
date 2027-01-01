@@ -473,7 +473,7 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
     const bodySize = BASE_BODY_RADIUS * core.sizeMul;
     const parts: PreviewPart[] = [];
     let postAddon: string | null = null;
-    const sectors = computePlateSectors(build.weapons, combatMode);
+    const sectors = computePlateSectors(build.weapons);
 
     for (const [weaponIndex, weapon] of build.weapons.entries()) {
         const def = WEAPON_BY_ID[weapon.kind];
@@ -813,4 +813,3 @@ export class TankSpriteCache {
         this.sprites = new WeakMap();
     }
 }
-import { combatMode } from "../combat";

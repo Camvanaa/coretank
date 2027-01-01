@@ -1094,6 +1094,7 @@ export const zhCN = {
     "hangar.statReload": "装填",
     "hangar.statRadius": "半径",
     "hangar.statPlate": "盾牌耐久",
+    "hangar.statPlateIntercept": "满耐久拦截伤害",
     "hangar.statPlateArc": "弧度",
     "hangar.statPlateRest": "损毁后停用",
     "hangar.statBodyBonus": "撞击伤害",

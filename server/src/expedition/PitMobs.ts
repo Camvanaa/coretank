@@ -5,13 +5,14 @@ import type { Point } from "../../../shared/src/wallOutline";
 import { alongLine, livingInCircle } from "../coretank/abilities/area";
 import { applyElementTouch } from "../coretank/elementCombat";
 import { pastShields } from "../coretank/shields";
+import { RoundPath } from "../coretank/shields/RoundPath";
 import type LivingEntity from "../Entity/Live";
 import type { ReceiveDamageOptions } from "../Entity/Live";
 import type { CombatActorRef } from "../coretank/damage";
 import type ObjectEntity from "../Entity/Object";
 import type TankBody from "../Entity/Tank/TankBody";
 import { EntityTags } from "../Const/Enums";
-import { resolveRoundContact } from "../Physics/HullContact";
+import { resolvePlateRebound, resolveRoundContact } from "../Physics/HullContact";
 import { freeWay, wallsBetween } from "../Physics/SolidWalls";
 import type { Fields } from "./Fields";
 import { Mark } from "./Ground";
@@ -380,12 +381,17 @@ export class Bolt extends Fighter {
         this.move(angle, Math.min(length,this.boltSpeed));
     }
     public override shouldCollideWith(other: ObjectEntity) {
-        return !(other instanceof Mob || this.zone.targets.includes(other as LivingEntity));
+        if (this.isSingleHit) return super.shouldCollideWith(other);
+        // Launched bolts settle the path in act(), including plates; slabs still use the grid.
+        return !(other instanceof Mob || other.isShield() && !other.isCover() || this.zone.targets.includes(other as LivingEntity));
     }
     protected override act() {
         const { x,y,angle } = this.at;
         this.left -= distance(this.from, this.at);
+        const path = new RoundPath(this);
         for (const tank of this.zone.targets.slice()) {
+            if (!alive(tank) || tank.isPhased()) continue;
+            if (tank.plates || tank.shieldProvider) path.addShields(tank, this.from);
             const p = tank.positionData.values;
             const width = this.physicsData.size + (this.volley ? 0 : tank.physicsData.size);
             if (this.struck.has(tank) || alongLine(this.from.x,this.from.y,x,y,p.x,p.y).away > width) continue;
@@ -395,14 +401,21 @@ export class Bolt extends Fighter {
                 if (along<0 || along>length || Math.abs(dy*c-dx*s)>width || !this.clearPath(this.from,p)) continue;
             }
             if (!this.canStrike(tank,this.volley ? this.from : this.at)) continue;
-            this.struck.add(tank);
             if (!this.volley && !this.sees(p)) continue;
-            const damage = this.getShieldThreatBase();
-            const passed = pastShields(tank, this, damage, this.volley ? this.from : undefined);
-            this.hurt(tank, damage * passed);
-            if (passed && (tank.entityTags & EntityTags.isTank)) resolveRoundContact(tank as TankBody, this, this.from);
+            path.addHull(tank, true, this.from, this.volley ? 0 : tank.physicsData.size);
         }
+        const rebound = path.settle(tank => {
+            this.struck.add(tank);
+            this.hurt(tank, this.getShieldThreatBase());
+            if (tank.entityTags & EntityTags.isTank) resolveRoundContact(tank as TankBody, this, this.from);
+        });
+        if (!alive(this)) return;
         if (this.left <= .001) return this.destroy(false);
+        if (rebound) {
+            resolvePlateRebound(rebound);
+            this.from = { x: this.at.x, y: this.at.y };
+            return;
+        }
         this.from = { x,y };
         this.move(angle, Math.min(this.left,this.boltSpeed));
     }

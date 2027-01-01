@@ -42,8 +42,8 @@ import { Inputs } from "../AI";
 import { ArenaState } from "../../Native/Arena";
 import { AccessLevel } from "../../config";
 import {
-    DEFAULT_TANK_LEVEL, SERVER_NOTIFICATION_IDS, SERVER_TPS, clampCoreTemper, dashExitScale, dashPace, firePoints, highestBarrel, loadoutFP, modelFactor, pvp, tankMaxHealth, tankRamDamage,
-    temperBaseDpBonus, temperBonus, temperCombatScale, temperCooldownScale, temperHpScale, temperPassiveScale,
+    DEFAULT_TANK_LEVEL, SERVER_NOTIFICATION_IDS, SERVER_TPS, clampCoreTemper, dashExitScale, dashPace, firePoints, highestBarrel, hullRarity, loadoutFP, modelFactor, pvp, tankMaxHealth, tankRamDamage,
+    temperBaseDpBonus, temperBonus, temperCombatScale, temperCooldownScale, temperHpScale, temperPassiveScale, temperPlateSkill,
     WEAPON_BY_ID, TetherKind, VisualEventKind, type ActiveSkillDef, type CompactLoadout, type CoreDef, type CoreId, type CoreTemperLevel, type PassiveSkillDef, type Rarity, type TankModel,
 } from "../../../../shared/src";
 import { dashEndpoint, resolveSolidWalls } from "../../Physics/SolidWalls";
@@ -459,6 +459,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         }
         const built = buildTankFromLoadout(loadout, this.multipliers);
         this.skillRarity = highestBarrel(loadout.weapons);
+        this.plateRarity = hullRarity(loadout.weapons);
         this.skillDamage = this.multipliers.skillDamage[this.skillRarity];
         if (!remount) {
             this.stillSince = this.equippedTick = this.game.tick;
@@ -589,6 +590,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     private scalePassiveForTemper(core: CoreDef, skill: PassiveSkillDef): PassiveSkillDef {
+        if (core.id === "shell" || core.id === "condor") return temperPlateSkill(core.id, skill, this.coreTemper, this.isPvpMode());
         const scale = temperPassiveScale(this.coreTemper, this.isPvpMode());
         if (scale === 1) return skill;
         const params = { ...skill.params };
@@ -608,7 +610,6 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             case "typhon": mul("maxShield"); mul("regenPerSec"); break;
             case "pathfinder": mul("suppressionRatio", 0.75); break;
             case "mender": mul("reviveHealthRatio", 1); break;
-            case "shell": mul("plateHealth"); break;
             case "ammit": mul("bulletDamageFactor"); mul("slowPerStack", 0.3); break;
             case "bagliore": mul("damageBonusPerStack"); break;
             case "ravana": mul("cooldownTrimSec"); break;
@@ -616,7 +617,6 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             case "siren": mul("damagePerStack"); mul("elemPiercePerStack"); break;
             case "scorpion": mul("exposeDamageBonus"); mul("exposeCritChance"); break;
             case "nuo": mul("reloadBonus"); mul("summonHarmonyShare", 1); break;
-            case "condor": mul("plateHealth"); mul("breakHealRatio", 0.5); break;
             case "mauler":
                 params.delayShare = this.temperVal(skill.params.delayShare ?? 0.6, 0.68, 5);
                 mul("eraseRatio", 0.9);
@@ -642,6 +642,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     public skillDamage = 1;
     public skillRarity: Rarity = 0;
+    public plateRarity: Rarity = 0;
     public skillHealth = 1;
     /** Ramming damage against non-projectile targets; `damagePerTick` keeps projectile wear unchanged. */
     public ramDamage = 5;

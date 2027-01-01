@@ -30,7 +30,7 @@ const MAX_ENTITY_COUNT = 4096;
 const SLOT_NO_OWN_TEAM = 1;
 const SLOT_ZERO_SIDES = 2;
 const HOT_CELL_THRESHOLD = 48;
-// Scripted landings and recalls write positions directly. Even a Pursuit dash peaks at 121.875.
+// Scripted landings and recalls write body positions directly. A rebounding round can travel farther.
 const MAX_CONTACT_STEP = 160;
 
 
@@ -207,7 +207,7 @@ export default class HashGrid implements CollisionManager {
         let bottomY = (y0 + halfHeight) >> CELL_SHIFT;
         if (entity.contactStartX !== undefined && entity.contactStartY !== undefined) {
             const dx = pos.x - entity.contactStartX, dy = pos.y - entity.contactStartY;
-            if (dx * dx + dy * dy > MAX_CONTACT_STEP * MAX_CONTACT_STEP) {
+            if (dx * dx + dy * dy > MAX_CONTACT_STEP * MAX_CONTACT_STEP && !entity.isProjectile()) {
                 entity.resetContactStart();
             } else {
                 const x1 = entity.contactStartX - this.gameLeftX;

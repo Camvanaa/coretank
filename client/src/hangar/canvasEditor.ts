@@ -421,7 +421,7 @@ export class HangarCanvasEditor {
         const sizeMul = core?.sizeMul ?? 1;
         const r0 = BASE_BODY_RADIUS * sizeMul;
         const out: BarrelHitGeometry[] = [];
-        const sectors = computePlateSectors(state.weapons, combatMode);
+        const sectors = computePlateSectors(state.weapons);
 
         for (let i = 0; i < state.weapons.length; i++) {
             const w = state.weapons[i];
@@ -1496,4 +1496,3 @@ export class HangarCanvasEditor {
         this.el.removeEventListener("contextmenu", this.onContextMenu);
     }
 }
-import { combatMode } from "../combat";

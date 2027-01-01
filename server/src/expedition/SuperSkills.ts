@@ -757,13 +757,9 @@ class Hive extends SuperSkill {
             spots.push(p);
             drone.lasts(life);
             drone.sweep(true);
+            drone.diveTarget = target;
             drone.orders = () => {
                 if (!alive(target) || !this.zone.targets.includes(target) || !drone.clearPath(at(drone),at(target))) return drone.halt();
-                if (distance(at(drone),at(target)) <= drone.physicsData.size + target.physicsData.size) {
-                    const damage = catalog.species.drone.damage * catalog.damage[drone.rarity] * Math.min(drone.maxDamageMultiplier,target.maxDamageMultiplier);
-                    drone.blow(target,damage);
-                    return drone.destroy(false);
-                }
                 drone.move(drone.positionData.angle = drone.aim(target),speed);
             };
             drone.orders();
@@ -2175,14 +2171,13 @@ class Summoner extends SuperSkill {
             if (!cube) continue;
             cube.physicsData.flags |= PhysicsFlags.noOwnTeamCollision;
             cube.positionData.angle = line.angle;
+            // Advance from the current position so a plate can knock a cube off its marked path.
             cube.orders = () => {
-                const d = Math.min((this.now-start)*speed,line.length);
-                const p = offset(line.from,line.angle,d), r = cube.physicsData.size;
-                if (!cube.clearPath(at(cube),p) || this.blocked(p,r,true)) return cube.destroy(false);
-                cube.halt();
-                cube.positionData.x = p.x;
-                cube.positionData.y = p.y;
-                if (d>=line.length) cube.destroy(false);
+                const left = line.length - (this.now-start)*speed;
+                if (left <= 0) return cube.destroy(false);
+                cube.move(line.angle, speed, left);
+                const p = at(cube), next = { x: p.x + cube.velocity.x, y: p.y + cube.velocity.y };
+                if (!cube.clearPath(p,next) || this.blocked(next,cube.physicsData.size,true)) cube.destroy(false);
             };
         }
         return false;

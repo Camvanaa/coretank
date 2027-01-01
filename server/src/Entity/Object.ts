@@ -23,12 +23,14 @@ import Vector, { type VectorAbstract } from "../Physics/Vector";
 import { PhysicsGroup, PositionGroup, RelationsGroup, StyleGroup } from "../Native/FieldGroups";
 import { Entity } from "../Native/Entity";
 import { PositionFlags, PhysicsFlags, EntityTags } from "../Const/Enums";
+import type { RoundImpact } from "../coretank/shields/geometry";
 
 /** Mob positions in the tank's current frame, reused across collision pairs. */
-interface ContactSweep {
+export interface ContactSweep {
     hit: boolean;
     start: VectorAbstract;
     closest: VectorAbstract;
+    shieldHit?: RoundImpact;
 }
 
 /** View-culling geometry for entities whose visual footprint is not a circle of radius `size` around `(x, y)`. */
@@ -124,7 +126,7 @@ export default class ObjectEntity extends Entity {
     /** Entity bit flag tags. */
     public entityTags: number = 0;
 
-    // Only tanks and mobs acquire a start, after their first collision pass.
+    // The collision grid includes travel by tanks, their shields and mobs.
     declare contactStartX?: number;
     declare contactStartY?: number;
 
@@ -265,7 +267,7 @@ export default class ObjectEntity extends Entity {
     }
 
     /** Optional narrow-phase collision override (used by rotated OBB / circular Arc shields). Return null for default geometry. */
-    public customIsCollidingWith(_other: ObjectEntity): boolean | null {
+    public customIsCollidingWith(_other: ObjectEntity, _sweep?: ContactSweep): boolean | null {
         return null;
     }
 
@@ -340,7 +342,10 @@ export default class ObjectEntity extends Entity {
 
     /** Whether or not two objects are touching */
     public static isColliding(objA: ObjectEntity, objB: ObjectEntity, gap = 0, sweep?: ContactSweep): boolean {
-        if (sweep) sweep.hit = false;
+        if (sweep) {
+            sweep.hit = false;
+            sweep.shieldHit = undefined;
+        }
         if (objA === objB) return false;
         if (objA.hash === 0 || objB.hash === 0) return false;
         if (!objA.isPhysical || !objB.isPhysical) return false;
@@ -423,11 +428,11 @@ export default class ObjectEntity extends Entity {
 
         // Custom narrow-phase geometry (e.g. rotated OBB & circular Arc shields)
         if (objA.hasCustomNarrowPhase) {
-            const customA = objA.customIsCollidingWith(objB);
+            const customA = objA.customIsCollidingWith(objB, sweep);
             if (customA !== null) return customA;
         }
         if (objB.hasCustomNarrowPhase) {
-            const customB = objB.customIsCollidingWith(objA);
+            const customB = objB.customIsCollidingWith(objA, sweep);
             if (customB !== null) return customB;
         }
 

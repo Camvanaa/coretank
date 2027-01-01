@@ -1002,8 +1002,8 @@ export const CORES: readonly CoreDef[] = [
             id: "shell_physical_shields",
             name: { zh: "物理护盾", en: "Physical Shields" },
             description: {
-                zh: "车身周围 {plateCount} 块首尾相接的物理护盾板（每块 {plateHealth} 生命）抵挡各方向敌方弹体；每块被毁后独立 {plateRebuildSec} 秒重建，原子爆炸可立即重建全部。",
-                en: "{plateCount} interlocking physical shield plates ({plateHealth} HP each) ring your hull to block incoming projectiles from every direction; each destroyed plate rebuilds independently after {plateRebuildSec}s or immediately on Atom blast.",
+                zh: "车身周围有 {plateCount} 块护盾板，每块耐久 {plateHealth}。多块可同时拦截同一枚怪物弹体，拦截伤害随剩余耐久等比例降低。每块损毁后独立重建，耗时 {plateRebuildSec} 秒。原子爆炸立即重建全部护盾板。",
+                en: "{plateCount} plates surround your hull with {plateHealth} HP each. Multiple plates can hit the same monster projectile, each dealing damage in proportion to its remaining HP. Each plate rebuilds in {plateRebuildSec}s. Atom rebuilds all plates immediately.",
             },
             effects: [],
             params: {
@@ -1661,8 +1661,8 @@ export const CORES: readonly CoreDef[] = [
             id: "condor_plates",
             name: { zh: "分段相位甲片", en: "Segmented Acoustic Plates" },
             description: {
-                zh: "车身四周环绕 {plateCount} 块弧形声学护盾（每块 {plateHealth} 生命，碎裂后独立 {plateRebuildSec} 秒重建）；每块护盾被敌方击碎时阻断当次溢出伤害，立即回复 {breakHealRatio%} 最大生命并获得 {breakSpeedSec} 秒 +{breakSpeedBonus%} 加速。",
-                en: "{plateCount} curved quadrant acoustic shields ({plateHealth} HP each, {plateRebuildSec}s independent rebuild) ring your hull; each enemy-shattered shield blocks overflow damage, restores {breakHealRatio%} max HP, and grants +{breakSpeedBonus%} speed for {breakSpeedSec}s.",
+                zh: "车身周围有 {plateCount} 块弧形甲片，每块耐久 {plateHealth}。各片按剩余耐久比例对怪物弹体造成拦截伤害。击碎甲片的弹体必定消失。每碎一片，阻断本次溢出伤害，回复 {breakHealRatio%} 最大生命，移速提高 {breakSpeedBonus%}，持续 {breakSpeedSec} 秒。每片独立重建，耗时 {plateRebuildSec} 秒。",
+                en: "{plateCount} curved plates surround your hull with {plateHealth} HP each. Each damages monster projectiles in proportion to its remaining HP. A projectile that breaks a plate is always destroyed. Each broken plate blocks overflow, restores {breakHealRatio%} max HP and grants +{breakSpeedBonus%} speed for {breakSpeedSec}s. Plates rebuild individually in {plateRebuildSec}s.",
             },
             effects: ["speed"],
             params: {

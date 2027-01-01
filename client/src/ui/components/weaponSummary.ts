@@ -5,6 +5,7 @@ import {
     WEAPON_BY_ID,
     atRarity,
     computeWeaponStats,
+    plateInterceptDamage,
     type Rarity,
     type WeaponComputedStats,
     type WeaponDef,
@@ -123,6 +124,7 @@ export function weaponLines(def: WeaponDef, stats: WeaponComputedStats): WeaponL
     if (stats.bodyDamageBonus) add("ram", t("hangar.statBodyBonus"), `+${amount(stats.bodyDamageBonus)}`, DAMAGE);
     if (def.plate) {
         add("plate", t("hangar.statPlate"), amount(stats.plateHealth ?? 0), ICE);
+        add("shot", t("hangar.statPlateIntercept"), amount(plateInterceptDamage("shieldplate", rarity)), ICE);
         add("arc", t("hangar.statPlateArc"), `${2 * def.plate.halfArcDeg}°`, ICE);
         add("rest", t("hangar.statPlateRest"), seconds(def.plate.restSec), RATE);
     }

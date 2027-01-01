@@ -14,6 +14,103 @@ export function shortestAngleDiffRad(from: number, to: number): number {
     return diff;
 }
 
+/** First contact on the last movement segment, with the normal pointing out of the shield. */
+export interface RoundImpact {
+    time: number;
+    nx: number;
+    ny: number;
+    depth: number;
+}
+
+// Same tolerance as position separation. Rounding a contact back onto its face is not a second hit.
+const CONTACT_EPSILON = 1e-7;
+
+/** Entry into a circle from (x,y) along (dx,dy). A separating tangent isn't a new hit. */
+export function circleEntry(x: number, y: number, dx: number, dy: number, r: number): number {
+    const gap = x*x + y*y - r*r;
+    if (gap < -2*r*CONTACT_EPSILON) return 0;
+    const dot = x*dx + y*dy;
+    if (dot >= 0) return Infinity;
+    if (gap <= 0) return 0;
+    const disc = dot*dot - (dx*dx + dy*dy)*gap;
+    return disc < 0 ? Infinity : gap / (Math.sqrt(disc) - dot);
+}
+
+// The same circle calculation covers the corners of a flat plate and the tips of an arc.
+function capImpact(x: number, y: number, dx: number, dy: number, r: number, best?: RoundImpact) {
+    const time = circleEntry(x, y, dx, dy, r);
+    if (time > 1 || best && time >= best.time) return best;
+    const px = x + time*dx, py = y + time*dy, d = Math.hypot(px, py);
+    if (!d) return best; // The adjoining face already covers the centre.
+    const nx = px/d, ny = py/d;
+    return { time, nx, ny, depth: r - (x+dx)*nx - (y+dy)*ny };
+}
+
+/** Sweep a round against the four faces and rounded corners in plate-local coordinates. */
+export function flatImpact(x: number, y: number, dx: number, dy: number, r: number,
+    angle: number, halfLength: number, halfThickness: number): RoundImpact | undefined {
+    const c = Math.cos(angle), s = Math.sin(angle);
+    const u = x*c + y*s, v = y*c - x*s, du = dx*c + dy*s, dv = dy*c - dx*s;
+    const a = Math.abs(u) - halfLength, b = Math.abs(v) - halfThickness;
+    if (a > r + Math.abs(du) || b > r + Math.abs(dv)) return;
+    let hit: RoundImpact | undefined;
+    if (a <= 0 && b <= 0) {
+        const nx = a > b ? Math.sign(u) || 1 : 0, ny = a > b ? 0 : Math.sign(v) || -1;
+        hit = { time: 0, nx, ny, depth: r - Math.max(a,b) - du*nx - dv*ny };
+    } else {
+        for (let sign = -1; sign <= 1; sign += 2) {
+            if (u*sign >= halfLength && (a < r - CONTACT_EPSILON || du*sign < 0)) {
+                const time = a < r ? 0 : (r-a)/(du*sign);
+                if (time <= 1 && Math.abs(v+dv*time) <= halfThickness && (!hit || time < hit.time))
+                    hit = { time, nx: sign, ny: 0, depth: r-a-du*sign };
+            }
+            if (v*sign >= halfThickness && (b < r - CONTACT_EPSILON || dv*sign < 0)) {
+                const time = b < r ? 0 : (r-b)/(dv*sign);
+                if (time <= 1 && Math.abs(u+du*time) <= halfLength && (!hit || time < hit.time))
+                    hit = { time, nx: 0, ny: sign, depth: r-b-dv*sign };
+            }
+        }
+        if (hit?.time !== 0) for (let i = -1; i <= 1; i += 2) for (let j = -1; j <= 1; j += 2) {
+            hit = capImpact(u-i*halfLength, v-j*halfThickness, du, dv, r, hit);
+        }
+    }
+    if (!hit) return;
+    const { nx, ny } = hit;
+    return { time: hit.time, nx: c*nx-s*ny, ny: s*nx+c*ny, depth: hit.depth };
+}
+
+/** Sweep against both radial boundaries and the end caps, including paths across the whole arc. */
+export function arcImpact(x: number, y: number, dx: number, dy: number, reach: number,
+    angle: number, halfArc: number, radius: number): RoundImpact | undefined {
+    const outer = radius + reach, inner = radius - reach, start = Math.hypot(x,y);
+    if (Math.abs(start-radius) > reach + Math.abs(dx) + Math.abs(dy)) return;
+    let hit: RoundImpact | undefined;
+    // A segment can enter through an open sector and strike the far plate from inside.
+    const entry = start > inner + CONTACT_EPSILON ? circleEntry(x,y,dx,dy,outer) : Infinity;
+    const len2 = dx*dx + dy*dy, dot = x*dx + y*dy;
+    const disc = dot*dot + len2*(inner*inner - start*start);
+    const exit = inner > 0 && len2 && disc >= 0 ? (Math.sqrt(disc) - dot) / len2 : Infinity;
+    for (let side = 0; side < 2; side++) {
+        let time = side ? exit : entry;
+        if (time > 1) continue;
+        if (time < 0) {
+            if (start > inner + CONTACT_EPSILON || dot <= 0) continue;
+            time = 0;
+        }
+        const px = x + time*dx, py = y + time*dy, d = Math.hypot(px,py);
+        if (!d || Math.abs(shortestAngleDiffRad(angle, Math.atan2(py,px))) > halfArc) continue;
+        const sign = d < radius ? -1 : 1, nx = sign*px/d, ny = sign*py/d;
+        hit = { time, nx, ny, depth: reach + sign*radius - (x+dx)*nx - (y+dy)*ny };
+        if (time === 0) return hit;
+        break;
+    }
+    for (let sign = -1; sign <= 1; sign += 2) {
+        const end = angle + sign*halfArc;
+        hit = capImpact(x-radius*Math.cos(end), y-radius*Math.sin(end), dx,dy,reach,hit);
+    }
+    return hit;
+}
+
 /** Minimum squared distance from point (px, py) to segment (ax, ay)-(bx, by). */
 function pointToSegmentDistSq(
     px: number,

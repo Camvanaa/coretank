@@ -357,13 +357,10 @@ export const CondorKit: CoreKit = {
         };
     },
 
-    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
         const p = def.params;
         const plateCount = Math.max(3, Math.round(p.plateCount ?? 4));
-        const basePlateHealth = p.plateHealth ?? 425;
-        const temper = tank?.coreTemper ?? 0;
-        const hpMul = temper >= 4 && tank ? tank.temperVal(1, 1.25, 4) : 1;
-        const plateHealth = basePlateHealth * hpMul;
+        const plateHealth = p.plateHealth ?? 425;
         const rebuildTicks = Math.max(1, Math.round((p.plateRebuildSec ?? 6) * SERVER_TPS));
         const breakHealRatio = p.breakHealRatio ?? 0.12;
         const breakSpeedBonus = p.breakSpeedBonus ?? 0.15;

@@ -679,6 +679,8 @@ export const EXPEDITION = {
     unitRoundHp: [2.1725, 10.8625, 54.3125, 271.5625, 1357.8125, 6789.0625, 33945.3125, 169726.5625],
     roundBulk: 5,
     roundHarm: .6,
+    // Full-health interception per plate at Common, before rarity and passive tempering.
+    plateDamage: { shieldplate: 540, shell: 420, condor: 180 },
     // Default look name for untagged `shell` rounds, by firing species.
     shellLooks: {
         square: "tile",

@@ -20,6 +20,7 @@ export interface ForcefieldProvider {
 
 /** Extension hook for directional/segmented shields (Shell physical, Typhon energy, Ammit absorber). */
 export interface ShieldProvider {
+    getActiveShields?(): readonly ShieldEntity[];
     scaleHealth?(ratio: number): void;
     canBlockProjectile(hasShieldbreaker: boolean, isPoison: boolean): boolean;
     /**

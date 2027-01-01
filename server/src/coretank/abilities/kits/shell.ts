@@ -242,13 +242,11 @@ export const ShellKit: CoreKit = {
         };
     },
 
-    createPassive(def: PassiveSkillDef, tank?: TankBody): PassiveAbilityHandler {
+    createPassive(def: PassiveSkillDef): PassiveAbilityHandler {
         const p = def.params;
         const plateCount = Math.max(1, Math.round(p.plateCount ?? 8));
-        const basePlateHealth = p.plateHealth ?? 60;
-        const baseRebuildSec = p.plateRebuildSec ?? 5;
-        const plateHealth = basePlateHealth * (tank && tank.coreTemper >= 4 ? tank.temperVal(1, 1.25, 4) : 1);
-        const plateRebuildSec = tank && tank.coreTemper >= 4 ? tank.temperVal(baseRebuildSec, 3.8, 4) : baseRebuildSec;
+        const plateHealth = p.plateHealth ?? 60;
+        const plateRebuildSec = p.plateRebuildSec ?? 5;
         const rebuildTicks = Math.max(1, Math.round(plateRebuildSec * SERVER_TPS));
 
         // Full 360 deg regular-polygon ring (default 8 plates at k * 45 deg: 0, 45, 90, 135, 180, 225, 270, 315 deg).

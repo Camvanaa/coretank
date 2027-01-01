@@ -7,7 +7,7 @@ import { firePoints, loadoutFP } from "./cost";
 import { modelFactor, projectileSpeedFactor, tankModel, type TankModel } from "../catalog/models";
 import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition, highestBarrel, pvp, type Multipliers } from "../catalog/multipliers";
 import { EXPEDITION } from "../catalog/expedition";
-import { temperBaseDpBonus, temperHpScale } from "../catalog/temper";
+import { temperBaseDpBonus, temperHpScale, temperPassiveScale } from "../catalog/temper";
 import { wearStatMultipliers } from "../catalog/weaponCases";
 
 /** Server simulation tick rate (25 TPS, 40 ms per tick). */
@@ -198,6 +198,17 @@ export function bodyModuleRamBonus(
     return mode.ram ? base * mode.ram.spikes * (BODY_DAMAGE + rammingStat) / BODY_DAMAGE : base;
 }
 
+/** A pure rammer's spikes count for its hull and core plates even without a gun. */
+export function hullRarity(weapons: readonly Pick<LoadoutWeapon, "kind" | "rarity">[]): Rarity {
+    let rarity = highestBarrel(weapons);
+    for (const w of weapons) if (w.kind === "spikes" && w.rarity > rarity) rarity = w.rarity;
+    return rarity;
+}
+
+export function plateInterceptDamage(kind: keyof typeof EXPEDITION.plateDamage, rarity: Rarity, temper = 0): number {
+    return EXPEDITION.plateDamage[kind] * expedition.damage[rarity] * (kind === "shieldplate" ? 1 : temperPassiveScale(temper));
+}
+
 /** Hull and Spiked Armor ramming damage against non-projectile targets, shared with `TankBody.calculateStatData`. */
 export function tankRamDamage(
     level: number,
@@ -205,14 +216,13 @@ export function tankRamDamage(
     weapons: readonly Pick<LoadoutWeapon, "kind" | "rarity">[],
     mode: Multipliers = expedition,
 ): { readonly total: number; readonly bonus: number } {
-    let rarity: Rarity = highestBarrel(weapons);
+    const rarity = hullRarity(weapons);
     let bonus = 0;
     for (const w of weapons) {
         const def = WEAPON_BY_ID[w.kind];
         if (!def || def.mountType !== "body") continue;
         const raw = def.rarities[w.rarity]?.bodyDamage ?? 0;
         if (raw) bonus += bodyModuleRamBonus(raw, w.rarity, rammingStat, mode);
-        if (w.kind === "spikes" && w.rarity > rarity) rarity = w.rarity;
     }
     const hullScale = mode.ram ? Math.max(mode.body(level), mode.ram.hull * mode.damage[rarity]) : mode.body(level);
     const hull = (BODY_DAMAGE + rammingStat) * hullScale;

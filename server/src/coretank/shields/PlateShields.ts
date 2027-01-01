@@ -19,8 +19,7 @@ export interface PlateSpec {
 const TPS = 25;
 
 /**
- * The Shield Plates among the weapons of a tank, beside whatever shield its core has. Each is an arc of its own, and none
- * covers what another covers already (`computePlateSectors`). They go down with the other weapons when those are stowed.
+ * Each mounted plate has its own arc and durability. They go down with the other weapons when stowed.
  */
 export class PlateShields extends ShieldGroupController {
     private readonly plates: readonly { readonly key: string; readonly arc: EnergyArcShield }[];

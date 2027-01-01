@@ -4,8 +4,7 @@ import {
     SHELL_PLATE_THICKNESS_RATIO,
 } from "../../../../shared/src";
 import { Color } from "../../Const/Enums";
-import LivingEntity from "../../Entity/Live";
-import type ObjectEntity from "../../Entity/Object";
+import type LivingEntity from "../../Entity/Live";
 import type TankBody from "../../Entity/Tank/TankBody";
 import type { VectorAbstract } from "../../Physics/Vector";
 import { DEFAULT_ARC_SHIELD_THICKNESS } from "./ArcShield";
@@ -34,7 +33,6 @@ export interface PhysicalShieldPlateConfig {
     readonly slotIndex: number;
     readonly angleOffsetRad: number;
     readonly maxHealth: number;
-    readonly set?: PhysicalShieldSet;
     readonly radialOffset?: number;
     readonly radialOffsetRatio?: number;
     readonly length?: number;
@@ -59,7 +57,6 @@ export interface PhysicalShieldPlateConfig {
  */
 export class PhysicalShieldPlate extends ShieldEntity {
     public readonly slotIndex: number;
-    public readonly set: PhysicalShieldSet | null;
 
     public constructor(config: PhysicalShieldPlateConfig) {
         const useFixedOffset = config.radialOffset !== undefined && config.radialOffsetRatio === undefined;
@@ -99,29 +96,6 @@ export class PhysicalShieldPlate extends ShieldEntity {
         });
 
         this.slotIndex = config.slotIndex;
-        this.set = config.set ?? null;
-    }
-
-    public override shouldCollideWith(other: ObjectEntity): boolean {
-        if (
-            this.set &&
-            other.isProjectile() &&
-            LivingEntity.isLive(other) &&
-            this.set.hasRecentlyStruck(other, this.game.tick)
-        ) {
-            return false;
-        }
-        return super.shouldCollideWith(other);
-    }
-
-    public override tryCustomImpact(other: LivingEntity): boolean {
-        if (!other.isProjectile()) return true;
-        if (this.set) {
-            this.set.resolveProjectileImpact(other, this.game.tick);
-        } else {
-            this.absorbProjectile(other, this.game.tick);
-        }
-        return true;
     }
 
     /** Restore plate back to full HP (used when Atom rebuilds partially damaged intact plates). */
@@ -168,8 +142,7 @@ export interface PhysicalShieldSetConfig {
 /**
  * Multi-plate Physical Shield controller (Shell passive #16):
  * - Spawns N independent plates around the hull (8-plate watertight octagonal ring for Shell).
- * - Routes every projectile impact, blast (`pastShields`), and solid contact to at most ONE
- *   facing plate so seam/corner hits never double-drain adjacent plates.
+ * - Blasts and body contacts pick a facing plate. Mob rounds meet every plate they touch.
  * - Each destroyed plate starts its own independent `rebuildTicks` timer.
  * - EMP rule (docs/plan/04-cores.md): intact plates remain up during EMP, while any destroyed plate
  *   whose rebuild deadline arrives during EMP is deferred until EMP ends.
@@ -177,8 +150,6 @@ export interface PhysicalShieldSetConfig {
  *   damaged plates to full `plateHealth`.
  */
 export class PhysicalShieldSet extends ShieldGroupController {
-    private static readonly BREACH_DEDUP_TICKS = 8;
-
     public plateHealth: number;
     public readonly rebuildTicks: number;
     public readonly slots: readonly PhysicalShieldSlotState[];
@@ -199,8 +170,6 @@ export class PhysicalShieldSet extends ShieldGroupController {
     private readonly onAbsorb?: (event: ShieldAbsorbEvent) => void;
     private readonly onPlateBreak?: (plate: PhysicalShieldPlate, tick: number) => void;
     private readonly onStateChanged?: (nowTick: number) => void;
-    /** Tracks the last tick each projectile struck a plate in this ring so one pass never hits 2 plates. */
-    private readonly struckProjectiles = new WeakMap<LivingEntity, number>();
 
     public constructor(config: PhysicalShieldSetConfig) {
         super(config.ownerTank);
@@ -273,13 +242,6 @@ export class PhysicalShieldSet extends ShieldGroupController {
         return Number.isFinite(minRem) ? minRem : 0;
     }
 
-    public hasRecentlyStruck(projectile: LivingEntity, nowTick: number): boolean {
-        const prevTick = this.struckProjectiles.get(projectile);
-        if (prevTick === undefined) return false;
-        if (projectile.isDrone()) return prevTick === nowTick;
-        return nowTick - prevTick < PhysicalShieldSet.BREACH_DEDUP_TICKS;
-    }
-
     private pickBestPlateByAngle(
         candidates: readonly PhysicalShieldPlate[],
         targetX: number,
@@ -302,47 +264,6 @@ export class PhysicalShieldSet extends ShieldGroupController {
             }
         }
         return best;
-    }
-
-    /**
-     * Resolve an incoming projectile against at most ONE colliding plate of this ring.
-     * Prevents wide or seam-aligned shots from damaging two adjacent plates on the same pass.
-     */
-    public resolveProjectileImpact(projectile: LivingEntity, nowTick: number, start?: VectorAbstract): boolean {
-        if (this.destroyed || !projectile.isProjectile()) return false;
-        if (projectile.hash === 0 || projectile.deletionAnimation || projectile.healthData.values.health <= 0.0001) {
-            return false;
-        }
-        if (projectile.relationsData.values.team === this.ownerTank.relationsData.values.team) return false;
-        if (doesProjectileBypassShield(projectile)) return false;
-        if (this.hasRecentlyStruck(projectile, nowTick)) return false;
-
-        const colliding: PhysicalShieldPlate[] = [];
-        for (let i = 0; i < this.slots.length; i++) {
-            const plate = this.slots[i].entity;
-            if (!plate || !plate.isActive) continue;
-            if (!plate.shouldCollideWith(projectile)) continue;
-            if (plate.intercepts(projectile, start)) {
-                colliding.push(plate);
-            }
-        }
-        if (colliding.length === 0) return false;
-
-        const ox = this.ownerTank.positionData.values.x;
-        const oy = this.ownerTank.positionData.values.y;
-        const px = projectile.positionData.values.x;
-        const py = projectile.positionData.values.y;
-        const prevX = start?.x ?? px - projectile.velocity.x;
-        const prevY = start?.y ?? py - projectile.velocity.y;
-        const usePrev = Math.hypot(prevX - ox, prevY - oy) > 1e-4;
-        const best = this.pickBestPlateByAngle(colliding, usePrev ? prevX : px, usePrev ? prevY : py);
-
-        this.struckProjectiles.set(projectile, nowTick);
-        return best.absorbProjectile(projectile, nowTick);
-    }
-
-    public override tryInterceptBeforeHull(projectile: LivingEntity, nowTick: number, start?: VectorAbstract): boolean {
-        return this.resolveProjectileImpact(projectile, nowTick, start);
     }
 
     public override absorbBlast(
@@ -394,7 +315,6 @@ export class PhysicalShieldSet extends ShieldGroupController {
             slotIndex: slot.index,
             angleOffsetRad: slot.angleOffsetRad,
             maxHealth: this.plateHealth,
-            set: this,
             radialOffset: this.radialOffset,
             radialOffsetRatio: this.radialOffsetRatio,
             length: this.plateLength,

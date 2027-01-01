@@ -6,6 +6,7 @@ import type { TargetDummy } from "../coretank/sandbox/TargetDummy";
 import { EntityTags } from "../Const/Enums";
 import { EXPEDITION as catalog } from "../../../shared/src/catalog/expedition";
 import type { ShieldEntity } from "../coretank/shields/ShieldBase";
+import type { RoundRebound } from "../coretank/shields/RoundPath";
 import { resolveSolidWalls } from "./SolidWalls";
 import { sweptCircleIntersectsOBB } from "../coretank/shields/geometry";
 
@@ -113,22 +114,33 @@ export function resolveRoundContact(tank: TankBody, round: Mob, from?: { x: numb
     resolveContact(tank, round, tank.externalKnockbackFactor, 1 / mass, from || round.isSingleHit ? "single" : "round", velocity, from);
 }
 
+/** A plate passes the impulse to its owner. A surviving payload remains armed. */
+export function resolvePlateRebound(hit: RoundRebound) {
+    const { tank, round } = hit;
+    if (!tank.hash || !round.hash || tank.deletionAnimation || round.deletionAnimation) return;
+    const mass = (catalog.roundContact.mass * round.physicsData.values.size) ** 2;
+    const velocity = tank.dash?.running ? tank.dash.stride : tank.velocity;
+    resolveContact(tank, round, tank.externalKnockbackFactor, 1 / mass, "round", velocity, undefined, hit);
+}
+
 /** Inverse masses divide both the overlap and the rebound. The normal points towards the tank. */
 function resolveContact(tank: LivingEntity, other: HullTarget, f: number, O: number, kind: "hull" | "round" | "single",
-    v: { x: number; y: number } = tank.velocity, q: { x: number; y: number } = other.positionData.values) {
+    v: { x: number; y: number } = tank.velocity, q: { x: number; y: number } = other.positionData.values, plate?: RoundRebound) {
     const R = tank.physicsData.values.size, T = f / R ** 2;
     if (!T && !O) return;
     const p = tank.positionData.values;
     const { x, y } = p, dx = x - q.x, dy = y - q.y, distance = Math.sqrt(dx * dx + dy * dy);
-    const nx = distance ? dx / distance : -1, ny = distance ? dy / distance : 0;
-    const depth = R + other.physicsData.values.size - distance;
+    const nx = plate ? -plate.nx : distance ? dx / distance : -1, ny = plate ? -plate.ny : distance ? dy / distance : 0;
+    const depth = plate ? plate.separation - dx*nx - dy*ny : R + other.physicsData.values.size - distance;
     if (kind === "hull" && depth <= 0) return;
     let a = T / (T + O), b = 1 - a;
     const w = other.velocity;
     const normal = (w.x - v.x) * nx + (w.y - v.y) * ny;
     const closing = Math.max(0, normal);
     if (kind !== "single") {
-        if (shedOverlap(tank, other, a, b) && (p.x - x) * nx + (p.y - y) * ny < depth * a - SEPARATION_EPSILON) {
+        if (plate && depth > 0) splitOverlap(tank, other, -nx, -ny, depth, a, b);
+        const separated = plate ? depth > 0 : shedOverlap(tank, other, a, b);
+        if (separated && (p.x - x) * nx + (p.y - y) * ny < depth * a - SEPARATION_EPSILON) {
             f = a = 0;
             b = 1;
         }

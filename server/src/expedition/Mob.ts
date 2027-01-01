@@ -129,6 +129,7 @@ export class Mob extends LivingEntity {
 
     public override applyPhysics() {
         if (this.armedAt === this.game.tick) return;
+        if (this.contactStartX === undefined && this.isProjectile()) this.resetContactStart();
         if (
             this.isProjectileFlag &&
             this.isPhysical &&
@@ -172,6 +173,8 @@ export class Mob extends LivingEntity {
     /** The leader advances the whole formation on one clock. */
     public inFormation = false;
     public orders?: () => void;
+    /** The Hive's diving drones only strike their marked target. Plates still intercept the flight. */
+    public diveTarget?: LivingEntity;
     public orbiting = false;
     public onBroken?: () => void;
     public onLanding() {}
@@ -181,6 +184,7 @@ export class Mob extends LivingEntity {
     }
     public override shouldCollideWith(other: ObjectEntity) {
         if (this.orbiting || this.leaving?.has(other)) return false;
+        if (other === this.diveTarget) return this.zone.targets.includes(this.diveTarget) && this.canStrike(this.diveTarget, this.positionData.values);
         if (this.sweeping && this.kind==="mine" && (this.master?.kind==="seamine" || this.master?.kind==="icebreaker")) {
             return other.isProjectile() || !!(other.physicsData.flags & PhysicsFlags.isSolidWall);
         }
@@ -1243,7 +1247,18 @@ export class Mob extends LivingEntity {
             this.hasCustomCollision = true;
         }
     }
-    // A round spends one contact's damage at the shield, regardless of remaining health.
+    /** Plates attack actual round HP. Don't apply cutsRounds or credit a weapon hit to the owner. */
+    public takePlateDamage(damage: number, shatter: boolean) {
+        if (!this.hash || this.deletionAnimation || this.healthData.health <= 0) return;
+        this.lastDamageTick = this.lastNonPoisonDamageTick = this.game.tick;
+        const left = this.healthData.health - damage;
+        if (shatter || left <= .0001) {
+            this.healthData.health = 0;
+            this.destroy(true);
+        } else this.healthData.health = left;
+    }
+
+    // Threat at full strength. Only a solid plate scales this by the round's current HP.
     public override getShieldThreatBase() {
         if (!this.isProjectile()) return super.getShieldThreatBase() / this.thickness;
         return this.singleHit ?? this.damagePerTick * catalog.roundHarm * Math.min(this.maxDamageMultiplier, TANK_MAX_DAMAGE_MULTIPLIER);
@@ -1255,6 +1270,11 @@ export class Mob extends LivingEntity {
     }
     public override tryCustomImpact(other: LivingEntity) {
         // Manager has already intercepted the shot with any plates and core shield in the way.
+        if (this.diveTarget === other) {
+            this.hurt(other, this.damagePerTick * Math.min(this.maxDamageMultiplier, other.maxDamageMultiplier));
+            this.destroy(false);
+            return true;
+        }
         if (this.singleHit === undefined || other.isProjectile() || other.isShield()) return false;
         if (this.hash && !this.deletionAnimation && this.clearPath(this.positionData.values,other.positionData.values)) {
             if (!this.onHullHit?.(other)) {
@@ -1587,13 +1607,13 @@ export class Mob extends LivingEntity {
             }
         }
         if (this.inFormation) return this.halt();
-        if (this.orders) return this.orders();
-        if (this.pushX || this.pushY) {
+        if ((this.pushX || this.pushY) && (!this.orders || this.isProjectile())) {
             // The same friction as applyPhysics(), so both fade together.
             this.pushX *= .9;
             this.pushY *= .9;
             if (this.pushX ** 2 + this.pushY ** 2 < .01) this.pushX = this.pushY = 0;
         }
+        if (this.orders) return this.orders();
         if (this.kind === "frostCrystal" && tick === this.iceUntil) this.nameData.name = this.label;
         const skipSkill = this.brain?.prepare(tick);
         if (this.downUntil) {

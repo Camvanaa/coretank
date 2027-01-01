@@ -1,7 +1,8 @@
 import { Entity } from "../../Native/Entity";
 import { Color, EntityTags, HealthFlags, PhysicsFlags, PositionFlags, StyleFlags } from "../../Const/Enums";
 import LivingEntity, { type ReceiveDamageOptions } from "../../Entity/Live";
-import ObjectEntity from "../../Entity/Object";
+import ObjectEntity, { type ContactSweep } from "../../Entity/Object";
+import { plateInterceptDamage } from "../../../../shared/src/loadout/stats";
 import type TankBody from "../../Entity/Tank/TankBody";
 import type { VectorAbstract } from "../../Physics/Vector";
 import type { ShieldProvider } from "../damage";
@@ -12,7 +13,7 @@ import {
     settleBarrierProjectile,
     soakBarrierDamage,
 } from "./absorption";
-import { crossesShieldArc, shortestAngleDiffRad, sweptCircleIntersectsArc, sweptCircleIntersectsOBB } from "./geometry";
+import { arcImpact, flatImpact, crossesShieldArc, shortestAngleDiffRad, sweptCircleIntersectsArc, sweptCircleIntersectsOBB } from "./geometry";
 
 export type ShieldKind = "physical" | "energy" | "absorber";
 
@@ -88,9 +89,10 @@ export interface ShieldEntityConfig {
  * - Faction-aware: stops enemy projectiles (`Bullet`, `Drone`, `Minion`, `Trap`, `Rocket`, `SkillBullet`,
  *   `SkillProjectile`), never shapes, deployables, or allied shots. A `solid` one (Shell, Shield Plate) also stops the
  *   bodies of enemy tanks and mobs; energy shields let them through.
- * - Absorption formula: deducts total damage the projectile would deal to a `bodyDamage = 5` tank
+ * - Solid plates trade durability with mob rounds. Other projectiles use the absorption formula:
+ *   deduct total damage the projectile would deal to a `bodyDamage = 5` tank
  *   with Stage-1 attacker multipliers only (no target vulnerability/DP/forcefield).
- * - Partial absorption: when shield HP < threat, absorbs remaining HP, breaks, and proportionally
+ * - For absorption, when shield HP < threat, absorbs remaining HP, breaks, and proportionally
  *   weakens the projectile so it continues flying with exact leftover damage.
  * - Shieldbreaker (`破盾`) projectiles pass straight through untouched.
  * - Other damage (Atom blast, Poison) never affects shields, and ramming only solid ones.
@@ -127,7 +129,7 @@ export abstract class ShieldEntity extends LivingEntity {
         this.relationsData.values.owner = this.ownerTank;
         this.relationsData.values.team = this.ownerTank.relationsData.values.team;
 
-        // Zero knockback push & absorption so shield hits never bounce surviving projectiles or shove the plate
+        // The shield moves with its owner. Round impacts use the actual face normal, not the generic push.
         this.physicsData.values.pushFactor = 0;
         this.physicsData.values.absorbtionFactor = 0;
         this.physicsData.values.flags |= PhysicsFlags.noOwnTeamCollision | PhysicsFlags.canEscapeArena;
@@ -190,6 +192,14 @@ export abstract class ShieldEntity extends LivingEntity {
         return this.infiniteHealth ? Infinity : this.healthData.values.health;
     }
 
+    /** Independent of the plate's max HP. Remounting a gun can change the tier of an intact core plate. */
+    public get interceptDamage(): number {
+        const tank = this.ownerTank, scale = this.combatScale;
+        const full = scale && "plate" in scale ? plateInterceptDamage("shieldplate", scale.plate)
+            : plateInterceptDamage(tank.coreId === "condor" ? "condor" : "shell", tank.plateRarity, tank.coreTemper);
+        return full * this.healthData.values.health / this.healthData.values.maxHealth;
+    }
+
     protected computePlateRadialOffset(): number {
         if (this.geometry.kind !== "plate") return 0;
         if (this.geometry.radialOffsetRatio !== undefined && this.geometry.radialOffsetRatio > 0) {
@@ -242,6 +252,9 @@ export abstract class ShieldEntity extends LivingEntity {
             this.physicsData.width = this.geometry.halfArcRad;
         }
         this.relationsData.values.team = this.ownerTank.relationsData.values.team;
+        // The plate is rigidly mounted. Sweep the displacement of the owner in the current orientation.
+        this.contactStartX = this.positionData.x + ((this.ownerTank.contactStartX ?? ox) - ox);
+        this.contactStartY = this.positionData.y + ((this.ownerTank.contactStartY ?? oy) - oy);
     }
 
     /** Update diep visual feedback (opacity/color cues) to reflect damaged state for enemies. */
@@ -326,13 +339,30 @@ export abstract class ShieldEntity extends LivingEntity {
     }
 
     /** Exact swept narrow-phase collision for rotated OBB plates and circular frontal arcs. */
-    public override customIsCollidingWith(other: ObjectEntity): boolean | null {
+    public override customIsCollidingWith(other: ObjectEntity, sweep?: ContactSweep): boolean | null {
         if (!this.isActive) return false;
 
         const curX = other.positionData.values.x;
         const curY = other.positionData.values.y;
         if (!other.isProjectile()) return this.solid && this.contact(curX, curY, other.physicsData.values.size) !== null;
+        if (other.entityTags & EntityTags.isMob) {
+            const hit = this.roundImpact(other);
+            if (sweep) sweep.shieldHit = hit;
+            return !!hit;
+        }
         return this.intersectsPath(other, curX - other.velocity.x, curY - other.velocity.y);
+    }
+
+    /** A path-driven bolt supplies its own start after movement. Grid pairs share the tank's reference frame. */
+    public roundImpact(round: ObjectEntity, from?: VectorAbstract) {
+        const p = this.positionData.values, q = round.positionData.values;
+        const x = from ? from.x - p.x : (round.contactStartX ?? q.x) - (this.contactStartX ?? p.x);
+        const y = from ? from.y - p.y : (round.contactStartY ?? q.y) - (this.contactStartY ?? p.y);
+        const dx = q.x - p.x - x, dy = q.y - p.y - y, r = round.physicsData.values.size;
+        const g = this.geometry;
+        return g.kind === "plate"
+            ? flatImpact(x, y, dx, dy, r, p.angle, this.computePlateLength()/2, this.computePlateThickness()/2)
+            : arcImpact(x, y, dx, dy, r + g.thickness/2, p.angle, g.halfArcRad, this.computeArcRadius());
     }
 
     /** A moving hull or a slowed shot can cross a shield outside the velocity estimate. */
@@ -445,6 +475,14 @@ export abstract class ShieldEntity extends LivingEntity {
         return passed;
     }
 
+    /** Wear this plate without consuming the projectile. A seam hit must finish every exchange first. */
+    public wearFromRound(round: LivingEntity, threat: number): void {
+        if (threat <= 0) return;
+        const tick = this.game.tick;
+        this.soak(round, threat * round.plateDamageFactor, tick);
+        if (this.healthData.values.health <= 1e-4) this.breakShield(tick);
+    }
+
     /** Takes the damage of a hit up to its own health, and returns the share that is left. */
     private soak(projectile: LivingEntity, rawThreat: number, nowTick: number, kind: "shield" | "contact" = "shield"): number {
         this.lastHitTick = nowTick;
@@ -511,7 +549,7 @@ export abstract class ShieldEntity extends LivingEntity {
 
 /**
  * Abstract controller attached to `TankBody.shieldProvider` managing 1..N active `ShieldEntity`
- * instances (Shell's 2 physical plates, Typhon's 1 energy arc, Ammit's 1 absorber arc).
+ * instances (Shell's 8 plates, Condor's 4 plates, Typhon's energy arc, Ammit's absorber arc).
  */
 export abstract class ShieldGroupController implements ShieldProvider {
     public readonly ownerTank: TankBody;

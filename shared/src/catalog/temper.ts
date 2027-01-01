@@ -1,4 +1,4 @@
-import { CORE_BY_ID, type CoreDef, type CoreId } from "./cores";
+import { CORE_BY_ID, type CoreDef, type CoreId, type PassiveSkillDef } from "./cores";
 import type { LocalizedText } from "./i18n";
 
 export const MAX_CORE_TEMPER = 6;
@@ -50,6 +50,17 @@ export function temperBaseDpBonus(core: Pick<CoreDef, "tier">, temper = 0, isPvp
 export function temperPassiveScale(temper = 0, isPvp = false): number {
     if (clampCoreTemper(temper) < 5) return 1;
     return 1 + 0.15 * temperCombatScale(isPvp);
+}
+
+/** The hangar and the live kit both apply plate upgrades after talents, before level scaling. */
+export function temperPlateSkill(core: CoreId, skill: PassiveSkillDef, temper: number, isPvp = false): PassiveSkillDef {
+    if (temper < 4 || (core !== "shell" && core !== "condor")) return skill;
+    const params = { ...skill.params }, scale = temperPassiveScale(temper, isPvp);
+    const upgrade = CORE_TEMPER_BY_ID[core][3].params;
+    params.plateHealth *= scale * temperBonus(1, upgrade.plateHpMul, true, isPvp);
+    if (core === "shell") params.plateRebuildSec = temperBonus(params.plateRebuildSec, upgrade.plateRebuildSec, true, isPvp);
+    else if (scale !== 1) params.breakHealRatio = Math.min(0.5, params.breakHealRatio * scale);
+    return { ...skill, params };
 }
 
 export interface CoreTemperNodeDef {

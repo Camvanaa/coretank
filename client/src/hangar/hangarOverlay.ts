@@ -27,6 +27,9 @@ import {
     temperBaseDpBonus,
     temperCooldownScale,
     temperHpScale,
+    temperPlateSkill,
+    plateInterceptDamage,
+    hullRarity,
     functionPlaces,
     isFunctionPiece,
     tankModel,
@@ -4583,13 +4586,18 @@ export class HangarOverlay {
             const level = unit?.level ?? DEFAULT_TANK_LEVEL;
             const rarity = locked ? (7 as Rarity) : highestBarrel(loadout.weapons);
             const active = scaleSkill(boostSkill(core.activeSkill, effects.active), combatMode, level, rarity);
-            const passive = scaleSkill(boostSkill(core.passiveSkill, effects.passive), combatMode, level, rarity);
+            const boosted = temperPlateSkill(core.id, boostSkill(core.passiveSkill, effects.passive), temper);
+            const passive = scaleSkill(boosted, combatMode, level, rarity);
             const effectiveActiveCd = active.cooldownSec * temperCooldownScale(core, temper);
             const activeMetaParts = [
                 localizeText(SKILL_TRIGGER_LABELS[core.activeSkill.trigger]),
                 t("hangar.skillCooldown", { sec: formatStatValue(effectiveActiveCd) }),
             ];
             const passiveMetaParts: string[] = [];
+            if (core.id === "shell" || core.id === "condor") {
+                const damage = plateInterceptDamage(core.id, locked ? rarity : hullRarity(loadout.weapons), temper);
+                passiveMetaParts.push(`${t("hangar.statPlateIntercept")} ${formatStatValue(damage)}`);
+            }
             if (typeof core.passiveSkill.cooldownSec === "number") {
                 passiveMetaParts.push(t("hangar.skillCooldown", { sec: formatStatValue(core.passiveSkill.cooldownSec) }));
             }

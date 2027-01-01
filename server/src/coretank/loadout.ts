@@ -298,7 +298,7 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
         }
     }
 
-    const plates = computePlateSectors(loadout.weapons, mode).map(({ weaponIndex, centerDeg, halfDeg }): PlateSpec => {
+    const plates = computePlateSectors(loadout.weapons).map(({ weaponIndex, centerDeg, halfDeg }): PlateSpec => {
         const { kind, rarity, mount } = loadout.weapons[weaponIndex], def = WEAPON_BY_ID[kind];
         const rules = { ...def.plate!, radius: effectivePlateRadius(def.plate!, core.id) };
         return { key: `${rarity}:${mount}`, rarity, angleRad: centerDeg * DEG, halfArcRad: halfDeg * DEG, health: def.rarities[rarity].health! * mode.plate[rarity], rules, color: def.color as Color };
