@@ -570,7 +570,6 @@ export class TalentTree {
 
     private turnTo(column: number): void {
         this.panTo = clamp(column, 0, TALENT_LAST_COLUMN);
-        if (isReducedMotion()) this.pan = this.panTo;
         this.animate();
     }
 
@@ -594,7 +593,8 @@ export class TalentTree {
         }
         const left = this.panTo - this.pan;
         if (left !== 0) {
-            this.pan = Math.abs(left) < 0.002 ? this.panTo : this.pan + left * (1 - Math.exp(-PAN_RATE * Math.max(0, now - this.lastFrame)));
+            // Without motion it jumps there, but here, where the nodes are moved with it
+            this.pan = isReducedMotion() || Math.abs(left) < 0.002 ? this.panTo : this.pan + left * (1 - Math.exp(-PAN_RATE * Math.max(0, now - this.lastFrame)));
             this.place();
         }
         this.lastFrame = now;

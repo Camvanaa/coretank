@@ -876,7 +876,8 @@ export class ArenaHud {
         this.hudCovered = open;
         const panel = open
             ? this.root.querySelector<HTMLElement>(
-                  ".hg-overlay.is-on > .hg-shell, .pn-host:not(.is-closing) > .pn, .fg-host:not(.is-closing) > .ap, .zone-stat-panel.is-open, .ah-modal.is-on, .sp-dock.is-on, .sp-overlay:not([hidden]) > .sp-modal"
+                  // Not .is-on: the hangar gets that class only after this has run for its opening
+                  ".hg-overlay:not(.is-closing) > .hg-shell, .pn-host:not(.is-closing) > .pn, .fg-host:not(.is-closing) > .ap, .zone-stat-panel.is-open, .ah-modal.is-on, .sp-dock.is-on, .sp-overlay:not([hidden]) > .sp-modal"
               )
             : null;
         const cover = panel && panel.offsetWidth > 0 ? this.settledPanelRect(panel) : null;

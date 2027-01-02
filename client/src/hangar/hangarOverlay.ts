@@ -838,7 +838,7 @@ export class HangarOverlay {
 
         this.bodyEl = el("div", "hg-body", { "data-view": this.activeTab }, [stage, this.inspectorEl]);
 
-        // 6. Footer: FP bar | model + recoil + power + Deploy/Active
+        // 6. Footer: power + model above recoil | FP bar | Deploy/Active
         this.fpOverSeg = el("i", "hg-fp-over-seg", { hidden: true });
         this.fpLabel = el("span", "ol-thin");
         const fpMeter = el("div", "hg-fp", {}, [this.fpFill.root, this.fpOverSeg, this.fpLabel]);
@@ -863,8 +863,11 @@ export class HangarOverlay {
         ]);
         const deploySlot = el("div", "hg-deploy-slot", {}, [this.footerActionBtn, this.activeStatusEl]);
 
-        const footerRight = el("div", "hg-footer-right", {}, [this.modelTag, this.recoilSlot, this.powerTag, deploySlot]);
-        const footer = el("footer", "hg-footer", {}, [fpMeter, footerRight]);
+        const footerInfo = el("div", "hg-footer-info", {}, [
+            el("div", "hg-footer-line", {}, [this.powerTag, this.modelTag]),
+            this.recoilSlot,
+        ]);
+        const footer = el("footer", "hg-footer", {}, [footerInfo, fpMeter, deploySlot]);
 
         // Popover for "+N" validation errors
         this.errorPopover = el("div", "hg-error-popover", { role: "dialog", hidden: true });
