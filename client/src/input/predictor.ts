@@ -12,6 +12,8 @@ const BLEND_MS = 300;
 const SETTLE_MS = 900, SETTLE_BLEND_MS = 1500;
 /** A dash that ended further than this from where the server saw it was predicted wrongly. */
 const SETTLE_ERROR = 40;
+/** The server's picture moves on for this long after an update, as in protocol/state.ts. */
+const INTERP_MS = 100;
 /** How long the server may take beyond a round trip to confirm a dash. */
 const CONFIRM_MS = 400;
 /** A step this long of the server's picture is a teleport, unless the tank was already that fast. */
@@ -59,6 +61,9 @@ export class PlayerPredictor {
     private settleAt = 0;
     /** Where the prediction was since the dash began. */
     private path: { at: number; x: number; y: number }[] = [];
+    /** Monotonic elapsed clock and short predicted-velocity history for delayed server reconciliation. */
+    private clockMs = 0;
+    private velHistory: { at: number; vx: number; vy: number }[] = [];
     /** The server's picture of the tank in the last frame, and its speed per millisecond. */
     private seen?: { x: number; y: number; speed: number };
     /** How far the camera is behind the tank. */
@@ -75,8 +80,9 @@ export class PlayerPredictor {
         this.dash = this.pending = this.seen = undefined;
         this.kitDashAb = null;
         this.kitDashUntil = 0;
-        this.reconcileAt = this.settleAt = this.trailX = this.trailY = 0;
+        this.reconcileAt = this.settleAt = this.trailX = this.trailY = this.clockMs = 0;
         this.path = [];
+        this.velHistory = [];
     }
 
     public arrive(player: ClientEntity, moving: boolean, dashHeld: boolean) {
@@ -162,6 +168,7 @@ export class PlayerPredictor {
             const velocity = dashVelocity(before.distance, before.ticks, before.pursuit, aim, move);
             this.dash = { ...velocity, ticks: before.ticks, left: before.ticks * 40 };
             this.path = [];
+            this.velHistory = [];
             this.settleAt = 0;
             this.reconcileAt = now + this.dash.left + pingMs + 100;
             if (state.dash === before) {
@@ -200,6 +207,7 @@ export class PlayerPredictor {
             const mean = dist / ticks;
             this.dash = { x: Math.cos(angle) * mean, y: Math.sin(angle) * mean, ticks, left: ticks * 40, kit: true };
             this.path = [];
+            this.velHistory = [];
             this.settleAt = 0;
             this.reconcileAt = now + this.dash.left + pingMs + 100;
             this.kitDashAb = ab;
@@ -209,12 +217,13 @@ export class PlayerPredictor {
         // Guard against teleports / respawn jumps. Falling behind a strong recoil is none: the leash below takes care of it.
         const dxJump = interpX - this.x;
         const dyJump = interpY - this.y;
-        const { seen } = this, moved = seen ? Math.hypot(interpX - seen.x, interpY - seen.y) : 0;
-        const teleported = !this.reconcileAt && moved > TELEPORT && moved > 3 * seen!.speed * dtMs;
-        this.seen = { x: interpX, y: interpY, speed: dtMs > 0 ? Math.max(moved / dtMs, .8 * (seen?.speed ?? 0)) : seen?.speed ?? 0 };
+        const prevSeen = this.seen, moved = prevSeen ? Math.hypot(interpX - prevSeen.x, interpY - prevSeen.y) : 0;
+        const teleported = !this.reconcileAt && moved > TELEPORT && moved > 3 * prevSeen!.speed * dtMs;
+        this.seen = { x: interpX, y: interpY, speed: dtMs > 0 ? Math.max(moved / dtMs, .8 * (prevSeen?.speed ?? 0)) : prevSeen?.speed ?? 0 };
         if (Math.hypot(dxJump, dyJump) > (teleported ? TELEPORT : 1200)) {
             this.seen.speed = 0;
             this.dash = undefined;
+            this.velHistory = [];
             this.reconcileAt = this.trailX = this.trailY = 0;
             this.x = interpX;
             this.y = interpY;
@@ -222,6 +231,8 @@ export class PlayerPredictor {
             this.vy = 0;
             return true;
         }
+
+        this.clockMs += dtMs;
 
         const caughtUp = Math.exp(-dtMs / TRAIL_MS);
         this.trailX *= caughtUp;
@@ -338,6 +349,32 @@ export class PlayerPredictor {
         this.y = this.y * (1.0 - blend) + interpY * blend;
         if (!this.reconcileAt) {
             const dx = interpX - this.x, dy = interpY - this.y, off = Math.hypot(dx, dy);
+            // Damp stale predicted velocity along the overshoot axis when the server stopped or bounced us at the matching time.
+            // Between late updates the server's picture stands still as well, which says nothing about the tank.
+            if (dtTicks > 0 && prevSeen && off > 15 && now - state.lastUpdateTime < INTERP_MS) {
+                const targetAt = this.clockMs - pingMs - 100;
+                let then: { at: number; vx: number; vy: number } | undefined;
+                for (let i = this.velHistory.length - 1; i >= 0; i--) {
+                    if (this.velHistory[i].at <= targetAt) {
+                        then = this.velHistory[i];
+                        break;
+                    }
+                }
+                if (then) {
+                    const ux = -dx / off, uy = -dy / off;
+                    const curAlong = this.vx * ux + this.vy * uy;
+                    const predictedAlong = then.vx * ux + then.vy * uy;
+                    const serverAlong = ((interpX - prevSeen.x) * ux + (interpY - prevSeen.y) * uy) / dtTicks;
+                    if (curAlong > 0.5 && predictedAlong > 1 && serverAlong < predictedAlong * 0.4) {
+                        const target = Math.max(0, serverAlong);
+                        if (curAlong > target) {
+                            const drop = (curAlong - target) * Math.min(1, dtMs / 120);
+                            this.vx -= ux * drop;
+                            this.vy -= uy * drop;
+                        }
+                    }
+                }
+            }
             // Ahead of the server's picture it may be by its age, behind it only by the leash
             const lead = dx * this.vx + dy * this.vy < 0 ? Math.hypot(this.vx, this.vy) / 40 * (pingMs + 100) : 0;
             const limit = this.settleAt ? TELEPORT : LEASH + lead;
@@ -349,6 +386,11 @@ export class PlayerPredictor {
         if (gates) this.resolveGate(gates, movedX, movedY);
 
         this.resolveTerrain(state, player, fromX, fromY);
+        if (!this.reconcileAt) {
+            const trimAt = this.clockMs - pingMs - 150;
+            while (this.velHistory.length > 2 && this.velHistory[1].at <= trimAt) this.velHistory.shift();
+            this.velHistory.push({ at: this.clockMs, vx: this.vx, vy: this.vy });
+        }
         return true;
     }
 

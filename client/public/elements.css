@@ -152,15 +152,6 @@
 }
 
 /* Concise reaction hints in tooltips and hangar cards */
-#arena-hud .el-tip-reacts {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: .24em .36em;
-    margin-top: .32em;
-    font-size: max(11px, .82em);
-    line-height: 1.25;
-}
 #arena-hud .el-tip-reacts-lbl {
     color: #c9d3e0;
     font-weight: 700;

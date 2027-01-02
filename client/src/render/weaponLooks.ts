@@ -1,4 +1,6 @@
-import { OVERHEAT_LOCK, WEAPON_BY_ID, computePlateArm, type LookId } from "../../../shared/src";
+import { OVERHEAT_LOCK, WEAPON_BY_ID, computePlateArm, etchedElementOf, etchedQualityOf, type LookId } from "../../../shared/src";
+import { ELEMENTS } from "../../../shared/src/catalog/affinities";
+import { ETCH_QUALITY_COLOR } from "../program/helpers";
 import { addPolygon } from "./groundShapes";
 import { both, box, discs, part, shape, type BodyPart, type MobBody } from "./mobParts";
 import { SPIRAL_BARREL_BUILDERS, SPIRAL_LOOK_REACH } from "./spiralGear";
@@ -28,6 +30,7 @@ export const LOOK_REACH: Readonly<Record<LookId, readonly [front: number, side: 
     ...ANTHILL_LOOK_REACH,
     ...PYRAMID_LOOK_REACH,
     ...CASE_LOOK_REACH,
+    etched: [0, 0.57],
 };
 
 const PI = Math.PI;
@@ -79,7 +82,7 @@ const hullClear = (s: number) => 56 - s * 0.5;
 /** Safe local x clear of a radius-25 turret base. */
 const turretClear = (s: number) => 30 - s * 0.5;
 
-const BUILDERS: Record<LookId, (s: number, w: number, loaded: boolean) => readonly BodyPart[]> = {
+const BUILDERS: Record<LookId, (s: number, w: number, loaded: boolean, etchCode: number) => readonly BodyPart[]> = {
     ...SPIRAL_BARREL_BUILDERS,
     ...ANTHILL_BARREL_BUILDERS,
     ...PYRAMID_BARREL_BUILDERS,
@@ -556,6 +559,25 @@ const BUILDERS: Record<LookId, (s: number, w: number, loaded: boolean) => readon
             part(0xff5a50, discs([(x0 + hs) * 0.5 + 3, 0, hw * 0.42]), none),
         ];
     },
+    // Two engraved rails meet at a diamond set into the muzzle.
+    etched: (s, w, _loaded, code) => {
+        const quality = ETCH_QUALITY_COLOR[etchedQualityOf(code)];
+        const element = etchedElementOf(code);
+        const rails = quality ? parseInt(quality.slice(1), 16) : GREY;
+        const gem = element ? parseInt(ELEMENTS[element].color.slice(1), 16) : WHITE;
+        const hs = s / 2, x = hs - 0.43 * w;
+        return [
+            part(STORM_SLATE, bar(-hs, hs, 0.45 * w, 0.08 * w), { outline: STORM_DARK }),
+            part(rails, both((path, side) => shape([
+                [-hs, side * 0.5 * w], [x, side * 0.5 * w], [hs - 0.12 * w, side * 0.56 * w],
+                [hs, side * 0.3 * w], [x, side * 0.13 * w], [-hs, side * 0.22 * w],
+            ])(path)), { outline: STORM_DARK, width: 0.55 }),
+            part(rails, bar(-hs, x, 0.06 * w), none),
+            part(gem, shape([[x - 0.36 * w, 0], [x, -0.35 * w], [x + 0.36 * w, 0], [x, 0.35 * w]]),
+                { outline: STORM_DARK, width: 0.68 }),
+        ];
+    },
+
     // Classic straight tube with one crisp raised neutral-grey muzzle collar.
     cannon: (s, w) => {
         const hs = s * 0.5, hw = w * 0.5, lip = Math.min(w * 0.28, s * 0.2);
@@ -968,12 +990,12 @@ export function heatedBarrel(look: MobBody, meter: number): MobBody {
 }
 
 /** A barrel of the catalogue in units of the world, around its middle and with the muzzle to the right. */
-export function barrelLook(kind: LookId, { size, width }: BarrelDims, isLoaded = true, wearCode: 0 | 1 | 2 | 3 | 4 | 5 = 0): MobBody {
-    const key = `${kind}:${size.toFixed(1)}:${width.toFixed(1)}:${isLoaded}:${wearCode}`;
+export function barrelLook(kind: LookId, { size, width }: BarrelDims, isLoaded = true, wearCode: 0 | 1 | 2 | 3 | 4 | 5 = 0, etchCode = 0): MobBody {
+    const key = `${kind}:${size.toFixed(1)}:${width.toFixed(1)}:${isLoaded}:${etchCode || wearCode}`;
     let look = barrels.get(key);
     if (!look) {
         if (barrels.size >= 768) barrels.clear();
-        const baseParts = BUILDERS[kind](size, width, isLoaded);
+        const baseParts = BUILDERS[kind](size, width, isLoaded, etchCode);
         const parts = wearCode ? appendWearFinishParts(baseParts, size, width, wearCode) : baseParts;
         barrels.set(key, look = { reach: size / 2 + width, parts });
     }
@@ -981,6 +1003,7 @@ export function barrelLook(kind: LookId, { size, width }: BarrelDims, isLoaded =
 }
 
 const catalogue = new Map<LookId, readonly BarrelDims[]>();
+const barrelFrameScratch = { size: 0, width: 0, scale: 1 };
 
 /**
  * The barrel of the catalogue that somebody carries, by its proportions, and how many times as large it is there.
@@ -995,13 +1018,21 @@ export function barrelFrame(kind: LookId, size: number, width: number): BarrelDi
         catalogue.set(kind, dims);
     }
     let found = dims[0], miss = Infinity;
-    for (const each of dims) {
-        const off = Math.abs(each.size / each.width - size / width);
-        if (off < miss) [found, miss] = [each, off];
+    const ratio = size / width;
+    for (let i = 0; i < dims.length; i++) {
+        const each = dims[i];
+        const off = Math.abs(each.size / each.width - ratio);
+        if (off < miss) {
+            found = each;
+            miss = off;
+        }
     }
     const scale = width / found.width;
     // The arm of a plate is as long as the core is large
-    return { size: kind === "shieldplate" ? size / scale : found.size, width: found.width, scale };
+    barrelFrameScratch.size = kind === "shieldplate" ? size / scale : found.size;
+    barrelFrameScratch.width = found.width;
+    barrelFrameScratch.scale = scale;
+    return barrelFrameScratch;
 }
 
 /** Paints a body as nothing but its lines. Each part still hides those behind it, so this needs a layer of its own. */

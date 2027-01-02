@@ -300,7 +300,10 @@ export abstract class ShieldEntity extends LivingEntity {
         const reach = thickness * 0.5 + radius;
         let ex: number, ey: number;
         if (geometry.kind === "plate") {
-            const { x: px, y: py, angle } = this.positionData.values, ux = Math.sin(angle), uy = -Math.cos(angle);
+            const { x: ox, y: oy, angle: oAngle } = this.ownerTank.positionData.values;
+            const dir = oAngle + geometry.angleOffsetRad, ux = Math.cos(dir), uy = Math.sin(dir);
+            const dist = this.ownerTank.physicsData.values.size + this.computePlateRadialOffset();
+            const px = ox + ux * dist, py = oy + uy * dist;
             const dx = x - px, dy = y - py, along = dy * ux - dx * uy, out = dx * ux + dy * uy, half = this.computePlateLength() * 0.5;
             if (Math.abs(along) <= half) return Math.abs(out) < reach ? { nx: ux, ny: uy, depth: reach - out } : null;
             const end = Math.sign(along) * half;

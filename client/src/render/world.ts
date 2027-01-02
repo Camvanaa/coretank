@@ -12,6 +12,7 @@ import {
     CORE_BY_ID,
     boostSkill,
     getHoldDeploySpec,
+    programLookOf,
     resolvePodFormationTargets,
     talentEffects,
     type DeployWallContext,
@@ -29,7 +30,7 @@ import {
     ZONE_THEMES,
     getZoneMapCanvas,
     getZoneTheme,
-    drawSuperMarker,
+    drawSuperMarker, drawEyeMarker,
     type ZoneId,
     type ZoneTheme,
     resolveZoneId,
@@ -58,7 +59,7 @@ import {
     TeamFlags,
 } from "../protocol/constants";
 import type { CardPose } from "../protocol/groundDrops";
-import { EDGE_CYAN, EDGE_RED, frenzyShift, frenzyStacks } from "./frenzy";
+import { EDGE_CYAN, EDGE_RED, frenzyShift, ownFrenzy } from "./frenzy";
 import { ClientEntity, DAMAGE_FLASH_MS, SampledPose, WorldState, isSpiralRoom, shortestAngleDiff } from "../protocol/state";
 import { SpiralGroundLayer, SPIRAL_ARENA_HALF, drawSpiralArenaMinimap, paintSpiralGroundFallback } from "./spiralGround";
 import { drawSpiralMinimapFeature, isSpiralUnlocked } from "./spiralMap";
@@ -185,7 +186,10 @@ import {
     pyramidFragmentLook,
 } from "./pyramidGear";
 import { drawCaseBurst, drawCaseGround, drawCaseHydroTrail, drawCaseLiveAura, isCaseBurstColor } from "./caseGear";
-import { hasShotLook, shotLook, splitShardLook, type ShotLook } from "./weaponShots";
+import { hasShotLook, shotLook, splitShardLook, type ShotLook as WeaponShotLook } from "./weaponShots";
+import { PROGRAM_BORDER, programShot } from "./programShots";
+import { ProgramLines, programRing } from "./programEffects";
+import { drawProgramGround } from "./programGrounds";
 import {
     drawCrucibleChargeEffect,
     drawEmberBodyMark,
@@ -264,6 +268,59 @@ const FRAME_MS_60 = 1000.0 / 60.0; // Exact WASM smoothing base (16.666666666666
 const TELEPORT_DISTANCE = 400;
 const PI2 = Math.PI * 2;
 const BURST_RAY_STEPS = 96;
+const CIRCLE_STEPS_96 = 96;
+const CIRCLE_STEPS_128 = 128;
+const CIRCLE_COS_96 = new Float64Array(CIRCLE_STEPS_96);
+const CIRCLE_SIN_96 = new Float64Array(CIRCLE_STEPS_96);
+for (let j = 0; j < CIRCLE_STEPS_96; j++) {
+    const a = (j * PI2) / CIRCLE_STEPS_96;
+    CIRCLE_COS_96[j] = Math.cos(a);
+    CIRCLE_SIN_96[j] = Math.sin(a);
+}
+const CIRCLE_COS_128 = new Float64Array(CIRCLE_STEPS_128);
+const CIRCLE_SIN_128 = new Float64Array(CIRCLE_STEPS_128);
+for (let j = 0; j < CIRCLE_STEPS_128; j++) {
+    const a = (j * PI2) / CIRCLE_STEPS_128;
+    CIRCLE_COS_128[j] = Math.cos(a);
+    CIRCLE_SIN_128[j] = Math.sin(a);
+}
+const wallRayScratch96 = new Float64Array(CIRCLE_STEPS_96);
+const wallRayScratch128 = new Float64Array(CIRCLE_STEPS_128);
+
+function hasNearbyWall(walls: Walls, x: number, y: number, r: number): boolean {
+    if (walls.domes?.near(x, y)) return true;
+    return Boolean(walls.outline?.near(x, y, r)) || hasNearbyBox(walls, x, y, r);
+}
+
+function hasNearbyBox({ boxes }: Walls, x: number, y: number, r: number): boolean {
+    for (let i = 0; i < boxes.length; i++) {
+        const w = boxes[i];
+        if (Math.abs(x - w.worldX) <= w.renderSize * 0.5 + r && Math.abs(y - w.worldY) <= w.renderWidth * 0.5 + r) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function clipWallCircle96(ctx: CanvasRenderingContext2D, walls: Walls, x: number, y: number, r: number): void {
+    if (!hasNearbyWall(walls, x, y, r)) return;
+    let clipped = false;
+    const limit = r - 1e-3;
+    for (let j = 0; j < CIRCLE_STEPS_96; j++) {
+        const d = clearBeam(walls, x, y, (j * PI2) / CIRCLE_STEPS_96, r);
+        wallRayScratch96[j] = d;
+        if (d < limit) clipped = true;
+    }
+    if (!clipped) return;
+    ctx.beginPath();
+    for (let j = 0; j < CIRCLE_STEPS_96; j++) {
+        const d = wallRayScratch96[j];
+        ctx.lineTo(d * CIRCLE_COS_96[j], d * CIRCLE_SIN_96[j]);
+    }
+    ctx.closePath();
+    ctx.clip();
+}
+
 const burstRayCache = new WeakMap<
     object,
     { outline: unknown; domes: unknown; boxesLen: number; pts: Float32Array }
@@ -282,9 +339,10 @@ function getCachedBurstRays(
     }
     const pts = entry ? entry.pts : new Float32Array((BURST_RAY_STEPS + 1) * 2);
     const reach = ev.radius + 4;
+    const nearWall = hasNearbyWall(walls, ev.x, ev.y, reach);
     for (let j = 0; j <= BURST_RAY_STEPS; j++) {
         const a = startAngle + (spanAngle * j) / BURST_RAY_STEPS;
-        const d = clearBeam(walls, ev.x, ev.y, a, reach);
+        const d = nearWall ? clearBeam(walls, ev.x, ev.y, a, reach) : reach;
         pts[j * 2] = d * Math.cos(a);
         pts[j * 2 + 1] = d * Math.sin(a);
     }
@@ -368,10 +426,76 @@ const PHASE_LINE = "#4fc3ff", PHASE_ALPHA = .8;
 /** How often a Mimic that lies there opens a crack, and for how long. */
 const MIMIC_PEEK = { every: 4200, open: 640 };
 
+interface GroundClipCacheEntry {
+    x: number;
+    y: number;
+    r: number;
+    outline: unknown;
+    domes: unknown;
+    boxed: boolean;
+    clipped: boolean;
+    pts: Float32Array;
+}
+const groundClipCache = new WeakMap<ClientEntity, GroundClipCacheEntry>();
+
+function clipGroundCircle(ctx: CanvasRenderingContext2D, walls: Walls, e: ClientEntity, radius: number): void {
+    const r = radius + 3;
+    const x = e.worldX, y = e.worldY;
+    if (!hasNearbyWall(walls, x, y, r)) return;
+    // Boxes come, go and move, so a footprint beside one is measured anew every frame.
+    const boxed = hasNearbyBox(walls, x, y, r);
+    let entry = groundClipCache.get(e);
+    if (
+        boxed ||
+        !entry ||
+        entry.boxed ||
+        entry.x !== x ||
+        entry.y !== y ||
+        entry.r !== r ||
+        entry.outline !== walls.outline ||
+        entry.domes !== walls.domes
+    ) {
+        const pts = entry ? entry.pts : new Float32Array(CIRCLE_STEPS_128 * 2);
+        let clipped = false;
+        const limit = r - 1e-3;
+        for (let j = 0; j < CIRCLE_STEPS_128; j++) {
+            const d = clearBeam(walls, x, y, (j * PI2) / CIRCLE_STEPS_128, r);
+            if (d < limit) clipped = true;
+            pts[j * 2] = d * CIRCLE_COS_128[j];
+            pts[j * 2 + 1] = d * CIRCLE_SIN_128[j];
+        }
+        if (entry) {
+            entry.x = x;
+            entry.y = y;
+            entry.r = r;
+            entry.outline = walls.outline;
+            entry.domes = walls.domes;
+            entry.boxed = boxed;
+            entry.clipped = clipped;
+        } else {
+            entry = { x, y, r, outline: walls.outline, domes: walls.domes, boxed, clipped, pts };
+            groundClipCache.set(e, entry);
+        }
+    }
+    if (!entry.clipped) return;
+    const pts = entry.pts;
+    ctx.beginPath();
+    for (let j = 0; j < CIRCLE_STEPS_128; j++) {
+        ctx.lineTo(pts[j * 2], pts[j * 2 + 1]);
+    }
+    ctx.closePath();
+    ctx.clip();
+}
+
+type ShotLook = WeaponShotLook | ReturnType<typeof programShot>;
+
 /** Whose shot an entity is, if that has a picture of its own. The guns of a rocket and of a minion are part of theirs. */
 function shotOf({ sides, styleFlags }: ClientEntity): ShotLook | undefined {
-    const kind = sides === 2 || styleFlags & StyleFlags.isShield ? undefined : lookOf(styleFlags);
-    return kind && hasShotLook(kind) ? kind : undefined;
+    if (sides === 2 || styleFlags & StyleFlags.isShield) return;
+    const kind = lookOf(styleFlags);
+    if (kind) return hasShotLook(kind) ? kind : undefined;
+    const program = programLookOf(styleFlags);
+    return program && programShot(program);
 }
 
 /** Small summons (legacy factory minions, skimmers) skip per-entity offscreen compositing when fading. */
@@ -570,6 +694,9 @@ export class WorldRenderer {
     private readonly visibleNormalRoots: ClientEntity[] = [];
     private readonly visibleNormalMobs: (MobTag | null)[] = [];
     private readonly visibleNormalShots: (ShotLook | undefined)[] = [];
+    private readonly glowIndices: number[] = [];
+    private readonly programLines = new ProgramLines();
+    private readonly programGrounds: ClientEntity[] = [];
     private readonly wallBoxes: ClientEntity[] = [];
     private readonly frameWalls: { outline: WallOutline | null; boxes: ClientEntity[]; domes?: Walls["domes"] } = { outline: null, boxes: [] };
     private readonly groundLayerBuckets: ClientEntity[][] = GROUND_LAYERS.map(() => []);
@@ -604,14 +731,22 @@ export class WorldRenderer {
         ctx.scale(scale, scale);
         if (entry.wallClip) {
             const r = entry.clipRadius;
-            ctx.beginPath();
-            for (let j = 0; j < 128; j++) {
-                const angle = (j * PI2) / 128;
-                const d = clearBeam(this.frameWalls, e.worldX, e.worldY, angle, r);
-                ctx.lineTo(d * Math.cos(angle), d * Math.sin(angle));
+            let clipped = false;
+            const limit = r - 1e-3;
+            for (let j = 0; j < CIRCLE_STEPS_128; j++) {
+                const d = clearBeam(this.frameWalls, e.worldX, e.worldY, (j * PI2) / CIRCLE_STEPS_128, r);
+                wallRayScratch128[j] = d;
+                if (d < limit) clipped = true;
             }
-            ctx.closePath();
-            ctx.clip();
+            if (clipped) {
+                ctx.beginPath();
+                for (let j = 0; j < CIRCLE_STEPS_128; j++) {
+                    const d = wallRayScratch128[j];
+                    ctx.lineTo(d * CIRCLE_COS_128[j], d * CIRCLE_SIN_128[j]);
+                }
+                ctx.closePath();
+                ctx.clip();
+            }
         }
         if (entry.rotated) ctx.rotate(e.worldAngle);
         drawZonePitWarning(
@@ -1491,6 +1626,8 @@ export class WorldRenderer {
         visibleNormalRoots.length = 0;
         visibleNormalMobs.length = 0;
         visibleNormalShots.length = 0;
+        this.glowIndices.length = 0;
+        this.programGrounds.length = 0;
         wallBoxes.length = 0;
         telegraphRoots.length = 0;
         prismRoots.length = 0;
@@ -1545,6 +1682,10 @@ export class WorldRenderer {
             }
 
             // Telegraphs & ground weapon effects (cull localized effects outside viewport)
+            if (hiddenName && !e.sides && e.name.startsWith("ground:program:")) {
+                if (!this.isCulledWithMob(e, mob, cullMinX, cullMaxX, cullMinY, cullMaxY)) this.programGrounds.push(e);
+                continue;
+            }
             const isGroundTel = hiddenName && e.name.charCodeAt(0) === 103 /* 'g' */ && (
                 e.name === "ground:storm:wind" || e.name === "ground:storm:pin" ||
                 e.name.startsWith("ground:pit:") || e.name.startsWith("ground:frozen:") ||
@@ -1584,6 +1725,9 @@ export class WorldRenderer {
             if (zoneTheme && isWall) continue;
             if (this.isCulledWithMob(e, mob, cullMinX, cullMaxX, cullMinY, cullMaxY)) continue;
 
+            if (hiddenName && e.name.startsWith("glow:") && e.name !== "glow:faint" && e.sides > 0 && (e.styleFlags & StyleFlags.isVisible)) {
+                this.glowIndices.push(visibleNormalRoots.length);
+            }
             visibleNormalRoots.push(e);
             visibleNormalMobs.push(mob);
             visibleNormalShots.push(shot);
@@ -1637,7 +1781,19 @@ export class WorldRenderer {
 
         const isPyramidZone = zoneTheme?.id === "pyramid";
         const selfTeamKey = selfEntForSeam ? selfEntForSeam.teamKey : (state.camera?.teamKey ?? 0);
+        const reduced = isReducedMotion();
         this.aboveDarknessRoots.length = 0;
+
+        // Keep fields below warnings and creatures, including under the darkness veil.
+        for (let i = 0; i < this.programGrounds.length; i++) {
+            const e = this.programGrounds[i];
+            const friendly = (selfPlayerKey !== 0 && e.ownerKey === selfPlayerKey) || (selfTeamKey !== 0 && e.teamKey === selfTeamKey);
+            ctx.save();
+            ctx.setTransform(target.scale, 0, 0, target.scale, e.worldX * target.scale + target.originX, e.worldY * target.scale + target.originY);
+            clipGroundCircle(ctx, walls, e, e.renderSize);
+            drawProgramGround(ctx, e.name, e.renderSize, this.palette.get(e.color).hex, friendly, this.normalBodyColors, now, e.createdAtMs, scale, reduced, this.shotSprites, this.paintNormal, target.scale);
+            ctx.restore();
+        }
 
         // Pass A.5: story objects, ground-plane Beacon circles, VisualEvents (HealPulse, BlastRing), persistent tether beams, hold-deploy preview,
         // Expedition telegraphs & ground drops, and self stealth halo under tanks
@@ -1657,9 +1813,10 @@ export class WorldRenderer {
         } else {
             this.beaconField.reset();
         }
-        if (state.visualEvents.length > 0) {
+        if (state.visualEvents.length || state.programEvents.length) {
             state.pruneVisualEvents(now);
-            if (!isPyramidZone) this.drawVisualEvents(target, state, walls, now, false);
+            if (state.programEvents.length) this.programLines.draw(target, state.programEvents, this.normalBodyColors, now, reduced);
+            if (!isPyramidZone && state.visualEvents.length) this.drawVisualEvents(target, state, walls, now, false);
         }
         if (zoneTheme) {
             const isFrozen = zoneTheme.id === "frozensea";
@@ -1698,8 +1855,10 @@ export class WorldRenderer {
         }
 
         // Pass B: regular world entities (own deployables get a crisp outer outline per docs/plan/06-ui.md)
-        const reduced = isReducedMotion();
+        if (this.glowIndices.length) this.drawProgramRings(target, now, reduced);
         const hasEntityEffects = state.entityEffects.size > 0 || state.selfEffectMask !== 0;
+        const hasSelfEffects = state.selfEffects.length > 0;
+        const ownFrenzyCount = hasSelfEffects ? (ownFrenzy(state, now)?.stacks ?? 0) : 0;
         const hasAnyElements = state.elements.hasAnyPersistent;
         const markBudget = crowdLevel >= 2 ? 24 : Infinity;
         let drawnSecondaryMarks = 0;
@@ -1749,8 +1908,11 @@ export class WorldRenderer {
                 }
             }
             if (zoneTheme && mob?.disguise) return 0;
+            const frenzy = e.key === selfPlayerKey && hasSelfEffects
+                ? ownFrenzyCount
+                : ((effMask & EFFECT_BIT_BY_ID.frenzy) !== 0 ? 3 : 0);
             return (effMask & EFFECT_BIT_BY_ID.phase) !== 0 ? this.drawPhased(target, e)
-                : this.drawRootEntity(target, e, now, frenzyStacks(state, e, now), mob, shot);
+                : this.drawRootEntity(target, e, now, frenzy, mob, shot);
         };
 
         for (let i = 0; i < visibleNormalRoots.length; i++) {
@@ -1900,8 +2062,11 @@ export class WorldRenderer {
                         (effMask & EFFECT_BIT_BY_ID.phase) !== 0
                     );
                 }
+                const frenzy = e.key === selfPlayerKey && hasSelfEffects
+                    ? ownFrenzyCount
+                    : ((effMask & EFFECT_BIT_BY_ID.frenzy) !== 0 ? 3 : 0);
                 visibleCount += (effMask & EFFECT_BIT_BY_ID.phase) !== 0 ? this.drawPhased(target, e)
-                    : this.drawRootEntity(target, e, now, frenzyStacks(state, e, now));
+                    : this.drawRootEntity(target, e, now, frenzy);
             }
             drawReactionBursts(
                 target,
@@ -2254,6 +2419,31 @@ export class WorldRenderer {
         const selfPlayerKey = selfEnt?.key ?? 0;
         this.warningBatch.begin(hasSelf, selfEnt ? selfEnt.worldX : 0, selfEnt ? selfEnt.worldY : 0, selfEnt ? selfEnt.renderSize : 0);
 
+        const resolveShotRarity = (ent: ClientEntity, kind: WeaponId): Rarity => {
+            if (state && selfPlayerKey !== 0 && ent.ownerKey === selfPlayerKey && state.camera) {
+                const ownBuild = state.builds.get(state.camera.tank);
+                if (ownBuild) {
+                    let best: Rarity = 0, found = false;
+                    for (const w of ownBuild.weapons) {
+                        if (w.kind === kind && (!found || w.rarity > best)) { best = w.rarity; found = true; }
+                    }
+                    if (found) return best;
+                }
+            }
+            const owner = state && ent.ownerKey ? state.entities.get(ent.ownerKey) : undefined;
+            const scaleFactor = ((owner?.renderSize || 50) / 50);
+            const def = WEAPON_BY_ID[kind];
+            let bestR: Rarity = 0, bestDiff = Infinity;
+            for (let r = 0; r < 8; r++) {
+                const b = def.rarities[r]?.barrels[0];
+                if (!b) continue;
+                const expected = b.width * 0.5 * b.sizeRatio * scaleFactor;
+                const diff = Math.abs(ent.renderSize - expected);
+                if (diff < bestDiff) { bestDiff = diff; bestR = r as Rarity; }
+            }
+            return bestR;
+        };
+
         for (let i = 0; i < roots.length; i++) {
             const e = roots[i];
             if (e.name === "ground:storm:wind" && !e.sides && (e.nameFlags & NameFlags.hiddenName)) {
@@ -2273,84 +2463,36 @@ export class WorldRenderer {
             const pyramid = e.name.startsWith("ground:pyramid:");
             const caseGround = e.name.startsWith("ground:case:");
             const liveShot = e.sides === 1 && (e.styleFlags & StyleFlags.isShield) === 0 ? lookOf(e.styleFlags) : undefined;
-            const resolveShotRarity = (kind: WeaponId): Rarity => {
-                if (state && selfPlayerKey !== 0 && e.ownerKey === selfPlayerKey && state.camera) {
-                    const ownBuild = state.builds.get(state.camera.tank);
-                    if (ownBuild) {
-                        let best: Rarity = 0, found = false;
-                        for (const w of ownBuild.weapons) {
-                            if (w.kind === kind && (!found || w.rarity > best)) { best = w.rarity; found = true; }
-                        }
-                        if (found) return best;
-                    }
-                }
-                const owner = state && e.ownerKey ? state.entities.get(e.ownerKey) : undefined;
-                const scaleFactor = ((owner?.renderSize || 50) / 50);
-                const def = WEAPON_BY_ID[kind];
-                let bestR: Rarity = 0, bestDiff = Infinity;
-                for (let r = 0; r < 8; r++) {
-                    const b = def.rarities[r]?.barrels[0];
-                    if (!b) continue;
-                    const expected = b.width * 0.5 * b.sizeRatio * scaleFactor;
-                    const diff = Math.abs(e.renderSize - expected);
-                    if (diff < bestDiff) { bestDiff = diff; bestR = r as Rarity; }
-                }
-                return bestR;
-            };
             const spiralAura = liveShot === "sunflare" || (liveShot === "rimewheel" && (e.styleFlags & StyleFlags.isFragment) !== 0);
             if (spiralAura && (e.styleFlags & StyleFlags.isVisible) !== 0 && e.renderOpacity > 0.05) {
-                const shotRarity = resolveShotRarity(liveShot);
+                const shotRarity = resolveShotRarity(e, liveShot);
                 const auraR = liveShot === "rimewheel"
                     ? atRarity(WEAPON_BY_ID.rimewheel, shotRarity).rime!.grindRadius
                     : atRarity(WEAPON_BY_ID.sunflare, shotRarity).flare!.auraRadius;
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
-                if (walls.domes?.near(e.worldX, e.worldY) || walls.outline?.near(e.worldX, e.worldY, auraR + 4) || walls.boxes.length) {
-                    ctx.beginPath();
-                    for (let j = 0; j < 96; j++) {
-                        const angle = j * PI2 / 96, d = clearBeam(walls, e.worldX, e.worldY, angle, auraR + 4);
-                        ctx.lineTo(d * Math.cos(angle), d * Math.sin(angle));
-                    }
-                    ctx.closePath();
-                    ctx.clip();
-                }
+                clipWallCircle96(ctx, walls, e.worldX, e.worldY, auraR + 4);
                 ctx.globalAlpha = e.renderOpacity;
                 drawSpiralLiveAura(ctx, liveShot, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion(), auraR);
                 ctx.restore();
             }
             if (liveShot === "scarabgun" && e.renderWidth > 0 && (e.styleFlags & StyleFlags.isVisible) !== 0 && e.renderOpacity > 0.05) {
-                const auraR = atRarity(WEAPON_BY_ID.scarabgun, resolveShotRarity("scarabgun")).scarab!.blastRadius;
+                const auraR = atRarity(WEAPON_BY_ID.scarabgun, resolveShotRarity(e, "scarabgun")).scarab!.blastRadius;
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
-                if (walls.domes?.near(e.worldX, e.worldY) || walls.outline?.near(e.worldX, e.worldY, auraR + 4) || walls.boxes.length) {
-                    ctx.beginPath();
-                    for (let j = 0; j < 96; j++) {
-                        const angle = j * PI2 / 96, d = clearBeam(walls, e.worldX, e.worldY, angle, auraR + 4);
-                        ctx.lineTo(d * Math.cos(angle), d * Math.sin(angle));
-                    }
-                    ctx.closePath();
-                    ctx.clip();
-                }
+                clipWallCircle96(ctx, walls, e.worldX, e.worldY, auraR + 4);
                 ctx.globalAlpha = e.renderOpacity;
                 drawPyramidLiveAura(ctx, e.renderWidth, this.palette.get(e.color).hex, this.bodyColors(0, false), auraR);
                 ctx.restore();
             }
             if (liveShot === "voltpulse" && (e.styleFlags & StyleFlags.isVisible) !== 0 && e.renderOpacity > 0.05) {
-                const auraR = atRarity(WEAPON_BY_ID.voltpulse, resolveShotRarity("voltpulse")).voltpulse!.zapRadius;
+                const auraR = atRarity(WEAPON_BY_ID.voltpulse, resolveShotRarity(e, "voltpulse")).voltpulse!.zapRadius;
                 ctx.save();
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
-                if (walls.domes?.near(e.worldX, e.worldY) || walls.outline?.near(e.worldX, e.worldY, auraR + 4) || walls.boxes.length) {
-                    ctx.beginPath();
-                    for (let j = 0; j < 96; j++) {
-                        const angle = j * PI2 / 96, d = clearBeam(walls, e.worldX, e.worldY, angle, auraR + 4);
-                        ctx.lineTo(d * Math.cos(angle), d * Math.sin(angle));
-                    }
-                    ctx.closePath();
-                    ctx.clip();
-                }
+                clipWallCircle96(ctx, walls, e.worldX, e.worldY, auraR + 4);
                 ctx.globalAlpha = e.renderOpacity;
                 drawCaseLiveAura(ctx, auraR, e.renderSize, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
                 ctx.restore();
@@ -2404,11 +2546,7 @@ export class WorldRenderer {
                 const forgeWave = isForge && wave;
                 const antWave = wave && e.name.startsWith("ground:pit:wave:60");
                 const clipR = e.renderSize + (forgeWave || antWave ? 44 : drumWave || frozenWave ? 18 : arc ? 3 + arcW * 0.5 : 3);
-                const needClip = Boolean(
-                    walls.domes?.near(e.worldX, e.worldY) ||
-                    walls.outline?.near(e.worldX, e.worldY, clipR) ||
-                    walls.boxes.length > 0
-                );
+                const needClip = hasNearbyWall(walls, e.worldX, e.worldY, clipR);
                 if (this.warningBatch.addPitMark(
                     e,
                     e.name,
@@ -2430,17 +2568,8 @@ export class WorldRenderer {
                 ctx.translate((e.worldX - this.drawCamX) * scale + viewW / 2, (e.worldY - this.drawCamY) * scale + viewH / 2);
                 ctx.scale(scale, scale);
                 const circle = frozen || pin || spiral || anthill || pyramid || caseGround || e.name === "ground:forge:molten";
-                const radius = mine ? atRarity(WEAPON_BY_ID.minelayer, resolveShotRarity("minelayer")).mine!.radius : e.renderSize;
-                const r = radius + 3;
-                if (circle && (walls.domes?.near(e.worldX, e.worldY) || walls.outline?.near(e.worldX, e.worldY, r) || walls.boxes.length)) {
-                    ctx.beginPath();
-                    for (let j = 0; j < 128; j++) {
-                        const angle = j * PI2 / 128, d = clearBeam(walls, e.worldX, e.worldY, angle, r);
-                        ctx.lineTo(d * Math.cos(angle), d * Math.sin(angle));
-                    }
-                    ctx.closePath();
-                    ctx.clip();
-                }
+                const radius = mine ? atRarity(WEAPON_BY_ID.minelayer, resolveShotRarity(e, "minelayer")).mine!.radius : e.renderSize;
+                if (circle) clipGroundCircle(ctx, walls, e, radius);
                 if (!circle) ctx.rotate(e.worldAngle);
                 if (caseGround) {
                     drawCaseGround(ctx, e.name, radius, e.renderWidth, e.worldAngle, this.palette.get(e.color).hex, this.bodyColors(0, false), now, isReducedMotion());
@@ -2967,7 +3096,8 @@ export class WorldRenderer {
         preShot?: ShotLook
     ): number {
         let drawn = 0;
-        const alpha = e.renderOpacity;
+        const faint = e.name === "glow:faint" && (e.nameFlags & NameFlags.hiddenName) && e.ownerKey !== 0 && e.ownerKey === this.frameState?.camera?.playerKey;
+        const alpha = faint ? e.renderOpacity * .35 : e.renderOpacity;
         const shot = preShot !== undefined ? preShot : shotOf(e);
         if (alpha > 0) {
             // f200: fade the body and its lower passes together. An upper part draws
@@ -3026,7 +3156,7 @@ export class WorldRenderer {
             const mob = preMob !== undefined ? preMob : (e.name ? mobTag(e) : null);
             const dummy = mob || !e.name ? null : dummyTag(e);
             const entry = this.palette.get(e.color);
-            const body = wholeSummon ?? (mob ? mobBody(mob.kind, mob.action, mob.rarity) : dummy ? dummyBody(dummy.rarity) : e.name.startsWith("pit:") && (e.nameFlags & NameFlags.hiddenName)
+            const body = wholeSummon ?? (typeof shot === "function" ? shot(entry.hex) : mob ? mobBody(mob.kind, mob.action, mob.rarity) : dummy ? dummyBody(dummy.rarity) : e.name.startsWith("pit:") && (e.nameFlags & NameFlags.hiddenName)
                 ? this.pitBody(e.name.slice(4), entry.hex)
                 : shot && (shot === "splitcore" && (e.styleFlags & StyleFlags.isFragment) !== 0
                     ? splitShardLook(entry.hex)
@@ -3068,29 +3198,11 @@ export class WorldRenderer {
                 return drawn + 1;
             }
 
-            const softStroke = this.config.strokeSoftColor;
-            let fill = entry.fill;
-            let stroke = softStroke ? entry.stroke : this.palette.solidStrokeColor;
-
-            // f200 resolves root style for both effects. Damage is continuous; flash then tints fill.
-            if (rootDmgFlash > 0) {
-                fill = this.palette.getDamageFlashFill(entry, rootDmgFlash, rootInvincFlash);
-                stroke = this.palette.getDamageFlashStroke(entry, rootDmgFlash, softStroke);
-            } else if (rootInvincFlash) {
-                fill = entry.invincFill;
-            }
-            if (flat) fill = stroke = flat;
-
-            if (wire && !isShield) {
-                fill = HOLLOW;
-                stroke = PHASE_LINE;
-            }
-
             style.identity = false;
             if (body) {
                 const upright = mob !== null && (mob.kind === "rodder" || (mob.kind === "relay" && mob.action !== "link") || (mob.kind === "icePillar" && mob.action === "") || mob.kind === "antegg" || mob.kind === "nesthole" || mob.kind === "sandglass");
                 const spinLeaf = mob?.kind === "shell" && mob.action === "leafshield";
-                const size = scale * (shot === "harpoon" ? HARPOON_RADIUS : e.renderSize), angle = dummy || upright ? 0 : shot === "boomerang" ? performance.now() * 0.022 : shot === "rimewheel" ? (isReducedMotion() ? e.worldAngle : this.frameNow * 0.028) : spinLeaf ? (isReducedMotion() ? e.worldAngle : this.frameNow * 0.016) : e.worldAngle;
+                const size = scale * (shot === "harpoon" ? HARPOON_RADIUS : e.renderSize), angle = dummy || upright ? 0 : shot === "boomerang" ? this.frameNow * 0.022 : shot === "rimewheel" ? (isReducedMotion() ? e.worldAngle : this.frameNow * 0.028) : spinLeaf ? (isReducedMotion() ? e.worldAngle : this.frameNow * 0.016) : e.worldAngle;
                 const cos = Math.cos(angle) * size, sin = Math.sin(angle) * size;
                 ctx.setTransform(cos, sin, -sin, cos, tx, ty);
             } else if (e.sides === 1 && !isShield) {
@@ -3117,11 +3229,24 @@ export class WorldRenderer {
                 } else if (lookOf(e.styleFlags) === "shieldplate") {
                     const plate = shieldPlateLook(e.renderSize, e.renderWidth, e.maxHealth > 0 ? e.renderHealth / e.maxHealth : 1);
                     drawMobBody(ctx, plate, e.renderBorderWidth, this.bodyColors(rootDmgFlash, rootInvincFlash));
-                } else this.drawShieldShape(ctx, e, fill, stroke, rootDmgFlash > 0);
+                } else {
+                    const softStroke = this.config.strokeSoftColor;
+                    let fill = entry.fill;
+                    let stroke = softStroke ? entry.stroke : this.palette.solidStrokeColor;
+                    if (rootDmgFlash > 0) {
+                        fill = this.palette.getDamageFlashFill(entry, rootDmgFlash, rootInvincFlash);
+                        stroke = this.palette.getDamageFlashStroke(entry, rootDmgFlash, softStroke);
+                    } else if (rootInvincFlash) {
+                        fill = entry.invincFill;
+                    }
+                    if (flat) fill = stroke = flat;
+                    this.drawShieldShape(ctx, e, fill, stroke, rootDmgFlash > 0);
+                }
                 invalidateStyle(style);
             } else if (barrel) {
                 const frame = barrelFrame(barrel, e.renderSize, e.renderWidth), border = e.renderBorderWidth / frame.scale;
-                const base = barrelLook(barrel, frame, (e.styleFlags & StyleFlags.isUnloaded) === 0, wearCodeOfFlags(e.styleFlags));
+                const base = barrelLook(barrel, frame, (e.styleFlags & StyleFlags.isUnloaded) === 0, wearCodeOfFlags(e.styleFlags),
+                    barrel === "etched" ? e.barrelFlags >>> 1 : 0);
                 const look = barrel === "overheater" && !flat && !wire ? heatedBarrel(base, e.barrelFlags >>> 1) : base;
                 // Some barrels are turned round, for the plain shape to be wide at the back
                 if (e.trapezoidDirection) ctx.rotate(-e.trapezoidDirection);
@@ -3152,7 +3277,7 @@ export class WorldRenderer {
                 let touchedStyle = false;
                 if (shot || wholeSummon) {
                     const rawSize = shot === "harpoon" ? HARPOON_RADIUS : e.renderSize;
-                    this.shotSprites.draw(ctx, body, rawSize * scale, e.renderBorderWidth / rawSize, paint, baseColors, rootDmgFlash);
+                    this.shotSprites.draw(ctx, body, rawSize * scale, typeof shot === "function" ? PROGRAM_BORDER : e.renderBorderWidth / rawSize, paint, baseColors, rootDmgFlash);
                     if (shot === "leafblade" && e.renderWidth > 0 && e.renderWidth < 90) {
                         drawLeafBladeCracks(ctx, e.renderWidth);
                         touchedStyle = true;
@@ -3222,6 +3347,21 @@ export class WorldRenderer {
                 drawDendroCore(ctx, e.renderSize, e.renderWidth, e.renderBorderWidth, e.color, this.frameNow, isReducedMotion(), e.worldAngle);
                 invalidateStyle(style);
             } else {
+                const softStroke = this.config.strokeSoftColor;
+                let fill = entry.fill;
+                let stroke = softStroke ? entry.stroke : this.palette.solidStrokeColor;
+                // f200 resolves root style for both effects. Damage is continuous; flash then tints fill.
+                if (rootDmgFlash > 0) {
+                    fill = this.palette.getDamageFlashFill(entry, rootDmgFlash, rootInvincFlash);
+                    stroke = this.palette.getDamageFlashStroke(entry, rootDmgFlash, softStroke);
+                } else if (rootInvincFlash) {
+                    fill = entry.invincFill;
+                }
+                if (flat) fill = stroke = flat;
+                if (wire) {
+                    fill = HOLLOW;
+                    stroke = PHASE_LINE;
+                }
                 drawEntityShape(
                     ctx,
                     e.sides,
@@ -3244,6 +3384,61 @@ export class WorldRenderer {
         }
 
         return drawn;
+    }
+
+    private drawProgramRings({ ctx, scale, originX, originY }: EntityDrawTarget, now: number, calm: boolean): void {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        const roots = this.visibleNormalRoots;
+        const shots = this.visibleNormalShots;
+        const indices = this.glowIndices;
+        let lastColorId = -1;
+        let lastTeamHex = 0;
+        let lastShot: ShotLook | undefined = undefined;
+        let lastShotTeam = -1;
+        let lastShotReach = 1;
+        let lastRingName = "";
+        let lastRing: ReturnType<typeof programRing> | undefined = undefined;
+        let lastAlpha = -1;
+        for (let i = 0; i < indices.length; i++) {
+            const index = indices[i];
+            const e = roots[index], shot = shots[index];
+            let team: number;
+            if (e.color === lastColorId) {
+                team = lastTeamHex;
+            } else {
+                lastColorId = e.color;
+                team = lastTeamHex = this.palette.get(e.color).hex;
+            }
+            const size = shot === "harpoon" ? HARPOON_RADIUS : e.renderSize;
+            let reach: number;
+            if (shot !== undefined) {
+                if (shot === lastShot && team === lastShotTeam) {
+                    reach = lastShotReach;
+                } else {
+                    lastShot = shot;
+                    lastShotTeam = team;
+                    reach = lastShotReach = typeof shot === "function" ? shot(team).reach : shotLook(shot, team).reach;
+                }
+            } else {
+                reach = e.sides > 2 ? Math.SQRT2 : 1;
+            }
+            const border = typeof shot === "function" ? size * PROGRAM_BORDER : e.renderBorderWidth;
+            const radius = (size * (reach + .16) + border * .5) * scale;
+            const alpha = e.renderOpacity;
+            if (alpha !== lastAlpha) {
+                lastAlpha = alpha;
+                ctx.globalAlpha = alpha;
+            }
+            let ring = lastRing;
+            if (e.name !== lastRingName || !ring) {
+                lastRingName = e.name;
+                ring = lastRing = programRing(e.name, now, calm);
+            }
+            this.shotSprites.drawAligned(ctx, ring, e.worldX * scale + originX, e.worldY * scale + originY,
+                radius, .1, this.paintNormal, this.normalBodyColors);
+        }
+        ctx.restore();
     }
 
     /** Crisp electric halo around physical projectiles electrified by passing through an allied Wire Gun wire. */
@@ -4678,7 +4873,7 @@ export class WorldRenderer {
         return { x: ax, y: ay };
     }
 
-    /** Minimap interior for a separate canvas (square in PvP/Sandbox, biome-styled 80x24 wide in Expedition). */
+    /** Minimap interior for a separate canvas (non-three-tier modes: Colosseum, Spiral, Sandbox, classic PvP, death). */
     public drawMinimapView(
         ctx: CanvasRenderingContext2D,
         state: WorldState,
@@ -4867,8 +5062,17 @@ export class WorldRenderer {
             const tracked = state.story && originOf(zoneTheme.id) ? getTrackedText() : null;
             const trackedId = tracked ? tracked.place.id : null;
             const flagSize = Math.max(6.5, dotR * 1.9);
-            for (const storyTarget of storyTargetPlaces(zoneTheme.id, state.story)) {
-                if (storyTarget.id === trackedId) continue;
+            const self = state.getPlayer();
+            const selfPos = self ? { x: self.worldX, y: self.worldY } : null;
+            for (const storyTarget of storyTargetPlaces(zoneTheme.id, state.story, state.zone?.open, selfPos)) {
+                if (storyTarget.zone !== zoneTheme.id) continue;
+                if (
+                    tracked &&
+                    tracked.zone === storyTarget.zone &&
+                    (storyTarget.id ? storyTarget.id === trackedId : storyTarget.x === tracked.place.x && storyTarget.y === tracked.place.y)
+                ) {
+                    continue;
+                }
                 drawStoryTargetMarker(
                     ctx,
                     ((storyTarget.x - arena.leftX) / aw) * width,
@@ -4886,7 +5090,6 @@ export class WorldRenderer {
                         TRACKED_TEXT_COLOR
                     );
                 } else if (originOf(tracked.zone)) {
-                    const self = state.getPlayer();
                     const from = localToWorld(zoneTheme.id, self ? self.worldX : 0, self ? self.worldY : 0);
                     const to = localToWorld(tracked.zone, tracked.place.x, tracked.place.y);
                     const dx = to.wx - from.wx;
@@ -4919,6 +5122,9 @@ export class WorldRenderer {
                     drawMapBeaconMark(ctx, mx + mateR * 1.65, my - mateR * 0.05, Math.max(9.5, mateR * 1.6), mate.beacon.ready === 0);
                 }
             }
+        }
+        for (const { x, y } of state.eyeMarkers) {
+            drawEyeMarker(ctx, (x - arena.leftX) / aw * width, (y - arena.topY) / ah * height);
         }
         if (this.config.minimapViewport) {
             const vw = (this.viewW / this.scale / aw) * width;

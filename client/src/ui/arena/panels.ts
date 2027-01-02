@@ -50,6 +50,7 @@ const CONTROLS: readonly (MessageKey | readonly [readonly KeySpec[], MessageKey]
     [[formatKeyCode(ZONE_KEYS.stats)], "zone.statsTitle"],
     [[formatKeyCode(ZONE_KEYS.book)], "book.title"],
     [[{ dynamic: "mapKey" }], "controls.map"],
+    [["Alt"], "controls.mapDifficulty"],
 ];
 
 const SCALE_KEYS: readonly MessageKey[] = ["settings.scaleSmall", "settings.scaleMedium", "settings.scaleLarge"];

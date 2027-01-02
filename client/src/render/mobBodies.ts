@@ -178,12 +178,26 @@ const mound = (bursts: boolean): Surroundings => ({
         ctx.lineWidth = 0.12;
         ctx.stroke(path);
         ctx.fillStyle = colors.fill(0x947a5c);
-        ctx.fill(new Path2D("M-.55 -.3a.2 .16 0 1 0 .4 0a.2 .16 0 1 0 -.4 0M.18 .38a.17 .13 0 1 0 .34 0a.17 .13 0 1 0 -.34 0"));
+        ctx.fill(svgPath(MOUND_SPOTS));
         ctx.lineWidth = bursts ? 0.13 : 0.08;
-        ctx.stroke(new Path2D(bursts ? "M-.72 .1L-.3 -.08L-.05 .2L.3 -.05L.75 .12M-.05 .2L-.16 .68M.3 -.05L.2 -.62" : "M-.35 .02L-.05 .14L.2 -.08"));
+        ctx.stroke(svgPath(bursts ? MOUND_CRACK_BURST : MOUND_CRACK_IDLE));
         ctx.restore();
     },
 });
+
+const svgPathCache = new Map<string, Path2D>();
+function svgPath(d: string): Path2D {
+    let p = svgPathCache.get(d);
+    if (!p) svgPathCache.set(d, p = new Path2D(d));
+    return p;
+}
+
+const MOUND_SPOTS = "M-.55 -.3a.2 .16 0 1 0 .4 0a.2 .16 0 1 0 -.4 0M.18 .38a.17 .13 0 1 0 .34 0a.17 .13 0 1 0 -.34 0";
+const MOUND_CRACK_BURST = "M-.72 .1L-.3 -.08L-.05 .2L.3 -.05L.75 .12M-.05 .2L-.16 .68M.3 -.05L.2 -.62";
+const MOUND_CRACK_IDLE = "M-.35 .02L-.05 .14L.2 -.08";
+const MUD_SPOTS = "M-.42 -.3a.17 .12 0 1 0 .34 0a.17 .12 0 1 0 -.34 0M.12 .3a.13 .09 0 1 0 .26 0a.13 .09 0 1 0 -.26 0";
+const CLOUD_SPOTS = "M-.5 -.2a.2 .2 0 1 0 .4 0a.2 .2 0 1 0 -.4 0M.1 .3a.26 .26 0 1 0 .52 0a.26 .26 0 1 0 -.52 0M.2 -.5a.13 .13 0 1 0 .26 0a.13 .13 0 1 0 -.26 0";
+const ICE_GLINT = "M-.62 -.2L-.2 -.62L.06 -.62L-.62 .06Z";
 
 /** One half of a Mimic, as it opens along the middle. */
 const lid = (color: number, side: 1 | -1, open: number): BodyPart[] => [
@@ -834,14 +848,14 @@ export function drawGroundPatch(ctx: CanvasRenderingContext2D, kind: string, bor
         ctx.fillStyle = colors.fill(edge);
         ctx.fill(path);
         ctx.fillStyle = colors.fill(spots);
-        ctx.fill(new Path2D("M-.42 -.3a.17 .12 0 1 0 .34 0a.17 .12 0 1 0 -.34 0M.12 .3a.13 .09 0 1 0 .26 0a.13 .09 0 1 0 -.26 0"));
+        ctx.fill(svgPath(MUD_SPOTS));
     } else if (look === "acid") {
         addLoop(path, PUDDLE.map((r, i) => ({ x: r * Math.cos(turn + i * 0.698), y: r * Math.sin(turn + i * 0.698) })));
         ctx.globalAlpha *= 0.85;
         ctx.fillStyle = colors.fill(0x9dbb1c);
         ctx.fill(path);
         ctx.fillStyle = colors.fill(0xc3e02f);
-        ctx.fill(new Path2D(ACID));
+        ctx.fill(svgPath(ACID));
         const bubbles = new Path2D();
         for (let i = 0; i < 6; i++) {
             const a = turn + i * 2.4, r = 0.2 + 0.1 * i, way = (now * 0.0012 + i * 0.29) % 1;
@@ -859,7 +873,7 @@ export function drawGroundPatch(ctx: CanvasRenderingContext2D, kind: string, bor
         ctx.fill(path);
         ctx.globalAlpha *= 0.8;
         ctx.fillStyle = colors.fill(0x86bf2c);
-        ctx.fill(new Path2D("M-.5 -.2a.2 .2 0 1 0 .4 0a.2 .2 0 1 0 -.4 0M.1 .3a.26 .26 0 1 0 .52 0a.26 .26 0 1 0 -.52 0M.2 -.5a.13 .13 0 1 0 .26 0a.13 .13 0 1 0 -.26 0"));
+        ctx.fill(svgPath(CLOUD_SPOTS));
     } else {
         path.roundRect(-1 + border / 2, -1 + border / 2, 2 - border, 2 - border, 0.12);
         ctx.fillStyle = colors.fill(0xbfe6f7);
@@ -874,7 +888,7 @@ export function drawGroundPatch(ctx: CanvasRenderingContext2D, kind: string, bor
         ctx.setLineDash([]);
         if (isSolid) {
             ctx.fillStyle = colors.fill(0xe6f7ff);
-            ctx.fill(new Path2D("M-.62 -.2L-.2 -.62L.06 -.62L-.62 .06Z"));
+            ctx.fill(svgPath(ICE_GLINT));
         }
     }
 }
@@ -928,7 +942,8 @@ export interface MobSpriteOptions {
 }
 
 interface FastSpriteSlot {
-    readonly key: string;
+    key: string;
+    sizeKey: number;
     paint: string;
     entry: SpriteEntry;
 }
@@ -1093,6 +1108,9 @@ export class SpriteBudget {
 export class MobSprites {
     private readonly images = new Map<string, SpriteEntry>();
     private readonly fastByBody = new Map<string, Map<number, FastSpriteSlot>>();
+    private lastBodyKey = "";
+    private lastFastSub?: Map<number, FastSpriteSlot>;
+    private hitTint?: SpriteEntry;
     private readonly budget: SpriteBudget;
     private pixels = 0;
     private artRev = -1;
@@ -1145,6 +1163,9 @@ export class MobSprites {
         }
         this.images.clear();
         this.fastByBody.clear();
+        this.lastBodyKey = "";
+        this.lastFastSub = undefined;
+        this.hitTint = undefined;
         this.pixels = 0;
     }
 
@@ -1156,6 +1177,9 @@ export class MobSprites {
         }
         this.images.clear();
         this.fastByBody.clear();
+        this.lastBodyKey = "";
+        this.lastFastSub = undefined;
+        this.hitTint = undefined;
         this.pixels = 0;
     }
 
@@ -1229,7 +1253,7 @@ export class MobSprites {
         paint: string,
         colors: BodyColors,
         damage: number
-    ): { base: SpriteEntry; tint?: SpriteEntry } {
+    ): SpriteEntry {
         if (this.syncedFrame !== this.frame) {
             this.budget.syncEpoch();
             const rev = zoneMobsRevision();
@@ -1239,56 +1263,92 @@ export class MobSprites {
             }
             this.syncedFrame = this.frame;
         }
-        const clampedSize = Math.max(1, size);
+        const clampedSize = size > 1 ? size : 1;
         const sizeBucket = clampedSize <= 1 ? 0 : Math.ceil(Math.log2(clampedSize) * this.sizeSteps);
         const borderBucket = border <= 0 ? 0 : Math.round(Math.log2(border) * 10);
 
         const canPack = sizeBucket >= 0 && sizeBucket < 4096 && borderBucket >= -256 && borderBucket < 256;
         const packed = canPack ? (sizeBucket << 10) | ((borderBucket + 256) & 0x3ff) : -1;
-        let fastSub = canPack ? this.fastByBody.get(body.key) : undefined;
-        if (fastSub && damage <= 0.004) {
+        let fastSub: Map<number, FastSpriteSlot> | undefined;
+        if (canPack) {
+            if (this.lastBodyKey === body.key) {
+                fastSub = this.lastFastSub;
+            } else {
+                fastSub = this.fastByBody.get(body.key);
+                if (fastSub) {
+                    this.lastBodyKey = body.key;
+                    this.lastFastSub = fastSub;
+                }
+            }
+        }
+
+        let base: SpriteEntry | undefined;
+        let sizeKey = sizeBucket;
+        if (fastSub) {
             const slot = fastSub.get(packed);
             if (slot && slot.paint === paint) {
                 this.touch(slot.key, slot.entry);
-                return { base: slot.entry };
+                if (damage <= 0.004) {
+                    this.hitTint = undefined;
+                    return slot.entry;
+                }
+                base = slot.entry;
+                sizeKey = slot.sizeKey;
             }
         }
 
-        const bucketRadius = sizeBucket <= 0 ? 1 : Math.max(1, Math.ceil(2 ** (sizeBucket / this.sizeSteps)));
-        const qBorder = border <= 0 ? 0 : 2 ** (borderBucket / 10);
+        if (!base) {
+            const bucketRadius = sizeBucket <= 0 ? 1 : Math.max(1, Math.ceil(2 ** (sizeBucket / this.sizeSteps)));
+            const qBorder = border <= 0 ? 0 : 2 ** (borderBucket / 10);
 
-        // Allow for square corners, the longest outlines and antialiasing.
-        const reach = Math.max(1.6, body.reach) + qBorder;
-        const rawHalf = Math.ceil(bucketRadius * reach + 1);
-        const capped = rawHalf > this.maxHalf;
-        const half = capped ? this.maxHalf : rawHalf;
-        const rasterRadius = capped ? (this.maxHalf - 1) / reach : bucketRadius;
-        const sizeKey = capped ? -this.maxHalf : sizeBucket;
-        const extent = half / rasterRadius;
+            // Allow for square corners, the longest outlines and antialiasing.
+            const reach = Math.max(1.6, body.reach) + qBorder;
+            const rawHalf = Math.ceil(bucketRadius * reach + 1);
+            const capped = rawHalf > this.maxHalf;
+            const half = capped ? this.maxHalf : rawHalf;
+            const rasterRadius = capped ? (this.maxHalf - 1) / reach : bucketRadius;
+            sizeKey = capped ? -this.maxHalf : sizeBucket;
+            const extent = half / rasterRadius;
 
-        const baseKey = `${body.key}:${sizeKey}:${borderBucket}:${paint}`;
-        let base = this.images.get(baseKey);
-        if (base) {
-            this.touch(baseKey, base);
-        } else {
-            const side = half * 2;
-            const canvas = bakeSurface(side, side, true, (brush) => {
-                brush.setTransform(rasterRadius, 0, 0, rasterRadius, half, half);
-                brush.lineJoin = brush.lineCap = "round";
-                drawMobBody(brush, body, qBorder, colors);
-            });
-            base = this.insert(baseKey, canvas, extent);
-        }
-        if (canPack) {
-            if (!fastSub) {
-                fastSub = new Map<number, FastSpriteSlot>();
-                this.fastByBody.set(body.key, fastSub);
+            const baseKey = `${body.key}:${sizeKey}:${borderBucket}:${paint}`;
+            base = this.images.get(baseKey);
+            if (base) {
+                this.touch(baseKey, base);
+            } else {
+                const side = half * 2;
+                const canvas = bakeSurface(side, side, true, (brush) => {
+                    brush.setTransform(rasterRadius, 0, 0, rasterRadius, half, half);
+                    brush.lineJoin = brush.lineCap = "round";
+                    drawMobBody(brush, body, qBorder, colors);
+                });
+                base = this.insert(baseKey, canvas, extent);
             }
-            fastSub.set(packed, { key: baseKey, paint, entry: base });
-            (base.refs ??= []).push({ sub: fastSub, packed });
+            if (canPack) {
+                if (!fastSub) {
+                    fastSub = new Map<number, FastSpriteSlot>();
+                    this.fastByBody.set(body.key, fastSub);
+                    this.lastBodyKey = body.key;
+                    this.lastFastSub = fastSub;
+                }
+                const prev = fastSub.get(packed);
+                if (prev) {
+                    const changed = prev.entry !== base;
+                    prev.key = baseKey;
+                    prev.sizeKey = sizeKey;
+                    prev.paint = paint;
+                    prev.entry = base;
+                    if (changed) (base.refs ??= []).push({ sub: fastSub, packed });
+                } else {
+                    fastSub.set(packed, { key: baseKey, sizeKey, paint, entry: base });
+                    (base.refs ??= []).push({ sub: fastSub, packed });
+                }
+            }
         }
 
-        if (damage <= 0.004) return { base };
+        if (damage <= 0.004) {
+            this.hitTint = undefined;
+            return base;
+        }
 
         // Exact f200 damage flash overlay: red (#ff0000) for f <= 0.9, white (#ffffff) for f > 0.9.
         const white = damage > 0.9;
@@ -1309,13 +1369,15 @@ export class MobSprites {
             });
             tint = this.insert(silKey, canvas, base.extent, base);
         }
-        return { base, tint };
+        this.hitTint = tint;
+        return base;
     }
 
     /** The destination already has the body's position, orientation, opacity and scale (one unit per radius). */
     public draw(ctx: CanvasRenderingContext2D, body: Look, size: number, border: number, paint: string, colors: BodyColors, damage = 0): void {
         if (!body.parts.length) return;
-        const { base, tint } = this.getEntry(body, size, border, paint, colors, damage);
+        const base = this.getEntry(body, size, border, paint, colors, damage);
+        const tint = this.hitTint;
         const { extent } = base;
         if (!tint) {
             ctx.drawImage(base.canvas, -extent, -extent, extent * 2, extent * 2);
@@ -1349,7 +1411,8 @@ export class MobSprites {
         damage = 0
     ): void {
         if (!body.parts.length) return;
-        const { base, tint } = this.getEntry(body, size, border, paint, colors, damage);
+        const base = this.getEntry(body, size, border, paint, colors, damage);
+        const tint = this.hitTint;
         const r = base.extent * size;
         const x = cx - r;
         const y = cy - r;

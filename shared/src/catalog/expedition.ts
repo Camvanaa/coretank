@@ -572,10 +572,10 @@ export const EXPEDITION = {
     tombstone: { radius: 700, due: 38, health: .5 },
     // How hard mobs without damage are on the shots that hit them, before rarity
     wear: 2,
-    // Default body absorption, tank kick, warning margin and damage share for passable bodies.
-    contact: { give: .3, kick: 8, gap: 2, hazardShare: .25 },
-    // Round radius multiplier for contact mass.
-    roundContact: { mass: 4 },
+    // Default body absorption, restitution, relative opening speed, per-tick knockback retention, warning margin and damage share for passable bodies.
+    contact: { give: .3, restitution: .25, kick: 14, decay: .63, gap: 2, hazardShare: .25 },
+    // Round radius multiplier for contact mass, restitution and extra push.
+    roundContact: { mass: 4, restitution: 1, kick: 14 },
     // Whatever moves a tank from outside never adds up to more than this share of its own drive
     maxPush: .75,
     ice: { radius: 450, duration: 50, slow: .4, cooldown: 100 },

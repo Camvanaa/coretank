@@ -4,6 +4,7 @@ import { temperFpBonus } from "../catalog/temper";
 import { talentEffects } from "../catalog/talentTree";
 import { combatLevel, isFunctionPiece, pvp } from "../catalog/multipliers";
 import { WEAPON_BY_ID, type WeaponId, type Rarity, type WeaponRarityDef } from "../catalog/weapons";
+import { highestInscribed, programFP } from "../program/cost";
 import type { LoadoutWeapon } from "./schema";
 export * from "../catalog/firepower";
 
@@ -15,8 +16,12 @@ export function weaponRarityFP(kind: WeaponId, rarity: Rarity): number {
     return getWeaponRarityDef(kind, rarity)?.fp ?? 0;
 }
 
+export function weaponFP({ kind, rarity, etched }: LoadoutWeapon): number {
+    return etched ? programFP(etched.program) : weaponRarityFP(kind, rarity);
+}
+
 export function loadoutFP(weapons: readonly LoadoutWeapon[]): number {
-    return weapons.reduce((sum, w) => sum + weaponRarityFP(w.kind, w.rarity), 0);
+    return weapons.reduce((sum, w) => sum + weaponFP(w), 0);
 }
 
 /** Only the points actually used above the ordinary cap lock health, regardless of the rank purchased. */
@@ -39,9 +44,9 @@ export function firePoints(
 export function powerRating(level: number, weapons: readonly LoadoutWeapon[]): number {
     const { level: weight, functionPiece, calibration } = ECONOMY.power;
     let barrels = 0, pieces = 0;
-    for (const { kind, rarity } of weapons) {
-        if (isFunctionPiece(kind)) pieces++;
-        else barrels += weaponRarityFP(kind, rarity) * pvp.damage[rarity];
+    for (const weapon of weapons) {
+        if (isFunctionPiece(weapon.kind)) pieces++;
+        else barrels += weaponFP(weapon) * pvp.damage[weapon.etched ? highestInscribed(weapon.etched.program) ?? 0 : weapon.rarity];
     }
     const [[common], [low, a], [high, b]] = calibration;
     const min = low * pvp.damage[7], max = high * pvp.damage[7];

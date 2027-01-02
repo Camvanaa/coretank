@@ -11,6 +11,8 @@ import type { MazeShiftCalibration } from "../hud/dungeonHud";
 import { recovery, signedInElsewhere } from "../ui/accountUi";
 import {
     CATALOG_HASH,
+    ChatChannel,
+    ChatKind,
     CORE_BY_ID,
     DYNAMIC_BUILD_ID_START,
     PROTOCOL_VERSION,
@@ -93,6 +95,8 @@ export class DiepNetClient {
     public tankXor = 0;
     public commands: CommandDef[] = [];
     public colors: Record<string, number> = {};
+    private commandsLoaded = false;
+    private tanksLoaded = false;
 
     public currentGamemode = "";
     public homeGamemode = "expedition/fields";
@@ -134,9 +138,98 @@ export class DiepNetClient {
     private events: NetEvents;
     private apiBase: string;
     private wsBase: string;
+    private rxSocket: WebSocket | null = null;
+    private rxNow = 0;
+    private rxDecodingUpdate = false;
+    private readonly decodeCallbacks: DecodeCallbacks;
 
     public constructor(events: NetEvents = {}) {
         this.events = events;
+        this.decodeCallbacks = {
+            onAccept: (perm) => {
+                this.returning = true;
+                const p = this.passage;
+                if (p?.joining) {
+                    if (!p.committed) this.sendSpawn(p.name, p.loadout);
+                    return;
+                }
+                if (!this.commandsLoaded) this.reloadCommands().catch(() => {});
+                this.events.onAccept?.(perm);
+            },
+            onUpdate: (tick) => {
+                this.rxDecodingUpdate = false;
+                const sourceSocket = this.rxSocket!;
+                const arrival = this.rxNow;
+                // Reply on the socket that delivered this Update so passage sockets never cross.
+                this.sendAck(sourceSocket, tick);
+                if (this.passage) {
+                    if (!this.state.isAlive() || !this.state.zone || !this.state.arena) return;
+                    if (this.passage.joining) {
+                        // Effects, ability and the first dash state follow the creation in the same tick.
+                        this.passage.firstUpdate = tick;
+                        return;
+                    }
+                    if (!this.passage.rollback) return;
+                    this.cancelPassage(this.passage.ticket);
+                    this.events.onArrival?.();
+                }
+                if (this.state.isAlive() && this.state.lastLoadoutError) {
+                    this.state.lastLoadoutError = "";
+                }
+                this.events.onUpdate?.(tick, arrival);
+            },
+            onOutdated: (expected) => {
+                this.outdated = true;
+                this.stopPingLoop();
+                const msg = t("net.outdatedRefresh");
+                this.setStatus("disconnected", msg);
+                this.events.onConsoleLog?.(`${msg} (${expected})`, "#ff6666");
+            },
+            onLoadoutError: (err, _raw, color, durationMs, id) => {
+                if (this.passage?.joining) this.cancelPassage();
+                const msg = formatLoadoutError(err);
+                if (this.currentGamemode === "sandbox" && !this.state.isAlive() && !this.state.isShowingDeathScreen()) {
+                    return this.refuseRoom(msg);
+                }
+                this.state.lastLoadoutError = msg;
+                this.state.pushNotification(msg, color, durationMs, id, this.rxNow);
+                this.events.onConsoleLog?.(msg, "#ff6666");
+            },
+            onRoomNotFound: (_code, message) => this.refuseRoom(message),
+            onRoomFull: (_payload, message) => this.refuseRoom(message),
+            onSandboxAdmin: message => this.refuseRoom(message),
+            onPing: () => {
+                if (this.awaitingPong) {
+                    this.pingMs = Math.round(this.rxNow - this.lastPingSentAt);
+                    this.awaitingPong = false;
+                }
+            },
+            onSystemMessage: (formattedText) => this.state.pushSystemLine(t("zone.system"), formattedText, 0, performance.now()),
+            onCommandReply: this.events.onCommandReply,
+            onPortal: this.events.onPortal,
+            onSpiral: this.events.onSpiral,
+            formatNotification: (id, raw) => {
+                if (id === SERVER_NOTIFICATION_IDS.MAZE_SHIFT) {
+                    try {
+                        const parsed = JSON.parse(raw) as { minutes?: unknown };
+                        if (typeof parsed.minutes === "number" && Number.isFinite(parsed.minutes)) {
+                            this.mazeShiftCalibration = {
+                                seed: layoutOf("pyramid"),
+                                shiftAtEpochMs: Date.now() + Math.max(0, parsed.minutes) * 60_000,
+                            };
+                        }
+                    } catch {}
+                } else if (id === SERVER_NOTIFICATION_IDS.GIVE_RESULT && accountKey) {
+                    try {
+                        const parsed = JSON.parse(raw) as { result?: unknown; self?: unknown };
+                        if (parsed.result === "received" || (parsed.result === "given" && parsed.self)) {
+                            refreshAccount().catch(() => {});
+                        }
+                    } catch {}
+                }
+                return formatServerNotification(id, raw);
+            },
+        };
         const loc = typeof window !== "undefined" ? window.location : null;
         if (loc) {
             const prefix = getClientMountPrefix();
@@ -159,42 +252,38 @@ export class DiepNetClient {
     }
 
     public async loadAllMetadata(): Promise<void> {
-        const [servers, tanks, colors, commands] = await Promise.all([
-            this.fetchJson<ServerEntry[]>("servers", []),
-            this.fetchJson<(TankDef | null)[]>("tanks", []),
-            this.fetchJson<Record<string, number>>("colors", {}),
-            this.fetchJson<CommandDef[]>("commands", []),
-        ]);
-
-        this.servers = servers;
-        this.setTanks(tanks);
-        this.colors = colors;
-        this.commands = commands;
+        // Only /api/servers is dynamic and needed before connecting; default palette is bundled in DEFAULT_COLORS,
+        // /api/commands and /api/tanks are fetched once in background.
+        this.servers = await this.fetchJson<ServerEntry[]>("servers", [], true);
         this.events.onMetadataLoaded?.();
+        if (!this.commandsLoaded) void this.reloadCommands();
+        if (!this.tanksLoaded) void this.reloadTanks();
     }
 
     public async reloadServers(): Promise<ServerEntry[]> {
-        const servers = await this.fetchJson<ServerEntry[]>("servers", this.servers);
+        const servers = await this.fetchJson<ServerEntry[]>("servers", this.servers, true);
         this.servers = servers;
         this.events.onMetadataLoaded?.();
         return this.servers;
     }
 
     public async reloadTanks(): Promise<(TankDef | null)[]> {
-        const tanks = await this.fetchJson<(TankDef | null)[]>("tanks", this.tanks);
+        const tanks = await this.fetchJson<(TankDef | null)[]>("tanks", this.tanks, false);
+        this.tanksLoaded = tanks.length > 0;
         this.setTanks(tanks);
         this.events.onMetadataLoaded?.();
         return this.tanks;
     }
 
     public async reloadColors(): Promise<Record<string, number>> {
-        this.colors = await this.fetchJson<Record<string, number>>("colors", this.colors);
+        this.colors = await this.fetchJson<Record<string, number>>("colors", this.colors, false);
         this.events.onMetadataLoaded?.();
         return this.colors;
     }
 
     public async reloadCommands(): Promise<CommandDef[]> {
-        this.commands = await this.fetchJson<CommandDef[]>("commands", this.commands);
+        this.commands = await this.fetchJson<CommandDef[]>("commands", this.commands, false);
+        this.commandsLoaded = this.commands.length > 0;
         this.events.onMetadataLoaded?.();
         return this.commands;
     }
@@ -241,9 +330,9 @@ export class DiepNetClient {
         return this.getTank(id)?.name || t("hud.tankFallback");
     }
 
-    private async fetchJson<T>(endpoint: string, fallback: T): Promise<T> {
+    private async fetchJson<T>(endpoint: string, fallback: T, noStore = false): Promise<T> {
         try {
-            const res = await fetch(`${this.apiBase}${endpoint}`, { cache: "no-store" });
+            const res = await fetch(`${this.apiBase}${endpoint}`, noStore ? { cache: "no-store" } : undefined);
             if (!res.ok) return fallback;
             return (await res.json()) as T;
         } catch {
@@ -314,6 +403,9 @@ export class DiepNetClient {
     public connect(gamemode?: string, roomCode?: string): void {
         const mode = gamemode || this.currentGamemode || this.pickInitialGamemode();
         const code = mode === "sandbox" && roomCode ? normalizeSandboxRoomCode(roomCode) : "";
+        if (mode === "sandbox" && !this.tanksLoaded) {
+            void this.reloadTanks();
+        }
         this.begin(mode, code);
     }
 
@@ -631,95 +723,49 @@ export class DiepNetClient {
     }
 
     private receivePacket(buf: Uint8Array, sourceSocket: WebSocket): void {
+        if (buf.byteLength > 0 && buf[0] === ClientBound.Batch) {
+            let at = 1;
+            const end = buf.byteLength;
+            while (at < end) {
+                let len = 0;
+                let shift = 0;
+                let done = false;
+                while (at < end) {
+                    const b = buf[at++];
+                    len |= (b & 0x7f) << shift;
+                    if ((b & 0x80) === 0) {
+                        done = true;
+                        break;
+                    }
+                    shift += 7;
+                    if (shift > 28) break;
+                }
+                if (!done || len <= 0 || at + len > end) {
+                    if (this.socket === sourceSocket) {
+                        sourceSocket.onmessage = null;
+                        sourceSocket.close();
+                    }
+                    console.error("[coretank] malformed batch frame");
+                    return;
+                }
+                this.receiveSinglePacket(buf.subarray(at, at + len), sourceSocket);
+                if (this.socket !== sourceSocket || sourceSocket.onmessage === null) return;
+                at += len;
+            }
+            return;
+        }
+        this.receiveSinglePacket(buf, sourceSocket);
+    }
+
+    private receiveSinglePacket(buf: Uint8Array, sourceSocket: WebSocket): void {
         const arrival = performance.now();
-        let decodingUpdate = buf[0] === ClientBound.Update;
+        this.rxSocket = sourceSocket;
+        this.rxNow = arrival;
+        this.rxDecodingUpdate = buf[0] === ClientBound.Update;
         // Refresh sampleClock on packet arrival so decode duration and InterpFloat baselines never use a stale frame clock.
         this.sampleClock = arrival;
-        const now = arrival;
         try {
-            decodePacket(buf, this.state, now, {
-                onAccept: (perm) => {
-                    this.returning = true;
-                    const p = this.passage;
-                    if (p?.joining) {
-                        if (!p.committed) this.sendSpawn(p.name, p.loadout);
-                        return;
-                    }
-                    this.reloadCommands().catch(() => {});
-                    this.events.onAccept?.(perm);
-                },
-                onUpdate: (tick) => {
-                    decodingUpdate = false;
-                    // Reply on the socket that delivered this Update so passage sockets never cross.
-                    this.sendAck(sourceSocket, tick);
-                    if (this.passage) {
-                        if (!this.state.isAlive() || !this.state.zone || !this.state.arena) return;
-                        if (this.passage.joining) {
-                            // Effects, ability and the first dash state follow the creation in the same tick.
-                            this.passage.firstUpdate = tick;
-                            return;
-                        }
-                        if (!this.passage.rollback) return;
-                        this.cancelPassage(this.passage.ticket);
-                        this.events.onArrival?.();
-                    }
-                    if (this.state.isAlive() && this.state.lastLoadoutError) {
-                        this.state.lastLoadoutError = "";
-                    }
-                    this.events.onUpdate?.(tick, arrival);
-                },
-                onOutdated: (expected) => {
-                    this.outdated = true;
-                    this.stopPingLoop();
-                    const msg = t("net.outdatedRefresh");
-                    this.setStatus("disconnected", msg);
-                    this.events.onConsoleLog?.(`${msg} (${expected})`, "#ff6666");
-                },
-                onLoadoutError: (err, _raw, color, durationMs, id) => {
-                    if (this.passage?.joining) this.cancelPassage();
-                    const msg = formatLoadoutError(err);
-                    if (this.currentGamemode === "sandbox" && !this.state.isAlive() && !this.state.isShowingDeathScreen()) {
-                        return this.refuseRoom(msg);
-                    }
-                    this.state.lastLoadoutError = msg;
-                    this.state.pushNotification(msg, color, durationMs, id, now);
-                    this.events.onConsoleLog?.(msg, "#ff6666");
-                },
-                onRoomNotFound: (_code, message) => this.refuseRoom(message),
-                onRoomFull: (_payload, message) => this.refuseRoom(message),
-                onSandboxAdmin: message => this.refuseRoom(message),
-                onPing: () => {
-                    if (this.awaitingPong) {
-                        this.pingMs = Math.round(arrival - this.lastPingSentAt);
-                        this.awaitingPong = false;
-                    }
-                },
-                onSystemMessage: (formattedText) => this.state.pushSystemLine(t("zone.system"), formattedText, 0, performance.now()),
-                onCommandReply: this.events.onCommandReply,
-                onPortal: this.events.onPortal,
-                onSpiral: this.events.onSpiral,
-                formatNotification: (id, raw) => {
-                    if (id === SERVER_NOTIFICATION_IDS.MAZE_SHIFT) {
-                        try {
-                            const parsed = JSON.parse(raw) as { minutes?: unknown };
-                            if (typeof parsed.minutes === "number" && Number.isFinite(parsed.minutes)) {
-                                this.mazeShiftCalibration = {
-                                    seed: layoutOf("pyramid"),
-                                    shiftAtEpochMs: Date.now() + Math.max(0, parsed.minutes) * 60_000,
-                                };
-                            }
-                        } catch {}
-                    } else if (id === SERVER_NOTIFICATION_IDS.GIVE_RESULT && accountKey) {
-                        try {
-                            const parsed = JSON.parse(raw) as { result?: unknown; self?: unknown };
-                            if (parsed.result === "received" || (parsed.result === "given" && parsed.self)) {
-                                refreshAccount().catch(() => {});
-                            }
-                        } catch {}
-                    }
-                    return formatServerNotification(id, raw);
-                },
-            });
+            decodePacket(buf, this.state, arrival, this.decodeCallbacks);
             if (buf[0] === ClientBound.DashState && this.passage?.firstUpdate !== undefined) {
                 const tick = this.passage.firstUpdate;
                 this.cancelPassage();
@@ -729,13 +775,15 @@ export class DiepNetClient {
         } catch (err) {
             // An incomplete Update invalidates both the slot order and movement
             // baselines. Stop consuming this stream; onclose reconnects normally.
-            if (decodingUpdate && this.socket === sourceSocket) {
+            if (this.rxDecodingUpdate && this.socket === sourceSocket) {
                 sourceSocket.onmessage = null;
                 sourceSocket.close();
             }
             console.error("[coretank] packet decode error:", err);
             this.events.onConsoleLog?.(`Decode error: ${String(err)}`, "#ff6666");
         } finally {
+            this.rxSocket = null;
+            this.rxDecodingUpdate = false;
             this.sampleClock = performance.now();
         }
     }
@@ -902,6 +950,12 @@ export class DiepNetClient {
         if (this.state.zone) this.sendRaw(this.writer.reset().u8(ServerBound.SquadInvite).vu(entityId).viewBytes());
     }
 
+    /** Invites a player by exact display name from chat; answers arrive in `state.squadInviteResult`. */
+    public inviteToSquadByName(name: string): boolean {
+        if (!this.state.zone || !this.isOpen() || !this.state.accepted) return false;
+        return this.sendRaw(this.writer.reset().u8(ServerBound.SquadInviteByName).stringNT(name).viewBytes());
+    }
+
     /** Answers `state.squadInvite`. */
     public answerSquadInvite(id: number, accept: boolean): void {
         if (this.state.zone) this.sendRaw(this.writer.reset().u8(ServerBound.SquadAnswer).vu(id).u8(accept ? 1 : 0).viewBytes());
@@ -909,6 +963,17 @@ export class DiepNetClient {
 
     public sendChat(chat: Chat): void {
         if (this.isOpen() && this.state.accepted) this.sendRaw(encodeChatPacket(chat));
+    }
+
+    public sendWhisper(target: string, text: string): boolean {
+        if (!this.isOpen() || !this.state.accepted) return false;
+        return this.sendRaw(encodeChatPacket({ channel: ChatChannel.Whisper, kind: ChatKind.Text, target, text }));
+    }
+
+    /** Requests online player names for chat slash-command Tab completion. */
+    public requestChatPeers(): boolean {
+        if (!this.isOpen() || !this.state.accepted) return false;
+        return this.sendRaw(new Uint8Array([ServerBound.ChatPeers]));
     }
 
     public sendSpiral(action: SpiralAction): boolean {

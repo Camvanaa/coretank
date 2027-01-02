@@ -245,11 +245,12 @@ export interface PreviewPart {
     look?: LookId;
     /** Optional CS wear visual tier code (`0..5`) rendered onto barrel previews. */
     wearCode?: 0 | 1 | 2 | 3 | 4 | 5;
+    etchCode?: number;
 }
 
 /** Draws a part around the origin, already turned; one unit of it is `scale` pixels. */
 export function drawPreviewPart(ctx: CanvasRenderingContext2D, p: PreviewPart, palette: ColorPalette, scale: number): void {
-    const border = p.borderWidth ?? 7.5, body = p.halfArc ? shieldPlateLook(p.size, p.halfArc) : p.look && barrelLook(p.look, p, true, p.wearCode ?? 0);
+    const border = p.borderWidth ?? 7.5, body = p.halfArc ? shieldPlateLook(p.size, p.halfArc) : p.look && barrelLook(p.look, p, true, p.wearCode, p.etchCode);
     if (!body) {
         const { fill, stroke } = palette.get(p.color);
         return drawEntityShape(ctx, p.sides, p.size * scale, p.width * scale, p.isTrapezoid, p.isStar, fill, stroke, border * scale);
@@ -574,6 +575,7 @@ function buildInfoPreviewParts(build: BuildInfoRecord, bodyColorId: number): Pre
                     x: bx, y: by, angle: placement.angleRad, sides: 2, size: layer.size, width: layer.width, isTrapezoid: Boolean(def.trapezoid),
                     isStar: false, color: def.color ?? ColorId.Barrel, above: false, borderWidth: 7.5, look: def.id,
                     ...(wearCode ? { wearCode } : {}),
+                    ...(weapon.etchCode ? { etchCode: weapon.etchCode } : {}),
                 });
                 continue;
             }

@@ -22,6 +22,7 @@ import { TALENT_TREE } from "./talentTree";
 import { MODELS } from "./models";
 import { RARITIES } from "./rarity";
 import { CORES } from "./cores";
+import { CIRCUITS } from "./circuits";
 import { EFFECTS } from "./effects";
 import { WEAPONS } from "./weapons";
 import { LOADOUT_SCHEMA_VERSION } from "../loadout/schema";
@@ -131,6 +132,7 @@ export function computeCatalogHash(): string {
         schema: LOADOUT_SCHEMA_VERSION,
         cores: CORES,
         weapons: WEAPONS,
+        circuitIds: CIRCUITS.map(c => c.id), // ProgramHud refers to this order.
         rarities: RARITIES,
         economy: ECONOMY,
         multipliers: { expedition, pvp },

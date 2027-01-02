@@ -27,6 +27,12 @@ const OUTCOMES: Readonly<Partial<Record<SquadInviteOutcome, MessageKey>>> = {
     gone: "squad.inviteGone",
 };
 
+function outcomeText(outcome: SquadInviteOutcome): string | undefined {
+    if (outcome === "level") return t("squad.levelLimit", { diff: SQUAD.levelDiff });
+    const key = OUTCOMES[outcome];
+    return key ? t(key) : undefined;
+}
+
 /** What is written over a player's name after he was asked. */
 interface Tag {
     readonly name: string;
@@ -94,13 +100,27 @@ export class SquadInvites {
         return Boolean(squad?.markers.some((m) => m.name === e.name && Math.hypot(m.x - e.worldX, m.y - e.worldY) < MARKER_ERROR));
     }
 
+    private isStranger(e: ClientEntity, self: number): boolean {
+        return (e.mask & ComponentBit.Name) !== 0 && !(e.nameFlags & NameFlags.hiddenName) && e.parentKey === 0 && e.key !== self &&
+            e.renderOpacity > 0.3 && !e.name.startsWith("mob:") && !this.isMate(e);
+    }
+
+    private hasStranger(): boolean {
+        const { state } = this.net;
+        if (EXPEDITION.solo.includes(resolveZoneId(state.serverGamemode) ?? "")) return false;
+        const self = state.camera?.playerKey ?? 0;
+        const list = state.entityList;
+        for (let i = 0; i < list.length; i++) {
+            if (this.isStranger(list[i], self)) return true;
+        }
+        return false;
+    }
+
     private get strangers(): ClientEntity[] {
         const { state } = this.net;
         if (EXPEDITION.solo.includes(resolveZoneId(state.serverGamemode) ?? "")) return [];
         const self = state.camera?.playerKey ?? 0;
-        return state.entityList.filter((e) =>
-            (e.mask & ComponentBit.Name) !== 0 && !(e.nameFlags & NameFlags.hiddenName) && e.parentKey === 0 && e.key !== self &&
-            e.renderOpacity > 0.3 && !e.name.startsWith("mob:") && !this.isMate(e));
+        return state.entityList.filter((e) => this.isStranger(e, self));
     }
 
     /** Where the middle of a player's name is on the screen, and its half size. Without a name, the tank stands for it. */
@@ -158,13 +178,14 @@ export class SquadInvites {
         if (result === this.result) return;
         this.result = result;
         if (!result) return;
+        if (result.byName) return;
         const { outcome } = result;
-        const text = OUTCOMES[outcome];
+        const text = outcomeText(outcome);
         // The server names the player, and the newest request to one of that name is meant; without a name, the newest at all
         const [key, tag] = [...this.tags].reverse().find(([, { name, outcome: known }]) =>
             (name === result.name || !result.name) && (known === undefined || known === "sent")) ?? [];
         if (!tag) {
-            if (this.accepting && text) this.notice(t(text));
+            if (this.accepting && text) this.notice(text);
             this.accepting = false;
             return;
         }
@@ -175,12 +196,19 @@ export class SquadInvites {
 
     // The own invitation
 
-    private answer(accept: boolean): void {
+    /** Answers the current unexpired squad invitation (also callable from `/squad-accept` and `/squad-decline`). */
+    public answerCurrent(accept: boolean, fromChat = false): { id: number; from: string } | null {
         const { squadInvite } = this.net.state;
-        if (!squadInvite) return;
+        if (!squadInvite || squadInvite.id === this.answered) return null;
+        if (squadInvite.leftMs - (performance.now() - squadInvite.receivedAtMs) <= 0) return null;
         this.answered = squadInvite.id;
-        this.accepting = accept;
+        this.accepting = accept && !fromChat;
         this.net.answerSquadInvite(squadInvite.id, accept);
+        return { id: squadInvite.id, from: squadInvite.from };
+    }
+
+    private answer(accept: boolean): void {
+        this.answerCurrent(accept, false);
     }
 
     private updateCard(now: number): void {
@@ -190,7 +218,7 @@ export class SquadInvites {
         setShown(this.card, left > 0);
         if (left <= 0) return;
         setText(this.title, t("squad.invitedBy", { name: invite!.from || t("hud.unnamed") }));
-        setText(this.info, t("squad.inviteInfo", { zone: zoneName(zone!), count: invite!.members, max: SQUAD.size, sec: Math.ceil(left / 1000) }));
+        setText(this.info, t("squad.inviteInfo", { zone: zoneName(invite!.zone ?? zone!), count: invite!.members, max: SQUAD.size, sec: Math.ceil(left / 1000) }));
         this.bar.style.transform = `scaleX(${Math.min(1, left / SQUAD.inviteMs).toFixed(4)})`;
     }
 
@@ -227,8 +255,8 @@ export class SquadInvites {
             const e = tank(key);
             setShown(tag.node, e !== undefined && key !== this.asking);
             if (!e) continue;
-            const text = tag.outcome && OUTCOMES[tag.outcome];
-            setText(tag.node, text ? t(text) : t("squad.invited", { sec: Math.ceil((tag.until - now) / 1000) }));
+            const text = tag.outcome ? outcomeText(tag.outcome) : undefined;
+            setText(tag.node, text ?? t("squad.invited", { sec: Math.ceil((tag.until - now) / 1000) }));
             toggleClass(tag.node, "is-bad", text !== undefined);
             this.place(tag.node, e, width);
         }
@@ -244,7 +272,7 @@ export class SquadInvites {
             this.place(this.pop, target!, width);
         }
 
-        const hint = !this.hintKnown && this.hintMs < HINT_MS && free && !full && this.card.hidden && this.strangers.length > 0;
+        const hint = !this.hintKnown && this.hintMs < HINT_MS && free && !full && this.card.hidden && this.hasStranger();
         if (hint) this.hintMs += Math.min(100, elapsed);
         setShown(this.hint, hint);
     }

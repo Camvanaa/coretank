@@ -35,6 +35,7 @@ import {
     type ShieldProvider,
 } from "../coretank/damage";
 import { EffectSet, type ApplyEffectOptions, type ApplyEffectResult, type EmberMark } from "../coretank/effects";
+import type { ProgramCurses } from "../coretank/program/effects/status";
 import {
     clearElementState,
     computeHitReactionSplits,
@@ -224,6 +225,7 @@ export default class LivingEntity extends ObjectEntity {
 
     /** Lazy per-entity CoreTank status effects (null on unaffected bullets/shapes/drones to avoid 14 allocs/entity). */
     public _effects: EffectSet | null = null;
+    declare public programCurses?: ProgramCurses;
     /** Lazy per-entity elemental gauge, Crystal Shield, and reaction state (null on unaffected entities). */
     public _elem: ElementCombatState | null = null;
     /** Lazy per-entity damage history for kill & 8-second assist credit (allocated on demand). */
@@ -248,6 +250,8 @@ export default class LivingEntity extends ObjectEntity {
     }
     /** Final kill & assist attribution recorded when this entity dies. */
     public lastKillAttribution: KillAttribution | null = null;
+    /** A direct program hit can kill a minion that grants no kill credit. Consumed by the hit callback. */
+    declare public lethalProgramHit?: LivingEntity;
     /** Optional Forcefield reduction provider (#17 Lynx; injectable in tests). */
     public forcefieldProvider: ForcefieldProvider | null = null;
     /** Optional Shield provider (#16 Typhon/Ammit/Shell). */
@@ -340,6 +344,9 @@ export default class LivingEntity extends ObjectEntity {
     public override isPhased(): boolean {
         return this._effects !== null && this._effects.summary.isPhased;
     }
+
+    /** A detonator ends a flying round here. Explosive rounds also run their impact at this point. */
+    public detonateInPlace(): void { this.destroy(false); }
 
     /** Overridden on TankBody while spawn protection (StyleFlags.isFlashing) is active. */
     public isSpawnProtected(): boolean {
@@ -541,7 +548,8 @@ export default class LivingEntity extends ObjectEntity {
      * Applies damage to two entities after colliding with each other using the CoreTank 4-stage pipeline.
      * With a `cover`, a solid shield of one of them that the other touches, the shield takes what would hurt its owner.
      */
-    public static handleCollision(entity1: LivingEntity, entity2: LivingEntity, hullContact = false, cover?: ShieldEntity) {
+    public static handleCollision(entity1: LivingEntity, entity2: LivingEntity, hullContact = false, cover?: ShieldEntity,
+        guard?: { health: number }, otherGuard?: { health: number }) {
         if (entity1.relationsData.values.team && entity1.relationsData.values.team === entity2.relationsData.values.team) return;
 
         if (entity1.healthData.values.health <= 0 || entity2.healthData.values.health <= 0) return;
@@ -553,7 +561,7 @@ export default class LivingEntity extends ObjectEntity {
         if ((eff1 !== null && eff1.summary.isPhased) || (eff2 !== null && eff2.summary.isPhased)) return;
 
         // Custom one-shot skill projectile impact (fixed damage + status effects)
-        if (entity1.tryCustomImpact(entity2) || entity2.tryCustomImpact(entity1)) return;
+        if (!guard && (entity1.tryCustomImpact(entity2) || entity2.tryCustomImpact(entity1))) return;
 
         const dmg1 = entity1.getCollisionDamageAgainst(entity2);
         const dmg2 = entity2.getCollisionDamageAgainst(entity1);
@@ -661,14 +669,15 @@ export default class LivingEntity extends ObjectEntity {
                 const critMul1 = rollPhysicalCrit(entity1, entity2, options1to2.isWeapon, options1to2.isSkill);
                 if (critMul1 > 1) options1to2.isCrit = true;
                 const directRes1 = playerElementResistanceFactor(entity1, entity2, el1, null);
-                const directElemMul1 = playerElementDamageFactor(entity1, entity2, el1) * elementalVulnerabilityFactor(entity2, el1);
+                const vuln1 = elementalVulnerabilityFactor(entity2, el1, entity1);
+                const directElemMul1 = playerElementDamageFactor(entity1, entity2, el1) * vuln1;
                 const directScale1 = (elem1to2 ? elem1to2.multiplier : 1) * critMul1 * directRes1 * directElemMul1;
                 let addPre1 = 0;
                 let addPostDp1 = 0;
                 let addFinal1 = 0;
                 if (elem1to2 && elem1to2.additiveRaw > 0) {
                     const addRes1 = playerElementResistanceFactor(entity1, entity2, el1, elem1to2.additiveReaction);
-                    const addRaw1 = elem1to2.additiveRaw * entity2.damageReduction * addRes1 * elementalVulnerabilityFactor(entity2, el1);
+                    const addRaw1 = elem1to2.additiveRaw * entity2.damageReduction * addRes1 * vuln1;
                     addPre1 = addRaw1 * settled1to2.vulnMul;
                     addPostDp1 = addPre1 * settled1to2.dpMul;
                     addFinal1 = addPostDp1 * settled1to2.ffMul * entity2.incomingFactor();
@@ -691,14 +700,15 @@ export default class LivingEntity extends ObjectEntity {
                 const critMul2 = rollPhysicalCrit(entity2, entity1, options2to1.isWeapon, options2to1.isSkill);
                 if (critMul2 > 1) options2to1.isCrit = true;
                 const directRes2 = playerElementResistanceFactor(entity2, entity1, el2, null);
-                const directElemMul2 = playerElementDamageFactor(entity2, entity1, el2) * elementalVulnerabilityFactor(entity1, el2);
+                const vuln2 = elementalVulnerabilityFactor(entity1, el2, entity2);
+                const directElemMul2 = playerElementDamageFactor(entity2, entity1, el2) * vuln2;
                 const directScale2 = (elem2to1 ? elem2to1.multiplier : 1) * critMul2 * directRes2 * directElemMul2;
                 let addPre2 = 0;
                 let addPostDp2 = 0;
                 let addFinal2 = 0;
                 if (elem2to1 && elem2to1.additiveRaw > 0) {
                     const addRes2 = playerElementResistanceFactor(entity2, entity1, el2, elem2to1.additiveReaction);
-                    const addRaw2 = elem2to1.additiveRaw * entity1.damageReduction * addRes2 * elementalVulnerabilityFactor(entity1, el2);
+                    const addRaw2 = elem2to1.additiveRaw * entity1.damageReduction * addRes2 * vuln2;
                     addPre2 = addRaw2 * settled2to1.vulnMul;
                     addPostDp2 = addPre2 * settled2to1.dpMul;
                     addFinal2 = addPostDp2 * settled2to1.ffMul * entity1.incomingFactor();
@@ -716,6 +726,17 @@ export default class LivingEntity extends ObjectEntity {
             // Only receiveDamage knows the HP actually lost after Crystal Shield and phase transitions.
             const net1 = entity2.prepareContact(entity1, dF1, coverShare1, ffAbs1, options1to2);
             const net2 = entity1.prepareContact(entity2, dF2, coverShare2, ffAbs2, options2to1);
+            // A projectile's outer shield exchanges the same contact damage, without hitting its carrier.
+            if (guard) {
+                guard.health -= net2;
+                if (otherGuard) {
+                    otherGuard.health -= net1;
+                    entity2.damagedEntities.push(entity1);
+                } else {
+                    entity2.receiveDamage(entity1, net1, options1to2);
+                }
+                return;
+            }
             entity1.receiveDamage(entity2, net2, options2to1);
             entity2.receiveDamage(entity1, net1, options1to2);
 
@@ -1065,6 +1086,10 @@ export default class LivingEntity extends ObjectEntity {
 
             this.healthData.health = 0;
 
+            if (source?.isProgramShot && (this.entityTags & EntityTags.isMob) && !this.isProjectile() &&
+                isWeapon && !isDotLike && !options?.isReaction && !isSecondary && !isReflected && nextHealth <= 0.0001) {
+                this.lethalProgramHit = source;
+            }
             const attribution = this._damageHistory !== null
                 ? this._damageHistory.buildAttribution(
                     this,
@@ -1216,9 +1241,14 @@ export default class LivingEntity extends ObjectEntity {
         return 0;
     }
 
-    /** Bonus physical crit chance (0..1) from core kits / tempering. */
+    /** Bonus physical crit chance (0..1+) from core kits / tempering / programmable barrels. */
     public getBonusCritChance(_target?: LivingEntity): number {
         return 0;
+    }
+
+    /** True on programmable-barrel hits where crit chance above 100% scales crit damage proportionally. */
+    public allowsOvercrit(): boolean {
+        return false;
     }
 
     /** Timed elemental resistance shred debuff applied by core skills (e.g. Typhon T4, Mauler Dark-Light Field). */

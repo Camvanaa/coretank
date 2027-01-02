@@ -1,17 +1,21 @@
-import { CHAPTERS } from "../../../shared/src/catalog/story";
+import type { BossKind } from "../../../shared/src/catalog/expedition";
+import { BOSS_CHAPTER_FINALE, BOSS_CHAPTER_ID, CHAPTERS, REGION_BOSSES, type ChapterId } from "../../../shared/src/catalog/story";
 import type { ZoneId } from "../../../shared/src/layeredMap";
-import { currentStep, textNear, textReward, type StoryUpdate, type TextPlace } from "../../../shared/src/story";
+import { currentStep, readingOptions, textId, textNear, textReward, type StoryEvent, type StoryUpdate, type TextPlace } from "../../../shared/src/story";
 import { originOf } from "../../../shared/src/world";
 import { account } from "../account";
 import { getCatalogLocale, localizeText, t, type MessageKey } from "../i18n";
 import type { WorldState } from "../protocol/state";
 import { closeButton, el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import {
+    beatenBosses,
     cachedTextPlaces,
     formatChapterTitle,
+    formatRegionBossName,
     formatRewardLine,
     formatStepTask,
     getTrackedText,
+    hasReadText,
     recordReadText,
     syncLiveStory,
 } from "./storyState";
@@ -24,9 +28,13 @@ export interface StoryReward {
 
 export interface StoryQueueItem {
     readonly key: string;
-    readonly zone: ZoneId;
+    readonly chapter: ChapterId;
     readonly step: number;
-    readonly phase: "start" | "end" | "done";
+    readonly phase: "start" | "end" | "done" | "boss" | "bossBatch" | "bossFinale";
+    readonly boss?: BossKind;
+    readonly batchCount?: number;
+    readonly batchBosses?: readonly BossKind[];
+    readonly remaining?: number;
     readonly reward?: StoryReward;
 }
 
@@ -65,7 +73,6 @@ export class StoryHud {
     public readonly track: HTMLButtonElement;
 
     private accountScope: string | undefined;
-    private lastZone: ZoneId | null = null;
     private lastNow = 0;
     private readonly seenKeys = new Set<string>();
     private readonly rewardedTexts = new Set<string>();
@@ -142,7 +149,6 @@ export class StoryHud {
         this.nearText = null;
         this.nearTextReward = undefined;
         this.dismissedTextId = "";
-        this.lastZone = null;
         this.lastNow = 0;
         if (clearDedupe) {
             this.seenKeys.clear();
@@ -231,7 +237,6 @@ export class StoryHud {
         const player = alive ? state.getPlayer() : null;
         this.updateProximity(zoneId, player ? { x: player.worldX, y: player.worldY } : null);
         this.ingestStory(state, story, zoneId);
-        this.lastZone = zoneId;
 
         const dt = this.lastNow > 0 ? Math.min(250, Math.max(0, now - this.lastNow)) : 0;
         this.lastNow = now;
@@ -289,7 +294,7 @@ export class StoryHud {
     private ingestStory(state: WorldState, story: StoryUpdate, zoneId: ZoneId): void {
         // Drop any obsolete "start" beats for steps already completed
         const pruneDoneStart = (item: StoryQueueItem): boolean =>
-            item.phase === "start" && (story.steps[item.zone] ?? 0) > item.step;
+            item.phase === "start" && (story.steps[item.chapter] ?? 0) > item.step;
         if (this.activeStep && pruneDoneStart(this.activeStep.item)) {
             this.activeStep = null;
         }
@@ -297,6 +302,7 @@ export class StoryHud {
             if (pruneDoneStart(this.queue[i])) this.queue.splice(i, 1);
         }
 
+        const guardEvents: Extract<StoryEvent, { chapter: ChapterId }>[] = [];
         for (const ev of state.storyEvents.splice(0)) {
             if ("text" in ev) {
                 recordReadText(ev.text);
@@ -310,38 +316,97 @@ export class StoryHud {
                 }
                 continue;
             }
-            // Resolve which region owns this step index (handles a border-crossing race if an event arrived right before clear)
-            let evZone: ZoneId = zoneId;
-            if (
-                (story.steps[zoneId] ?? 0) <= ev.step &&
-                this.lastZone &&
-                this.lastZone !== zoneId &&
-                (story.steps[this.lastZone] ?? 0) > ev.step
-            ) {
-                evZone = this.lastZone;
+            if (ev.chapter === BOSS_CHAPTER_ID) {
+                guardEvents.push(ev);
+                continue;
             }
-            const chapter = CHAPTERS[evZone];
+            const chapter = CHAPTERS[ev.chapter];
             const doneStep = chapter?.steps[ev.step];
             if (!chapter || !doneStep) continue;
 
             const reward: StoryReward = { alloy: doneStep.alloy, xp: doneStep.xp, points: doneStep.points };
             if (doneStep.end) {
-                this.enqueue({ key: `${evZone}:${ev.step}:end`, zone: evZone, step: ev.step, phase: "end", reward });
+                this.enqueue({ key: `${ev.chapter}:${ev.step}:end`, chapter: ev.chapter, step: ev.step, phase: "end", reward });
             } else {
                 const nextIndex = ev.step + 1;
                 const nextStep = chapter.steps[nextIndex];
-                if (nextStep?.start && (story.steps[evZone] ?? 0) === nextIndex) {
-                    this.enqueue({ key: `${evZone}:${nextIndex}:start`, zone: evZone, step: nextIndex, phase: "start", reward });
+                if (nextStep?.start && (story.steps[ev.chapter] ?? 0) === nextIndex) {
+                    this.enqueue({ key: `${ev.chapter}:${nextIndex}:start`, chapter: ev.chapter, step: nextIndex, phase: "start", reward });
                 } else {
-                    this.enqueue({ key: `${evZone}:${ev.step}:done`, zone: evZone, step: ev.step, phase: "done", reward });
+                    this.enqueue({ key: `${ev.chapter}:${ev.step}:done`, chapter: ev.chapter, step: ev.step, phase: "done", reward });
                 }
+            }
+        }
+
+        if (guardEvents.length > 0) {
+            const guards = CHAPTERS[BOSS_CHAPTER_ID]!;
+            const totalReward: StoryReward = {
+                alloy: guardEvents.reduce((sum, e) => sum + (guards.steps[e.step]?.alloy ?? 0), 0),
+                xp: guardEvents.reduce((sum, e) => sum + (guards.steps[e.step]?.xp ?? 0), 0),
+            };
+            let minStep = guardEvents[0].step;
+            let maxStep = guardEvents[0].step;
+            for (const e of guardEvents) {
+                if (e.step < minStep) minStep = e.step;
+                if (e.step > maxStep) maxStep = e.step;
+            }
+            const finishedAll = maxStep >= guards.steps.length - 1;
+            const liveSingle = guardEvents.length === 1 && guardEvents[0].boss ? guardEvents[0] : undefined;
+            if (liveSingle && liveSingle.boss) {
+                this.enqueue({
+                    key: `${BOSS_CHAPTER_ID}:${liveSingle.step}:boss:${liveSingle.boss}`,
+                    chapter: BOSS_CHAPTER_ID,
+                    step: liveSingle.step,
+                    phase: "boss",
+                    boss: liveSingle.boss,
+                    reward: totalReward,
+                });
+                if (finishedAll) {
+                    this.enqueue({
+                        key: `${BOSS_CHAPTER_ID}:finale`,
+                        chapter: BOSS_CHAPTER_ID,
+                        step: maxStep,
+                        phase: "bossFinale",
+                    });
+                }
+            } else if (finishedAll) {
+                this.enqueue({
+                    key: `${BOSS_CHAPTER_ID}:finale`,
+                    chapter: BOSS_CHAPTER_ID,
+                    step: maxStep,
+                    phase: "bossFinale",
+                    reward: totalReward,
+                });
+            } else {
+                const beaten = beatenBosses();
+                const batchBosses: BossKind[] = [];
+                for (const entry of REGION_BOSSES) {
+                    const hit = entry.kinds.find((k) => beaten.has(k));
+                    if (hit) batchBosses.push(hit);
+                }
+                const remaining = Math.max(0, guards.steps.length - (maxStep + 1));
+                this.enqueue({
+                    key: `${BOSS_CHAPTER_ID}:batch:${minStep}-${maxStep}`,
+                    chapter: BOSS_CHAPTER_ID,
+                    step: maxStep,
+                    phase: "bossBatch",
+                    batchCount: maxStep + 1,
+                    batchBosses,
+                    remaining,
+                    reward: totalReward,
+                });
             }
         }
 
         const curIndex = story.steps[zoneId] ?? 0;
         const cur = currentStep(zoneId, story.steps);
         if (cur?.start) {
-            this.enqueue({ key: `${zoneId}:${curIndex}:start`, zone: zoneId, step: curIndex, phase: "start" });
+            this.enqueue({ key: `${zoneId}:${curIndex}:start`, chapter: zoneId, step: curIndex, phase: "start" });
+        } else if (zoneId in CHAPTERS && (story.steps[BOSS_CHAPTER_ID] ?? 0) === 0) {
+            const guardsCur = currentStep(BOSS_CHAPTER_ID, story.steps);
+            if (guardsCur?.start) {
+                this.enqueue({ key: `${BOSS_CHAPTER_ID}:0:start`, chapter: BOSS_CHAPTER_ID, step: 0, phase: "start" });
+            }
         }
     }
 
@@ -360,7 +425,23 @@ export class StoryHud {
     }
 
     private resolveStepBody(item: StoryQueueItem): string {
-        const step = CHAPTERS[item.zone]?.steps[item.step];
+        if (item.phase === "boss") {
+            const target = item.boss ? REGION_BOSSES.find((b) => b.kinds.includes(item.boss!)) : undefined;
+            return target ? localizeText(target.end) : "";
+        }
+        if (item.phase === "bossFinale") {
+            return localizeText(BOSS_CHAPTER_FINALE);
+        }
+        if (item.phase === "bossBatch") {
+            const count = item.batchCount ?? 1;
+            const left = item.remaining ?? 0;
+            const names = (item.batchBosses ?? []).map((kind) => t(`mob.${kind}` as MessageKey));
+            if (names.length > 0) {
+                return t("story.bossBatch", { count, names: names.join(t("book.comma")), left });
+            }
+            return t("story.bossBatchPlain", { count, left });
+        }
+        const step = CHAPTERS[item.chapter]?.steps[item.step];
         if (!step) return "";
         if (item.phase === "start") return step.start ? localizeText(step.start) : "";
         if (item.phase === "end") return step.end ? localizeText(step.end) : "";
@@ -393,7 +474,7 @@ export class StoryHud {
         }
         if (this.activeStep) {
             const { item } = this.activeStep;
-            const chapter = CHAPTERS[item.zone];
+            const chapter = CHAPTERS[item.chapter];
             if (!chapter) {
                 this.hideStrip();
                 return;
@@ -425,13 +506,33 @@ export class StoryHud {
     }
 
     private updateTask(state: WorldState, story: StoryUpdate, zoneId: ZoneId, alive: boolean): void {
-        const step = alive ? currentStep(zoneId, story.steps) : undefined;
-        if (!step) {
+        if (!alive) {
             this.hideTask();
             return;
         }
-        const checkpointDone = Boolean(state.zone?.open?.some((i) => i !== 0));
-        const text = formatStepTask(step, story.kills, checkpointDone);
+        const step = currentStep(zoneId, story.steps);
+        let text = "";
+        if (step) {
+            const checkpointDone = Boolean(state.zone?.open?.some((i) => i !== 0));
+            const readDone = step.read ? readingOptions(step.read).some((n) => hasReadText(textId(zoneId, n))) : false;
+            text = formatStepTask(step, story.kills, checkpointDone, readDone);
+        } else if (zoneId in CHAPTERS && currentStep(BOSS_CHAPTER_ID, story.steps)) {
+            const guards = CHAPTERS[BOSS_CHAPTER_ID]!;
+            const done = Math.min(guards.steps.length, story.steps[BOSS_CHAPTER_ID] ?? 0);
+            const total = guards.steps.length;
+            const regionBoss = REGION_BOSSES.find((b) => b.zone === zoneId);
+            if (regionBoss) {
+                const beaten = beatenBosses();
+                const localDone = regionBoss.kinds.some((k) => beaten.has(k));
+                text = localDone
+                    ? t("story.taskBossDone", { done, total })
+                    : t("story.taskBossLocal", { done, total, boss: formatRegionBossName(regionBoss.kinds, true) });
+            }
+        }
+        if (!text) {
+            this.hideTask();
+            return;
+        }
         const key = `${zoneId}|${text}`;
         if (key !== this.taskKey) {
             this.taskKey = key;

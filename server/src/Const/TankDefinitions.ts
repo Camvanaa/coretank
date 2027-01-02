@@ -19,7 +19,7 @@
 import DevTankDefinitions, { DevTank } from "./DevTankDefinitions";
 import { Tank, Color } from "./Enums";
 import _TankDefinitions from "./TankDefinitions.json";
-import type { Rarity, WeaponProfile } from "../../../shared/src/catalog/weapons";
+import type { EtchedBarrel, Rarity, WeaponId, WeaponProfile } from "../../../shared/src";
 
 /** The types of post addons that exist in the game, by their id. */
 export type postAddonId = "dompronounced" | "auto5" | "auto3" | "autosmasher" | "spike" | "pronounced" | "smasher" | "landmine" | "autoturret" | "weirdspike" | "auto2" | "auto7" | "autorocket" | "spiesk"
@@ -42,6 +42,8 @@ export const visibilityRateDamage = 0.2;
  */
 export interface BulletDefinition {
     rarity?: Rarity;
+    /** Inscribed weapon kind for elemental affinity when fired from a programmable barrel. */
+    weaponId?: WeaponId;
     push?: number;
     /** The type of the bullet that the barrel shoots. */
     type: projectileId;
@@ -76,7 +78,7 @@ export interface BulletDefinition {
     returns?: WeaponProfile["returns"];
     growth?: WeaponProfile["growth"];
     field?: WeaponProfile["field"];
-    arc?: WeaponProfile["arc"];
+    arc?: WeaponProfile["arc"] & { width?: number };
     beam?: WeaponProfile["beam"];
     laser?: WeaponProfile["laser"];
     flame?: WeaponProfile["flame"];
@@ -177,6 +179,10 @@ export interface BarrelDefinition {
     look?: number;
     /** Several shots at once, spread over an angle. */
     volley?: WeaponProfile["volley"];
+    /** Present on mounted programmable barrels ("etched"). */
+    isEtched?: boolean;
+    etched?: EtchedBarrel;
+    instanceId?: string;
     /** The definition of the bullet that is shot from the barrel. */
     bullet: BulletDefinition;
 }

@@ -9,6 +9,7 @@ import { combatLevel, damageRarity, DEFAULT_TANK_LEVEL, expedition, highestBarre
 import { EXPEDITION } from "../catalog/expedition";
 import { temperBaseDpBonus, temperHpScale, temperPassiveScale } from "../catalog/temper";
 import { wearStatMultipliers } from "../catalog/weaponCases";
+import { programFP } from "../program/cost";
 
 /** Server simulation tick rate (25 TPS, 40 ms per tick). */
 export const SERVER_TPS = 25;
@@ -147,8 +148,8 @@ export function loadoutRecoil(weapons: readonly LoadoutWeapon[], talents: readon
     let x = 0, y = 0, hasBarrels = false;
     for (const weapon of weapons) {
         const def = WEAPON_BY_ID[weapon.kind];
-        // Bays and factories stop when full. Turrets and body modules have no placed barrel layers.
-        if (def?.kind === "drone") continue;
+        // Bays and factories stop when full; programmable barrels fire from their program. Turrets and body modules have no placed barrel layers.
+        if (def?.kind === "drone" || weapon.kind === "etched") continue;
         const scale = baseScale * recoilFactor(rules, model, def?.kind === "thruster");
         for (const { placement, layer } of computeWeaponBarrels(weapon)) {
             hasBarrels = true;
@@ -199,7 +200,7 @@ export function bodyModuleRamBonus(
 }
 
 /** A pure rammer's spikes count for its hull and core plates even without a gun. */
-export function hullRarity(weapons: readonly Pick<LoadoutWeapon, "kind" | "rarity">[]): Rarity {
+export function hullRarity(weapons: readonly Pick<LoadoutWeapon, "kind" | "rarity" | "etched">[]): Rarity {
     let rarity = highestBarrel(weapons);
     for (const w of weapons) if (w.kind === "spikes" && w.rarity > rarity) rarity = w.rarity;
     return rarity;
@@ -213,7 +214,7 @@ export function plateInterceptDamage(kind: keyof typeof EXPEDITION.plateDamage, 
 export function tankRamDamage(
     level: number,
     rammingStat: number,
-    weapons: readonly Pick<LoadoutWeapon, "kind" | "rarity">[],
+    weapons: readonly Pick<LoadoutWeapon, "kind" | "rarity" | "etched">[],
     mode: Multipliers = expedition,
 ): { readonly total: number; readonly bonus: number } {
     const rarity = hullRarity(weapons);
@@ -345,7 +346,7 @@ export function computeTankStats(
  * matching server `Barrel`, `AutoTurret`, `Bullet`, `Drone`, `Trap`, `Rocket`, and `Minion`.
  */
 export function computeWeaponStats(
-    weapon: Pick<LoadoutWeapon, "kind" | "rarity" | "wear">,
+    weapon: Pick<LoadoutWeapon, "kind" | "rarity" | "wear" | "etched">,
     talents: readonly string[],
     mode = expedition,
     model: TankModel | null = null,
@@ -359,6 +360,45 @@ export function computeWeaponStats(
     const rarityDef = def.rarities[weapon.rarity];
     if (!rarityDef) {
         throw new Error(`Invalid rarity ${String(weapon.rarity)} for weapon ${def.id}`);
+    }
+
+    if (def.id === "etched") {
+        return {
+            kind: def.id,
+            rarity: 0,
+            mountType: def.mountType,
+            fp: weapon.etched ? programFP(weapon.etched.program) : 0,
+            footprint: rarityDef.footprint,
+            scope: rarityDef.scope,
+            barrelLayers: 1,
+            volley: 0,
+            passes: 0,
+            damageGrowth: 1,
+            damagePerShot: null,
+            penetration: null,
+            reloadTicks: null,
+            fireRatePerSec: null,
+            totalFireRatePerSec: null,
+            bulletAccel: null,
+            bulletInitialSpeed: null,
+            bulletSpeedPerTick: null,
+            bulletSpeedPerSec: null,
+            lifeTicks: null,
+            range: null,
+            autoTargetRange: null,
+            droneCount: null,
+            recoil: 0,
+            bodyDamageBonus: 0,
+            healPerSec: null,
+            healShare: null,
+            shotDamage: 0,
+            hits: 0,
+            damagePerSec: 0,
+            burnPerSec: null,
+            poison: null,
+            gun: null,
+            plateHealth: null,
+        };
     }
 
     if (def.mountType === "body" || def.plate) {
@@ -572,7 +612,6 @@ export function computeWeaponStats(
         : 1;
     // A Factory's minions stay alive and shoot. A rocket sprays backwards, away from what it hits
     const damagePerSec = def.id === "factory" ? gun!.shotDamage * gun!.fireRatePerSec * drone!.count
-        : def.wind ? shotDamage * SERVER_TPS / Math.max(reloadTicks, def.wind.ticks)
         : direct * (spiralFactor + (special?.poisonDamageRatio ?? 0) + (def.flame?.burn ?? 0) + (def.slag?.damage ?? 0));
 
     return {

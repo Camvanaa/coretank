@@ -8,6 +8,7 @@ export const DEFAULT_AUTO_TURRET_KEY = "KeyR";
 export const DEFAULT_MAP_KEY = "KeyM";
 
 export type RebindTarget = "ability" | "dash" | "autoTurret" | "map";
+export type MinimapTier = "small" | "medium";
 
 /** Keys that cannot be changed and only work in an Expedition: what the buttons at the bottom left open. */
 export const ZONE_KEYS = { bag: "KeyI", craft: "KeyG", gear: "KeyL", stats: "KeyU", book: "KeyJ" } as const;
@@ -30,6 +31,7 @@ export interface UiPrefs {
     dashKey: string;
     autoTurretKey: string;
     mapKey: string;
+    minimapTier: MinimapTier;
 }
 
 export function findKeybindConflict(
@@ -115,6 +117,7 @@ export function loadPrefs(): UiPrefs {
         dashKey: DEFAULT_DASH_KEY,
         autoTurretKey: DEFAULT_AUTO_TURRET_KEY,
         mapKey: DEFAULT_MAP_KEY,
+        minimapTier: "small",
     };
     try {
         const saved = JSON.parse(window.localStorage.getItem(KEY) || "{}");
@@ -144,6 +147,9 @@ export function loadPrefs(): UiPrefs {
             }
             if (typeof saved.mapKey === "string" && saved.mapKey.length > 0 && saved.mapKey.length <= 24) {
                 prefs.mapKey = saved.mapKey;
+            }
+            if (saved.minimapTier === "small" || saved.minimapTier === "medium") {
+                prefs.minimapTier = saved.minimapTier;
             }
             if (prefs.autoTurretKey === prefs.abilityKey) {
                 prefs.autoTurretKey =

@@ -55,7 +55,7 @@ abstract class Fighter extends Mob {
     protected show(action = "") { this.nameData.name = action ? `${this.label}:${action}` : this.label; }
     protected sees(p: Point, from: Point = this.at) { return !wallsBetween(this.game, from.x, from.y, p.x, p.y); }
     protected inSight(range: number) {
-        return this.seek(range, this.zone.targets.filter(t => this.sees(t.positionData.values)));
+        return this.seek(range, this.foes.filter(t => this.sees(t.positionData.values)));
     }
 
     protected companion(kind: "gladiator" | "beast", rarity: number, angle: number, away: number) {
@@ -70,10 +70,10 @@ abstract class Fighter extends Mob {
         this.adopt(this.zone.spawnMob(kind,rarity,this.at.x,this.at.y));
     }
 
-    protected hit(tank: LivingEntity, harm: number) {
+    protected hit(tank: LivingEntity, harm: number, kind?: "melee") {
         if (!alive(tank) || tank.isPhased() || !this.sees(tank.positionData.values)) return;
         const damage = harm * this.damagePerTick;
-        this.hurt(tank, damage * pastShields(tank, this, damage));
+        this.hurt(tank, damage * pastShields(tank, this, damage), 1, undefined, kind);
     }
 
     protected clearMarks() {
@@ -96,7 +96,7 @@ abstract class Fighter extends Mob {
         const dx = Math.cos(angle), dy = Math.sin(angle);
         this.clearMarks();
         new Mark(this.zone, `spear:${spec.width}`, { x,y }, length, angle, gladiator.retract, this);
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.foes.slice()) {
             const p = tank.positionData.values, u = p.x - x, v = p.y - y, along = u*dx + v*dy;
             const across = Math.abs(u*dy - v*dx) - spec.width / 2;
             if (Math.hypot(Math.max(0, -along, along-length), Math.max(0, across)) <= tank.physicsData.size) this.hit(tank, spec.harm[this.rarity]);
@@ -124,7 +124,7 @@ abstract class Fighter extends Mob {
         if (!this.sees(centre)) return;
         new Mark(this.zone, "net", centre, r, 0, retiarius.lasts, this);
         let caught: LivingEntity | undefined;
-        for (const tank of this.zone.targets) {
+        for (const tank of this.foes) {
             const p = tank.positionData.values;
             if (!alive(tank) || tank.isPhased() || distance(centre, p) > r || !this.sees(p, centre)) continue;
             tank.applyEffect("slow", { sourceKey: "net", amount: retiarius.slow, durationSec: retiarius.lasts / SERVER_TPS });
@@ -228,7 +228,7 @@ export abstract class Runner extends Fighter {
     }
     public override get hullAbsorption() { return this.rams ? 0 : super.hullAbsorption; }
     public override shouldCollideWith(other: ObjectEntity) {
-        return super.shouldCollideWith(other) && (!this.from || !(other instanceof Mob || !this.isBoss && this.zone.targets.includes(other as LivingEntity)));
+        return super.shouldCollideWith(other) && (!this.from || !(other instanceof Mob || !this.isBoss && this.foes.includes(other as LivingEntity)));
     }
     protected aimDash(target: LivingEntity, length: number, warn: number) {
         this.positionData.angle = this.aim(target);
@@ -274,13 +274,13 @@ export abstract class Runner extends Fighter {
             const moved = distance(this.from, this.at);
             this.left -= moved;
             if (moved < .001) this.left = 0;
-            if (!this.isBoss) for (const tank of this.zone.targets.slice()) {
+            if (!this.isBoss) for (const tank of this.foes.slice()) {
                 if (this.struck.has(tank)) continue;
                 const p = tank.positionData.values, reach = this.physicsData.size+tank.physicsData.size;
                 if (damage === undefined) {
                     if (alongLine(this.from.x,this.from.y,x,y,p.x,p.y).away > reach || tank.isPhased() || !this.sees(p)) continue;
                     this.struck.add(tank);
-                    this.hit(tank, harm);
+                    this.hit(tank, harm, "melee");
                     continue;
                 }
                 const from = ramFrom(this,tank,this.from,this.at,reach);
@@ -383,13 +383,13 @@ export class Bolt extends Fighter {
     public override shouldCollideWith(other: ObjectEntity) {
         if (this.isSingleHit) return super.shouldCollideWith(other);
         // Launched bolts settle the path in act(), including plates; slabs still use the grid.
-        return !(other instanceof Mob || other.isShield() && !other.isCover() || this.zone.targets.includes(other as LivingEntity));
+        return !(other instanceof Mob || other.isShield() && !other.isCover() || this.foes.includes(other as LivingEntity));
     }
     protected override act() {
         const { x,y,angle } = this.at;
         this.left -= distance(this.from, this.at);
         const path = new RoundPath(this);
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.foes.slice()) {
             if (!alive(tank) || tank.isPhased()) continue;
             if (tank.plates || tank.shieldProvider) path.addShields(tank, this.from);
             const p = tank.positionData.values;
@@ -406,7 +406,7 @@ export class Bolt extends Fighter {
         }
         const rebound = path.settle(tank => {
             this.struck.add(tank);
-            this.hurt(tank, this.getShieldThreatBase());
+            this.hurt(tank, this.getShieldThreatBase(), 1, undefined, "projectile");
             if (tank.entityTags & EntityTags.isTank) resolveRoundContact(tank as TankBody, this, this.from);
         });
         if (!alive(this)) return;
@@ -439,7 +439,7 @@ export class Ballista extends Fighter {
     }
     protected override act(tick: number) {
         if (this.skill?.soft) return this.show("empty");
-        if (this.prey && this.moves && (!alive(this.prey) || !this.zone.targets.includes(this.prey))) {
+        if (this.prey && this.moves && (!alive(this.prey) || !this.foes.includes(this.prey))) {
             this.endWarning();
             this.interruptWarning();
         }
@@ -604,7 +604,7 @@ class Chariot extends Fighter {
         const tick = this.game.tick;
         if (this.fixed || !super.tankContactDamage || tick < (this.struck.get(tank) ?? 0) || !alive(this) || !alive(tank) || !this.sees(tank.positionData.values)) return;
         this.struck.set(tank,tick+this.pace(chariot.every));
-        this.hit(tank,chariot.harm[this.rarity]);
+        this.hit(tank,chariot.harm[this.rarity],"melee");
         if (!this.skill?.active) this.pushAside(tank,chariot.push);
     }
 
@@ -612,7 +612,7 @@ class Chariot extends Fighter {
         if (this.fixed) return;
         this.show();
         if (!this.track.length) return;
-        const tank = this.seek(chariot.range,this.zone.targets.filter(t => Math.cos(this.aim(t)-this.at.angle) >= Math.cos(chariot.half) && this.sees(t.positionData.values)));
+        const tank = this.seek(chariot.range,this.foes.filter(t => Math.cos(this.aim(t)-this.at.angle) >= Math.cos(chariot.half) && this.sees(t.positionData.values)));
         const speed = tank ? chariot.fast : chariot.speed;
         while (this.entry.length && distance(this.at,this.entry[0]) < this.zone.map.size/5) this.entry.shift();
         let goal = this.entry[0];
@@ -696,7 +696,7 @@ export class Beast extends Runner {
     private leaping = false;
     public override countsAsKill() { return false; }
     public override get hunting() {
-        return !this.returning && (this.isBusy || !!this.nearest(this.angry ? Infinity : this.chargeRange(beast.range), this.zone.targets, this.alertTarget));
+        return !this.returning && (this.isBusy || !!this.nearest(this.angry ? Infinity : this.chargeRange(beast.range), this.foes, this.alertTarget));
     }
     public packRush() { return this.rush(beast.leap,this.damagePerTick*beast.harm[this.rarity]); }
     public override get hullAbsorption() { return this.orders ? 0 : super.hullAbsorption; }
@@ -757,7 +757,7 @@ export class Beast extends Runner {
             this.leaping = this.run(beast.leap*pace,beast.harm[this.rarity]);
             if (this.leaping) return;
         }
-        const target = this.nearest(this.angry ? Infinity : this.chargeRange(beast.range), this.zone.targets.filter(t => this.sees(t.positionData.values)), this.alertTarget);
+        const target = this.nearest(this.angry ? Infinity : this.chargeRange(beast.range), this.foes.filter(t => this.sees(t.positionData.values)), this.alertTarget);
         if (target && tick >= this.nextAttack && !this.held && !this.jammed) return this.crouch(target,this.chargeRange(this.angry ? beast.length : beast.short));
         if (this.angry) return this.move(target ? this.positionData.angle = this.aim(target) : 0, target ? beast.speed*pace : 0);
         if (!this.master) return this.wander(tick);
@@ -894,7 +894,7 @@ export class Champion extends Runner {
     }
     private fightBasic(tick: number) {
         const phase = this.phase;
-        const tanks = this.zone.targets.filter(t => inCourtOrTrack(this.zone,t) && alive(t));
+        const tanks = this.foes.filter(t => inCourtOrTrack(this.zone,t) && alive(t));
         const target = this.nearest(Infinity,tanks);
         if (this.last) return this.spinBlades(tick,target);
         if (this.state === "gap" && target) this.turn(this.aim(target),champion.turn);
@@ -990,7 +990,7 @@ export class Champion extends Runner {
             blade.positionData.x = p.x;
             blade.positionData.y = p.y;
             blade.positionData.angle = angle + Math.PI/2;
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.foes.slice()) {
                 if (tick < (this.swept.get(tank) ?? 0) || distance(p,tank.positionData.values) > radius+tank.physicsData.size || !this.sees(tank.positionData.values,p)) continue;
                 this.swept.set(tank,tick+champion.every);
                 this.hit(tank,champion.bladeHarm[this.rarity]);

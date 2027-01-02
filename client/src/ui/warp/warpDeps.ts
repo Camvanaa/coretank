@@ -23,10 +23,9 @@ import type {
     WarpHistoryEntry,
     WeaponCaseId,
     CaseHistoryEntry,
-    CaseOpenResultItem,
 } from "../../../../shared/src";
-import type { Account, CraftSummary } from "../../../../shared/src/account";
-import type { WarpPullResultItem } from "../../../../shared/src/catalog/warp";
+import type { Account } from "../../../../shared/src/account";
+import type { AccountResult } from "../../account";
 import type { MessageKey } from "../../i18n";
 import type { ColorPalette } from "../../render/colors";
 import type { TankSpriteCache } from "../../render/geometry";
@@ -41,16 +40,11 @@ import type { openOverlay } from "../overlay";
 export interface OpenWarpOptions {
     readonly banner?: WarpBannerId | WeaponCaseId;
     readonly onOpenHangar?: (core?: CoreId, tab?: "core" | "temper") => void;
+    /** Runs only when closed by the user (×, Escape, or scrim), not when dismissed programmatically. */
+    readonly onUserClose?: () => void;
 }
 
-export interface SubmitResult {
-    account: Account;
-    key?: string;
-    summary?: CraftSummary;
-    results?: WarpPullResultItem[] | CaseOpenResultItem[];
-    result?: WarpPullResultItem | CaseOpenResultItem;
-    alloy?: number;
-}
+export type SubmitResult = AccountResult;
 
 export interface WarpHostDeps {
     readonly CORES: typeof CORES;

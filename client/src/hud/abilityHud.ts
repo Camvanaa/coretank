@@ -43,6 +43,10 @@ function passiveStatusName(status: number): string {
     }
 }
 
+function setData(el: HTMLElement, key: string, value: string): void {
+    if (el.dataset[key] !== value) el.dataset[key] = value;
+}
+
 /**
  * In-game CoreTank skill HUD (docs/plan/06-ui.md), at both ends of the bars at the bottom centre:
  * - 72px circular active skill button on the left: icon, radial cooldown sector + seconds, charge pips,
@@ -79,6 +83,12 @@ export class AbilityHud {
     private passiveFlashUntil = 0;
     private keyLabel = "F";
     private pointerActiveId: number | null = null;
+    private unavailableRenderedCore: CoreId | null | undefined = undefined;
+    private lastActiveAb: AbilityClientState | null = null;
+    private lastActiveKeyLabel = "";
+    private lastActiveHasLiveTimer = false;
+    private lastPassiveAb: AbilityClientState | null = null;
+    private lastPassiveHasLiveTimer = false;
 
     public constructor(
         private readonly onAbilityHoldChange: (held: boolean) => void,
@@ -209,6 +219,9 @@ export class AbilityHud {
 
     public applyLocale(): void {
         this.root.setAttribute("aria-label", t("ability.hudLabel"));
+        this.unavailableRenderedCore = undefined;
+        this.lastActiveAb = null;
+        this.lastPassiveAb = null;
     }
 
     public update(state: WorldState, alive: boolean, now: number): void {
@@ -220,6 +233,9 @@ export class AbilityHud {
             }
             this.lastTriggerCount = -1;
             this.passiveFlashUntil = 0;
+            this.unavailableRenderedCore = undefined;
+            this.lastActiveAb = null;
+            this.lastPassiveAb = null;
             return;
         }
 
@@ -255,17 +271,24 @@ export class AbilityHud {
     }
 
     private renderUnavailable(coreId: CoreId | null): void {
+        if (this.unavailableRenderedCore === coreId) return;
+        this.unavailableRenderedCore = coreId;
+        this.lastActiveAb = null;
+        this.lastPassiveAb = null;
         const core = coreId ? CORE_BY_ID[coreId] : null;
         const activeName = core ? localizeText(core.activeSkill.name) : t("ability.hudLabel");
-        this.activeBtn.disabled = true;
-        this.activeBtn.dataset.abilityPhase = "unavailable";
-        this.activeBtn.dataset.blocked = "false";
-        this.activeBtn.dataset.canRecast = "false";
-        this.activeBtn.dataset.canRedeploy = "false";
-        this.activeBtn.dataset.hasTimer = "false";
-        this.activeBtn.dataset.coreId = coreId ?? "";
-        this.activeBtn.title = t("ability.unimplementedTitle", { name: activeName });
-        this.activeBtn.setAttribute("aria-label", this.activeBtn.title);
+        if (!this.activeBtn.disabled) this.activeBtn.disabled = true;
+        setData(this.activeBtn, "abilityPhase", "unavailable");
+        setData(this.activeBtn, "blocked", "false");
+        setData(this.activeBtn, "canRecast", "false");
+        setData(this.activeBtn, "canRedeploy", "false");
+        setData(this.activeBtn, "hasTimer", "false");
+        setData(this.activeBtn, "coreId", coreId ?? "");
+        const title = t("ability.unimplementedTitle", { name: activeName });
+        if (this.activeBtn.title !== title) {
+            this.activeBtn.title = title;
+            this.activeBtn.setAttribute("aria-label", title);
+        }
         setStyle(this.activeSweepEl, "--cd-deg", "0deg");
         this.setRingOffset(RING_CIRCUMFERENCE.toFixed(2));
         setShown(this.activeTimerEl, false);
@@ -273,12 +296,12 @@ export class AbilityHud {
         setText(this.activeSubEl, t("ability.unimplemented"));
         setShown(this.activeSubEl, true);
 
-        this.passiveEl.dataset.passiveStatus = "unavailable";
-        this.passiveEl.dataset.emp = "false";
-        this.passiveEl.dataset.passiveMeter = "false";
-        this.passiveEl.dataset.passiveCharges = "0";
-        this.passiveEl.dataset.passiveMaxCharges = "0";
-        this.passiveEl.dataset.passiveRatio = "0";
+        setData(this.passiveEl, "passiveStatus", "unavailable");
+        setData(this.passiveEl, "emp", "false");
+        setData(this.passiveEl, "passiveMeter", "false");
+        setData(this.passiveEl, "passiveCharges", "0");
+        setData(this.passiveEl, "passiveMaxCharges", "0");
+        setData(this.passiveEl, "passiveRatio", "0");
         toggleClass(this.passiveEl, "is-triggered", false);
         toggleClass(this.passiveEl, "is-meter-low", false);
         this.setPassiveRingOffset(PASSIVE_RING_CIRCUMFERENCE.toFixed(2));
@@ -293,33 +316,80 @@ export class AbilityHud {
             this.renderUnavailable(ab.coreId);
             return;
         }
+        this.unavailableRenderedCore = undefined;
 
-        const core = ab.coreId ? CORE_BY_ID[ab.coreId] : null;
-        const skillName = core ? localizeText(core.activeSkill.name) : t("ability.hudLabel");
+        const sameSnap = ab === this.lastActiveAb && this.keyLabel === this.lastActiveKeyLabel;
+        if (sameSnap && !this.lastActiveHasLiveTimer) return;
+
         const blocked = (ab.activeFlags & AbilityActiveFlags.Blocked) !== 0;
         const canRecast = (ab.activeFlags & AbilityActiveFlags.CanRecast) !== 0;
         const canRedeploy = (ab.activeFlags & AbilityActiveFlags.CanRedeploy) !== 0;
-        const phaseStr = activePhaseName(ab.activePhase);
         const elapsedMs = Math.max(0, now - ab.receivedAtMs);
 
-        this.activeBtn.disabled = false;
-        this.activeBtn.dataset.abilityPhase = phaseStr;
-        this.activeBtn.dataset.blocked = blocked ? "true" : "false";
-        this.activeBtn.dataset.canRecast = canRecast ? "true" : "false";
-        this.activeBtn.dataset.canRedeploy = canRedeploy ? "true" : "false";
-        this.activeBtn.dataset.coreId = ab.coreId ?? "";
-        const title = blocked
-            ? t("ability.blockedTitle", { name: skillName })
-            : canRecast && canRedeploy
-              ? t("ability.tapOrHoldTitle", { name: skillName, key: this.keyLabel })
-              : canRedeploy
-                ? t("ability.redeployTitle", { name: skillName, key: this.keyLabel })
-                : canRecast
-                  ? t("ability.recastTitle", { name: skillName, key: this.keyLabel })
-                  : `${skillName} [${this.keyLabel}]`;
-        if (this.activeBtn.title !== title) {
-            this.activeBtn.title = title;
-            this.activeBtn.setAttribute("aria-label", title);
+        if (!sameSnap) {
+            this.lastActiveAb = ab;
+            this.lastActiveKeyLabel = this.keyLabel;
+            const core = ab.coreId ? CORE_BY_ID[ab.coreId] : null;
+            const skillName = core ? localizeText(core.activeSkill.name) : t("ability.hudLabel");
+            const phaseStr = activePhaseName(ab.activePhase);
+
+            if (this.activeBtn.disabled) this.activeBtn.disabled = false;
+            setData(this.activeBtn, "abilityPhase", phaseStr);
+            setData(this.activeBtn, "blocked", blocked ? "true" : "false");
+            setData(this.activeBtn, "canRecast", canRecast ? "true" : "false");
+            setData(this.activeBtn, "canRedeploy", canRedeploy ? "true" : "false");
+            setData(this.activeBtn, "coreId", ab.coreId ?? "");
+            const title = blocked
+                ? t("ability.blockedTitle", { name: skillName })
+                : canRecast && canRedeploy
+                  ? t("ability.tapOrHoldTitle", { name: skillName, key: this.keyLabel })
+                  : canRedeploy
+                    ? t("ability.redeployTitle", { name: skillName, key: this.keyLabel })
+                    : canRecast
+                      ? t("ability.recastTitle", { name: skillName, key: this.keyLabel })
+                      : `${skillName} [${this.keyLabel}]`;
+            if (this.activeBtn.title !== title) {
+                this.activeBtn.title = title;
+                this.activeBtn.setAttribute("aria-label", title);
+            }
+
+            // Charge pips (maxCharges > 1)
+            if (ab.maxCharges > 1) {
+                if (ab.maxCharges !== this.renderedMaxCharges) {
+                    this.renderedMaxCharges = ab.maxCharges;
+                    this.chargeDots = [];
+                    for (let i = 0; i < ab.maxCharges; i++) {
+                        this.chargeDots.push(el("i", "ah-ab-pip"));
+                    }
+                    this.activeChargesEl.replaceChildren(...this.chargeDots);
+                }
+                for (let i = 0; i < this.chargeDots.length; i++) {
+                    toggleClass(this.chargeDots[i], "is-full", i < ab.charges);
+                }
+                setShown(this.activeChargesEl, true);
+            } else {
+                setShown(this.activeChargesEl, false);
+            }
+
+            // Sub badge (holding / tap-or-hold / recast / redeploy / toggled)
+            if (ab.activePhase === AbilityActivePhase.Holding) {
+                setText(this.activeSubEl, t("ability.holdHint"));
+                setShown(this.activeSubEl, true);
+            } else if (canRecast && canRedeploy) {
+                setText(this.activeSubEl, t("ability.tapOrHoldHint"));
+                setShown(this.activeSubEl, true);
+            } else if (canRecast) {
+                setText(this.activeSubEl, t("ability.recastHint"));
+                setShown(this.activeSubEl, true);
+            } else if (canRedeploy) {
+                setText(this.activeSubEl, t("ability.redeployHint"));
+                setShown(this.activeSubEl, true);
+            } else if (ab.activePhase === AbilityActivePhase.Toggled) {
+                setText(this.activeSubEl, t("ability.toggledHint"));
+                setShown(this.activeSubEl, true);
+            } else {
+                setShown(this.activeSubEl, false);
+            }
         }
 
         // Smooth local timers derived from last authoritative 0x0C snapshot
@@ -360,106 +430,86 @@ export class AbilityHud {
         if (ab.activePhase === AbilityActivePhase.Cooldown && cdRemMs > 0) {
             setText(this.activeTimerEl, t("ability.sec", { sec: formatTimerSec(cdRemMs) }));
             setShown(this.activeTimerEl, true);
-            this.activeBtn.dataset.hasTimer = "true";
+            setData(this.activeBtn, "hasTimer", "true");
         } else if (ab.activePhase === AbilityActivePhase.Active && actRemMs > 0) {
             setText(this.activeTimerEl, t("ability.sec", { sec: formatTimerSec(actRemMs) }));
             setShown(this.activeTimerEl, true);
-            this.activeBtn.dataset.hasTimer = "true";
+            setData(this.activeBtn, "hasTimer", "true");
         } else if (showActiveCooldown) {
             setText(this.activeTimerEl, t("ability.sec", { sec: formatTimerSec(cdRemMs) }));
             setShown(this.activeTimerEl, true);
-            this.activeBtn.dataset.hasTimer = "true";
+            setData(this.activeBtn, "hasTimer", "true");
         } else {
             setShown(this.activeTimerEl, false);
-            this.activeBtn.dataset.hasTimer = "false";
+            setData(this.activeBtn, "hasTimer", "false");
         }
 
-        // Charge pips (maxCharges > 1)
-        if (ab.maxCharges > 1) {
-            if (ab.maxCharges !== this.renderedMaxCharges) {
-                this.renderedMaxCharges = ab.maxCharges;
-                this.chargeDots = [];
-                for (let i = 0; i < ab.maxCharges; i++) {
-                    this.chargeDots.push(el("i", "ah-ab-pip"));
-                }
-                this.activeChargesEl.replaceChildren(...this.chargeDots);
-            }
-            for (let i = 0; i < this.chargeDots.length; i++) {
-                toggleClass(this.chargeDots[i], "is-full", i < ab.charges);
-            }
-            setShown(this.activeChargesEl, true);
-        } else {
-            setShown(this.activeChargesEl, false);
-        }
-
-        // Sub badge (holding / tap-or-hold / recast / redeploy / toggled)
-        if (ab.activePhase === AbilityActivePhase.Holding) {
-            setText(this.activeSubEl, t("ability.holdHint"));
-            setShown(this.activeSubEl, true);
-        } else if (canRecast && canRedeploy) {
-            setText(this.activeSubEl, t("ability.tapOrHoldHint"));
-            setShown(this.activeSubEl, true);
-        } else if (canRecast) {
-            setText(this.activeSubEl, t("ability.recastHint"));
-            setShown(this.activeSubEl, true);
-        } else if (canRedeploy) {
-            setText(this.activeSubEl, t("ability.redeployHint"));
-            setShown(this.activeSubEl, true);
-        } else if (ab.activePhase === AbilityActivePhase.Toggled) {
-            setText(this.activeSubEl, t("ability.toggledHint"));
-            setShown(this.activeSubEl, true);
-        } else {
-            setShown(this.activeSubEl, false);
-        }
+        this.lastActiveHasLiveTimer =
+            cdRemMs > 0 || actRemMs > 0 || (ab.activePhase === AbilityActivePhase.Holding && ringRatio < 1);
     }
 
     private updatePassive(ab: AbilityClientState, now: number): void {
+        const sameSnap = ab === this.lastPassiveAb;
+        if (sameSnap && !this.lastPassiveHasLiveTimer && this.passiveFlashUntil === 0) return;
+
         const implemented = (ab.passiveFlags & AbilityPassiveFlags.Implemented) !== 0;
-        const emp = (ab.passiveFlags & AbilityPassiveFlags.EmpSuppressed) !== 0;
-        const statusStr = implemented ? passiveStatusName(ab.passiveStatus) : "unavailable";
-
-        if (this.lastTriggerCount >= 0 && ab.passiveTriggerCount !== this.lastTriggerCount) {
-            this.passiveFlashUntil = now + PASSIVE_FLASH_MS;
-        }
-        this.lastTriggerCount = ab.passiveTriggerCount;
-
-        const core = ab.coreId ? CORE_BY_ID[ab.coreId] : null;
-        const passiveName = core ? localizeText(core.passiveSkill.name) : "";
-        const statusLabel =
-            !implemented
-                ? t("ability.unimplemented")
-                : emp
-                  ? t("ability.passiveEmp")
-                  : ab.passiveStatus === AbilityPassiveStatus.Active
-                    ? t("ability.passiveActive")
-                    : ab.passiveStatus === AbilityPassiveStatus.Exhausted
-                      ? t("ability.passiveExhausted")
-                      : t("ability.passiveReady");
-
         const isMeter = implemented && ab.passiveMaxCharges >= 10;
-        const meterRatio = isMeter ? Math.max(0, Math.min(1, ab.passiveCharges / ab.passiveMaxCharges)) : 0;
 
-        this.passiveEl.dataset.passiveStatus = statusStr;
-        this.passiveEl.dataset.emp = emp ? "true" : "false";
-        this.passiveEl.dataset.triggerCount = String(ab.passiveTriggerCount);
-        this.passiveEl.dataset.passiveMeter = isMeter ? "true" : "false";
-        this.passiveEl.dataset.passiveCharges = String(ab.passiveCharges);
-        this.passiveEl.dataset.passiveMaxCharges = String(ab.passiveMaxCharges);
-        this.passiveEl.dataset.passiveRatio = meterRatio.toFixed(3);
-        toggleClass(this.passiveEl, "is-meter-low", isMeter && meterRatio > 0 && meterRatio < 0.5);
-        this.setPassiveRingOffset((PASSIVE_RING_CIRCUMFERENCE * (1 - meterRatio)).toFixed(2));
+        if (!sameSnap) {
+            this.lastPassiveAb = ab;
+            const emp = (ab.passiveFlags & AbilityPassiveFlags.EmpSuppressed) !== 0;
+            const statusStr = implemented ? passiveStatusName(ab.passiveStatus) : "unavailable";
 
-        const title = passiveName
-            ? isMeter
-                ? `${t("ability.passiveLabel", { name: passiveName })} ${ab.passiveCharges}/${ab.passiveMaxCharges} · ${statusLabel}`
-                : `${t("ability.passiveLabel", { name: passiveName })} · ${statusLabel}`
-            : statusLabel;
-        if (this.passiveEl.title !== title) {
-            this.passiveEl.title = title;
-            this.passiveEl.setAttribute("aria-label", title);
+            if (this.lastTriggerCount >= 0 && ab.passiveTriggerCount !== this.lastTriggerCount) {
+                this.passiveFlashUntil = now + PASSIVE_FLASH_MS;
+            }
+            this.lastTriggerCount = ab.passiveTriggerCount;
+
+            const core = ab.coreId ? CORE_BY_ID[ab.coreId] : null;
+            const passiveName = core ? localizeText(core.passiveSkill.name) : "";
+            const statusLabel =
+                !implemented
+                    ? t("ability.unimplemented")
+                    : emp
+                      ? t("ability.passiveEmp")
+                      : ab.passiveStatus === AbilityPassiveStatus.Active
+                        ? t("ability.passiveActive")
+                        : ab.passiveStatus === AbilityPassiveStatus.Exhausted
+                          ? t("ability.passiveExhausted")
+                          : t("ability.passiveReady");
+
+            const meterRatio = isMeter ? Math.max(0, Math.min(1, ab.passiveCharges / ab.passiveMaxCharges)) : 0;
+
+            setData(this.passiveEl, "passiveStatus", statusStr);
+            setData(this.passiveEl, "emp", emp ? "true" : "false");
+            setData(this.passiveEl, "triggerCount", String(ab.passiveTriggerCount));
+            setData(this.passiveEl, "passiveMeter", isMeter ? "true" : "false");
+            setData(this.passiveEl, "passiveCharges", String(ab.passiveCharges));
+            setData(this.passiveEl, "passiveMaxCharges", String(ab.passiveMaxCharges));
+            setData(this.passiveEl, "passiveRatio", meterRatio.toFixed(3));
+            toggleClass(this.passiveEl, "is-meter-low", isMeter && meterRatio > 0 && meterRatio < 0.5);
+            this.setPassiveRingOffset((PASSIVE_RING_CIRCUMFERENCE * (1 - meterRatio)).toFixed(2));
+
+            const title = passiveName
+                ? isMeter
+                    ? `${t("ability.passiveLabel", { name: passiveName })} ${ab.passiveCharges}/${ab.passiveMaxCharges} · ${statusLabel}`
+                    : `${t("ability.passiveLabel", { name: passiveName })} · ${statusLabel}`
+                : statusLabel;
+            if (this.passiveEl.title !== title) {
+                this.passiveEl.title = title;
+                this.passiveEl.setAttribute("aria-label", title);
+            }
+
+            if (implemented && ab.passiveMaxCharges > 1) {
+                setText(this.passiveChargesEl, String(ab.passiveCharges));
+                setShown(this.passiveChargesEl, true);
+            } else {
+                setShown(this.passiveChargesEl, false);
+            }
         }
 
         const flashing = now < this.passiveFlashUntil;
+        if (!flashing) this.passiveFlashUntil = 0;
         toggleClass(this.passiveEl, "is-triggered", flashing);
 
         const elapsedMs = Math.max(0, now - ab.receivedAtMs);
@@ -481,12 +531,6 @@ export class AbilityHud {
             setStyle(this.passiveSweepEl, "--cd-deg", "0deg");
             setShown(this.passiveTimerEl, false);
         }
-
-        if (implemented && ab.passiveMaxCharges > 1) {
-            setText(this.passiveChargesEl, String(ab.passiveCharges));
-            setShown(this.passiveChargesEl, true);
-        } else {
-            setShown(this.passiveChargesEl, false);
-        }
+        this.lastPassiveHasLiveTimer = showTimer && ab.passiveCooldownTotalMs > 0;
     }
 }

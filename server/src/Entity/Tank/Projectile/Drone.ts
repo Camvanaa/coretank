@@ -25,6 +25,7 @@ import { Entity } from "../../../Native/Entity";
 import type LivingEntity from "../../Live";
 import { AI, AIState } from "../../AI";
 import { BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import { EXPEDITION } from "../../../../../shared/src/catalog/expedition";
 
 /**
@@ -46,8 +47,8 @@ export default class Drone extends Bullet {
     /** Percent of accel applied when dying. */
     public deathAccelFactor = 1.0;
 
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
-        super(barrel, tank, tankDefinition, shootAngle);
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, origin?: Origin) {
+        super(barrel, tank, tankDefinition, shootAngle, origin);
 
         const bulletDefinition = barrel.definition.bullet;
 

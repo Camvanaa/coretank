@@ -3,6 +3,7 @@ import { Entity } from "../../../Native/Entity";
 import type LivingEntity from "../../Live";
 import type Barrel from "../Barrel";
 import type { BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import Bullet from "./Bullet";
 
 /** How far to the side it leaves its turning point at most, in radians. */
@@ -31,8 +32,8 @@ export default class Boomerang extends Bullet {
         this.flight = elapsed + (this.flight - elapsed) * range / speed;
     }
 
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
-        super(barrel, tank, tankDefinition, shootAngle);
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, origin?: Origin) {
+        super(barrel, tank, tankDefinition, shootAngle, origin);
         this.swing = barrel.definition.bullet.returns!.swing;
         this.side = Math.sin(barrel.definition.angle) < -1e-6 ? -1 : 1;
         this.physicsData.values.absorbtionFactor = 0;
@@ -49,7 +50,10 @@ export default class Boomerang extends Bullet {
         return true;
     }
 
-    public override onSolidWallContact() { this.turnBack(); }
+    public override onSolidWallContact(_team?: Entity | null, nx = 0, ny = 0) {
+        if (this.tryProgramBounce(nx, ny)) return;
+        this.turnBack();
+    }
 
     private get way() {
         const { x, y } = this.positionData.values, to = this.tank.rootParent.positionData.values;

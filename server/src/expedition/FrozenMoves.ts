@@ -109,7 +109,7 @@ class Spires extends FrozenMove {
             const p = offset(line.from,line.angle,line.length/2);
             if (!this.blocked(p,line.width/2) && this.mob.clearPath(this.origin,p)) {
                 raiseIce(this.zone,this.mob,p,lasts);
-                for (const tank of this.zone.targets.slice()) {
+                for (const tank of this.mob.foes.slice()) {
                     if (this.struck.has(tank) || !inside(line,at(tank))) continue;
                     this.struck.add(tank);
                     if (this.hit(tank,hit,line.from)) tank.applyEffect("freeze",{amount:rules.iciclespire.freeze});
@@ -248,7 +248,7 @@ class Smash extends FrozenMove {
         if (this.empowered && age && age<skills.hullcracker.again) return true;
         const { half,hit } = this.spec, length = this.length, { wear,push,speed,life,plate } = rules.hullcracker;
         const struck = new WeakSet<LivingEntity>();
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const a = this.mob.aim(tank);
             if (distance(this.origin,at(tank))>length || Math.cos(a-this.heading)<Math.cos(half*rad)) continue;
             if (this.mob.blow(tank,hit*catalog.damage[this.mob.rarity],this.mob,wear)) {
@@ -287,12 +287,12 @@ class Horn extends FrozenMove {
             tank.applyEffect("blind",{durationSec:blind});
             tank.applyEffect("freeze",{amount:freeze});
         };
-        if (age) this.front.advance(this.zone.targets,radius*(age>lasts ? 2-age/lasts : age/lasts),touch);
+        if (age) this.front.advance(this.mob.foes,radius*(age>lasts ? 2-age/lasts : age/lasts),touch);
         if (!age || age===lasts && returning) {
             const kind = this.empowered ? "wave" : "wave:full";
             this.mark(kind+(returning ? ":in" : ""),this.origin,radius,this.heading,lasts);
             this.front = new Wave(this.origin,this.heading,this.empowered ? skills.waveGap : 0);
-            this.front.advance(this.zone.targets,returning ? radius : 0,touch);
+            this.front.advance(this.mob.foes,returning ? radius : 0,touch);
         }
         return age<lasts*(this.epic ? 2 : 1);
     }
@@ -403,7 +403,7 @@ class IceTrack extends Mark {
         const span = this.history[this.history.length-1].angle-this.start, p = this.positionData.values;
         this.positionData.angle = this.start;
         this.physicsData.width = span;
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.caster.foes.slice()) {
             const q = at(tank), a = toward(p,q);
             if (tank.isPhased() || Math.abs(distance(p,q)-radius)>width/2 || ((a-this.start)%turn+turn)%turn>span || !this.caster.clearPath(p,q)) continue;
             tank.applyEffect("slow",{sourceKey:"ice",amount:slow,durationSec:rules.refresh/SERVER_TPS});

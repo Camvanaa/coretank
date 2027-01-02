@@ -70,7 +70,7 @@ export class Courier extends Mob {
         const { sight, lose, leave, speed, pace } = catalog.courier, { x, y } = this.positionData.values;
         const away = (t: LivingEntity) => Math.hypot(t.positionData.values.x - x, t.positionData.values.y - y);
         this.fleeing ||= !!this.nearest(sight);
-        const tanks = this.zone.targets.filter(t => this.fleeing ? away(t) < lose :
+        const tanks = this.foes.filter(t => this.fleeing ? away(t) < lose :
             withinSpawnRange(t.positionData.x - x, t.positionData.y - y, catalog.spawn.exit)).sort((a, b) => away(a) - away(b));
         if (tanks.length) this.seen = tick;
         else if (tick - this.seen >= leave && !this.group?.persistent) return this.destroy();

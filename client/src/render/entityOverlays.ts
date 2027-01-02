@@ -136,25 +136,35 @@ export class EntityOverlays {
         const rasterScale = f32(Math.ceil(f32(base * 10)) / 10);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-        // Keep world text/healthbars out of the top-right minimap + player count box
+        // Keep world text/healthbars out of the top-right minimap + player count box.
+        // Apply the non-rectangular evenodd clip lazily only when an item intersects the exclusion zone.
         const clipTopRight = Boolean(avoidTopRight && avoidTopRight.left > 0 && avoidTopRight.bottom > 0);
-        if (clipTopRight && avoidTopRight) {
-            const exL = Math.max(0, Math.floor((avoidTopRight.left - 8) * dpr));
-            const exB = Math.min(height, Math.ceil((avoidTopRight.bottom + 8) * dpr));
-            ctx.save();
+        const exL = clipTopRight && avoidTopRight ? Math.max(0, Math.floor((avoidTopRight.left - 8) * dpr)) : width;
+        const exB = clipTopRight && avoidTopRight ? Math.min(height, Math.ceil((avoidTopRight.bottom + 8) * dpr)) : 0;
+        let clipApplied = false;
+        if (clipTopRight) ctx.save();
+        const ensureTopRightClip = () => {
+            if (!clipTopRight || clipApplied) return;
+            clipApplied = true;
             ctx.beginPath();
             ctx.rect(0, 0, width, height);
             ctx.rect(exL, 0, width - exL, exB);
             ctx.clip("evenodd");
-        }
+        };
+        const checkTopRight = (rightPx: number, topPx: number) => {
+            if (clipTopRight && !clipApplied && rightPx > exL && topPx < exB) ensureTopRightClip();
+        };
 
         const frames60 = Math.max(0, dtMs) / (1000 / 60);
         const nameInAlpha = 1 - Math.pow(0.8, frames60);
         const nameOutDecay = Math.pow(0.9, frames60);
         for (const e of this.names) {
             if (e.key === self || !allow(e.key)) continue;
-            const b = this.bounds.measure(e);
-            const inside = b.right >= minX && b.left <= maxX && b.bottom >= minY && b.top <= maxY;
+            let inside = e.worldX >= minX && e.worldX <= maxX && e.worldY >= minY && e.worldY <= maxY;
+            if (!inside) {
+                const b = this.bounds.measure(e);
+                inside = b.right >= minX && b.left <= maxX && b.bottom >= minY && b.top <= maxY;
+            }
             e.nameplateAlpha = f32(inside ? e.nameplateAlpha + (1 - e.nameplateAlpha) * nameInAlpha : e.nameplateAlpha * nameOutDecay);
             const alpha = f32(e.nameplateAlpha * e.overlayOpacity);
             if (alpha < .01) continue;
@@ -170,7 +180,6 @@ export class EntityOverlays {
                 const dpsY = dummyTopPx - 12 * dpr;
                 const titleY = dpsY - 19 * dpr;
 
-                ctx.globalAlpha = alpha;
                 const titleTex = this.text.getOutlined(t("dummy.name"), titleFont, rarityTextColor(dummy.rarity), DUMMY_OUTLINE, 0.24);
                 const extrasText = dummy.extras.length > 0
                     ? formatDummyExtras(dummy.extras, {
@@ -179,6 +188,10 @@ export class EntityOverlays {
                         orbit: t("sandbox.dummyMoveOrbit"),
                     })
                     : "";
+                const dpsFill = dps >= 0.05 ? "#ffe869" : "#e2e8f0";
+                const dpsTex = dps < 0.05
+                    ? this.text.getOutlined(dpsText, dpsFont, dpsFill, DUMMY_OUTLINE, 0.24)
+                    : this.text.getTransientOutlined(e.key, dpsText, dpsFont, dpsFill, DUMMY_OUTLINE, 0.24);
                 if (extrasText) {
                     const extraFont = Math.max(10, Math.round(12 * dpr));
                     const extraTex = this.text.getOutlined(extrasText, extraFont, "#d6e2eb", DUMMY_OUTLINE, 0.24);
@@ -186,16 +199,15 @@ export class EntityOverlays {
                     const extraW = extraTex.width - extraTex.pad * 2;
                     const gap = 6 * dpr;
                     const leftX = sx - (nameW + gap + extraW) * 0.5;
+                    checkTopRight(Math.max(leftX + nameW + gap + extraW + extraTex.pad, sx + dpsTex.width * 0.5), titleY - titleTex.baselineY);
+                    ctx.globalAlpha = alpha;
                     ctx.drawImage(titleTex.canvas, Math.round(leftX - titleTex.pad), Math.round(titleY - titleTex.baselineY));
                     ctx.drawImage(extraTex.canvas, Math.round(leftX + nameW + gap - extraTex.pad), Math.round(titleY + 1 * dpr - extraTex.baselineY));
                 } else {
+                    checkTopRight(sx + Math.max(titleTex.width, dpsTex.width) * 0.5, titleY - titleTex.baselineY);
+                    ctx.globalAlpha = alpha;
                     ctx.drawImage(titleTex.canvas, Math.round(sx - titleTex.width * 0.5), Math.round(titleY - titleTex.baselineY));
                 }
-
-                const dpsFill = dps >= 0.05 ? "#ffe869" : "#e2e8f0";
-                const dpsTex = dps < 0.05
-                    ? this.text.getOutlined(dpsText, dpsFont, dpsFill, DUMMY_OUTLINE, 0.24)
-                    : this.text.getTransientOutlined(e.key, dpsText, dpsFont, dpsFill, DUMMY_OUTLINE, 0.24);
                 ctx.drawImage(dpsTex.canvas, Math.round(sx - dpsTex.width * 0.5), Math.round(dpsY - dpsTex.baselineY));
 
                 this.nameTopY.set(e.key, f32((titleY - 11 * dpr - originY) / scale));
@@ -207,6 +219,11 @@ export class EntityOverlays {
             if (!(fontScale > 0)) continue;
             const fill = (e.nameFlags & NameFlags.highlightedName) ? "#ffff90" : "#ffffff";
             let y = f32(e.worldY - 1.5 * radius);
+            if (clipTopRight && !clipApplied) {
+                const approxRight = this.project(e.worldX, scale, originX) + Math.max(160 * dpr, 480 * fontScale * scale);
+                const approxTop = this.project(y, scale, originY) - 96 * fontScale * scale;
+                checkTopRight(approxRight, approxTop);
+            }
             ctx.globalAlpha = alpha;
             const score = !hideScores && (e.mask & ComponentBit.Score) ? e.evalScore(now) : 0;
             const resizing = e.renderSize !== e.size;
@@ -286,6 +303,7 @@ export class EntityOverlays {
                 this.nameTopY.set(e.key, anchorWorldY - badgeSize / scale);
                 let curX = centerX - totalW * 0.5 + badgeSize * 0.5;
 
+                checkTopRight(centerX + totalW * 0.5 + badgeSize * 0.2, centerY - badgeSize);
                 ctx.globalAlpha = alpha;
                 if (resonant) {
                     drawCondorResonanceBadge(ctx, curX, centerY, badgeSize);
@@ -311,6 +329,7 @@ export class EntityOverlays {
 
         // Overhead elemental aura badges for visible enemies and mobs (self auras live in EffectsBar)
         if (hasElemAuras) {
+            ensureTopRightClip();
             drawEntityAuraBadges(target, this.effectRoots, state, self, this.nameTopY, this.bounds, minX, maxX, minY, maxY, allow, dpr);
         }
 
@@ -344,6 +363,7 @@ export class EntityOverlays {
                 const rx = sx - pillW * 0.5;
                 const ry = sy - pillH * 0.5;
                 const r = pillH * 0.45;
+                checkTopRight(rx + pillW + 4, ry - 4);
 
                 ctx.save();
                 ctx.globalAlpha = alpha;
@@ -371,6 +391,7 @@ export class EntityOverlays {
                 const text = bubbles.get(e.key);
                 if (!text || (e.nameFlags & NameFlags.hiddenName) || e.opacity < .99) continue;
                 const top = this.nameTopY.get(e.key) ?? e.worldY - 1.45 * e.renderSize;
+                ensureTopRightClip();
                 drawBubble(ctx, text, this.project(e.worldX, scale, originX), this.project(top, scale, originY), dpr);
             }
         }
@@ -399,6 +420,7 @@ export class EntityOverlays {
                 const fontScale = Math.max(0.8, f32(e.renderSize / 50));
                 const fontPx = Math.max(10, Math.round((34 * fontScale * scale) / 2) * 2);
                 const tex = this.text.getOutlined(immuneLabel, fontPx, "#aef4ff", "#222222", 0.2);
+                checkTopRight(sx + tex.width * 0.5, sy - tex.baselineY);
                 ctx.globalAlpha = alpha;
                 ctx.drawImage(tex.canvas, Math.round(sx - tex.width * 0.5), Math.round(sy - tex.baselineY));
                 drawnImmunes++;
@@ -408,6 +430,7 @@ export class EntityOverlays {
         // Instant floating elemental reaction labels (coalesced & capped, low-effects aware)
         if (hasElemPopups) {
             const maxRxPopups = crowdLevel >= 2 ? 6 : crowdLevel >= 1 ? 12 : undefined;
+            ensureTopRightClip();
             drawReactionPopups(target, this.text, state, now, dpr, this.nameTopY, width, height, allow, isReducedEffects(), maxRxPopups);
         }
 
@@ -443,8 +466,7 @@ export class EntityOverlays {
                     : (pop.amount < 5 ? 24 : 30);
                 const fontScale = e ? Math.min(1.8, Math.max(0.9, f32(e.renderSize / 50))) : 1.4;
                 const fontPx = Math.max(10, Math.round((baseFont * fontScale * scale) / 2) * 2);
-                const tex = this.text.getTransientOutlined(
-                    -1000 - (pop.seq & 31),
+                const tex = this.text.getTransientSharedOutlined(
                     label,
                     fontPx,
                     numFill,
@@ -452,6 +474,7 @@ export class EntityOverlays {
                     pop.crit ? 0.22 : 0.2
                 );
 
+                checkTopRight(sx + tex.width * 0.5, sy - tex.baselineY);
                 ctx.globalAlpha = alpha;
                 ctx.drawImage(tex.canvas, Math.round(sx - tex.width * 0.5), Math.round(sy - tex.baselineY));
                 drawnDmg++;
@@ -530,17 +553,21 @@ export class EntityOverlays {
                     : (e.sides === 2 ? e.renderWidth + 25 : e.sides > 0 ? half + 35 : 75);
                 y = f32(e.worldY + dy);
             }
+            const px0 = this.project(barX - half, scale, originX);
+            const px1 = this.project(barX + half, scale, originX);
+            const py = this.project(y, scale, originY);
+            checkTopRight(px1 + bgWidth + (this.config.rawHealthValues ? 60 : 8) * dpr, py - bgWidth - 16 * dpr);
+            ctx.lineCap = "round";
             ctx.globalAlpha = alpha;
-            drawHealthBar(ctx, parts, this.project(barX - half, scale, originX), this.project(barX + half, scale, originX),
-                this.project(y, scale, originY), bgWidth, fgWidth, bar ? BAR_TRACK : this.palette.healthBarBg, isShield ? "#66e6ff" : this.palette.healthBarFg);
+            drawHealthBar(ctx, parts, px0, px1, py, bgWidth, fgWidth, bar ? BAR_TRACK : this.palette.healthBarBg, isShield ? "#66e6ff" : this.palette.healthBarFg);
             if (drum && bar) {
-                const x = this.project(barX + half, scale, originX), top = this.project(y, scale, originY) - bgWidth / 2 - 4 * dpr;
+                const top = py - bgWidth / 2 - 4 * dpr;
                 ctx.strokeStyle = "#d19a3f";
                 ctx.lineWidth = 3 * dpr;
                 ctx.beginPath();
-                ctx.moveTo(x - 5*dpr, top);
-                ctx.lineTo(x, top - 5*dpr);
-                ctx.lineTo(x + 5*dpr, top);
+                ctx.moveTo(px1 - 5*dpr, top);
+                ctx.lineTo(px1, top - 5*dpr);
+                ctx.lineTo(px1 + 5*dpr, top);
                 ctx.stroke();
             }
             if (this.config.rawHealthValues) {

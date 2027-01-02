@@ -1,4 +1,6 @@
 import type { WeaponId } from "./catalog/weapons";
+import { ELEMENT_IDS, weaponAffinity, type Element } from "./catalog/affinities";
+import type { EtchedBarrel, EtchQuality } from "./program/types";
 import { wearVisualCode } from "./catalog/weaponCases";
 
 /** Weapons whose barrel and shots have pictures of their own, in the order by which the style flags of an entity number them. */
@@ -13,6 +15,7 @@ export const WEAPON_LOOKS = [
     "acidsprayer", "leafblade", "pheromone", "broodcannon",
     "sundial", "bandage", "scarabgun", "hourglass",
     "frostshard", "voltpulse", "pyrocore", "hydrojet", "quakeround", "briarneedle", "galereaver",
+    "etched",
 ] as const satisfies readonly WeaponId[];
 
 export type LookId = (typeof WEAPON_LOOKS)[number];
@@ -22,9 +25,25 @@ export const OVERHEAT_LOCK = 128;
 /** Above the recoil bit, a Recaster sends stored scrap and an active-intake flag. */
 export const RECAST_INHALING = 128;
 
+/** Six bits above recoil: quality, then the first inscribed projectile's element (0 for physical or empty). */
+export function etchedLookCode(etched?: EtchedBarrel): number {
+    if (!etched) return 0;
+    const first = etched.program.find(entry => "barrel" in entry);
+    const element = first && weaponAffinity(first.barrel).element;
+    return etched.quality | ((element ? ELEMENT_IDS.indexOf(element) + 1 : 0) << 3);
+}
+
+export function etchedQualityOf(code: number): EtchQuality {
+    return (code & 7) as EtchQuality;
+}
+
+export function etchedElementOf(code: number): Element | undefined {
+    return ELEMENT_IDS[(code >>> 3) - 1];
+}
+
 /**
  * StyleFlags bit allocation for weapon visuals (zero overlap with StyleFlags bits 0..11 and 18..20):
- * - Bits 12..17 (6 low bits) + Bits 21..22 (2 high bits): 8-bit weapon look id (`1..255`, `0` = none).
+ * - Bits 12..17 (6 low bits) + Bits 21..22 (2 high bits): weapon look (`1..127`, `0` = none, `128..255` = program shots).
  * - Bits 23..25 (3 bits): CS wear visual finish code (`0` = none/standard, `1`=FN, `2`=MW, `3`=FT, `4`=WW, `5`=BS).
  */
 const LOW_SHIFT = 12;

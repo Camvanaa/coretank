@@ -583,6 +583,9 @@ export class Population {
     }
 
     private courier?: Mob;
+    public replaceBody(old: Mob, body: Mob) {
+        if (this.courier === old) this.courier = body;
+    }
     /** Ticks with a player in the zone until the next Courier may come. */
     private wait?: number;
 

@@ -472,13 +472,14 @@ export function drawCaseBurst(
         ctx.globalAlpha = 0.86 * fade;
         ctx.strokeStyle = isPyro ? "#ffd447" : fill;
         ctx.lineWidth = Math.max(1.8, (isPyro ? 4.8 : 3.6) * scale * fade);
+        ctx.beginPath();
         for (let i = 0; i < count; i++) {
             const a = rot + (i * PI2) / count;
-            ctx.beginPath();
-            ctx.moveTo(Math.cos(a) * inner, Math.sin(a) * inner);
-            ctx.lineTo(Math.cos(a) * outer, Math.sin(a) * outer);
-            ctx.stroke();
+            const c = Math.cos(a), s = Math.sin(a);
+            ctx.moveTo(c * inner, s * inner);
+            ctx.lineTo(c * outer, s * outer);
         }
+        ctx.stroke();
         if (isPyro) {
             // Secondary hot shockwave ring inside the initial nuclear flash
             ctx.globalAlpha = 0.85 * fade;
@@ -534,21 +535,21 @@ export function drawCaseLiveAura(
         const rInner = Math.max(14, orbRadius * 1.25);
         const rOuter = Math.min(zapRadius * 0.52, orbRadius * 2.15);
         ctx.globalAlpha = 0.88;
+        ctx.beginPath();
         for (let i = 0; i < 3; i++) {
             const a = baseRot + (i * PI2) / 3;
             const aMid = a + 0.34;
             const aEnd = a + 0.68;
-            ctx.beginPath();
             ctx.moveTo(Math.cos(a) * rInner, Math.sin(a) * rInner);
             ctx.lineTo(Math.cos(aMid) * rOuter, Math.sin(aMid) * rOuter);
             ctx.lineTo(Math.cos(aEnd) * rInner, Math.sin(aEnd) * rInner);
-            ctx.strokeStyle = colors.outline(teamHex, "shade");
-            ctx.lineWidth = 5.2;
-            ctx.stroke();
-            ctx.strokeStyle = "#a6fff5";
-            ctx.lineWidth = 2.4;
-            ctx.stroke();
         }
+        ctx.strokeStyle = colors.outline(teamHex, "shade");
+        ctx.lineWidth = 5.2;
+        ctx.stroke();
+        ctx.strokeStyle = "#a6fff5";
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
     }
 
     ctx.restore();
@@ -731,19 +732,20 @@ export function drawCaseGround(
     const centerR = bladeOuter * 0.22;
 
     ctx.globalAlpha = 0.88 * fadeOut;
+    ctx.beginPath();
     for (let i = 0; i < 3; i++) {
         const a0 = rot + (i * PI2) / 3 - 0.46;
         const a1 = rot + (i * PI2) / 3 + 0.46;
-        ctx.beginPath();
+        ctx.moveTo(Math.cos(a0) * bladeOuter, Math.sin(a0) * bladeOuter);
         ctx.arc(0, 0, bladeOuter, a0, a1);
         ctx.arc(0, 0, bladeInner, a1, a0, true);
         ctx.closePath();
-        ctx.fillStyle = "#ffd447";
-        ctx.fill();
-        ctx.strokeStyle = "#2b130d";
-        ctx.lineWidth = 4;
-        ctx.stroke();
     }
+    ctx.fillStyle = "#ffd447";
+    ctx.fill();
+    ctx.strokeStyle = "#2b130d";
+    ctx.lineWidth = 4;
+    ctx.stroke();
     ctx.beginPath();
     ctx.arc(0, 0, centerR, 0, PI2);
     ctx.fillStyle = "#fff5cf";
@@ -785,6 +787,53 @@ export function drawCaseGround(
 }
 
 const hydroScratch: number[] = [];
+const hydroSegCache = new Map<string, readonly number[]>();
+
+function resolveHydroSegments(
+    name: string,
+    worldX: number,
+    worldY: number,
+    worldAngle: number,
+    halfLen: number,
+): readonly number[] {
+    if (name.length > 18) {
+        const cached = hydroSegCache.get(name);
+        if (cached) return cached;
+        const parsed: number[] = [];
+        let start = 18;
+        while (start < name.length) {
+            const sep = name.indexOf(";", start);
+            const end = sep === -1 ? name.length : sep;
+            const c1 = name.indexOf(",", start);
+            const c2 = c1 === -1 || c1 >= end ? -1 : name.indexOf(",", c1 + 1);
+            const c3 = c2 === -1 || c2 >= end ? -1 : name.indexOf(",", c2 + 1);
+            if (c3 !== -1 && c3 < end) {
+                const ax = Number(name.slice(start, c1));
+                const ay = Number(name.slice(c1 + 1, c2));
+                const bx = Number(name.slice(c2 + 1, c3));
+                const by = Number(name.slice(c3 + 1, end));
+                if (Number.isFinite(ax) && Number.isFinite(ay) && Number.isFinite(bx) && Number.isFinite(by)) {
+                    parsed.push(ax, ay, bx, by);
+                }
+            }
+            if (sep === -1) break;
+            start = sep + 1;
+        }
+        if (parsed.length > 0) {
+            if (hydroSegCache.size >= 64) {
+                const oldest = hydroSegCache.keys().next().value;
+                if (oldest !== undefined) hydroSegCache.delete(oldest);
+            }
+            hydroSegCache.set(name, parsed);
+            return parsed;
+        }
+    }
+    hydroScratch.length = 0;
+    const dx = halfLen * Math.cos(worldAngle);
+    const dy = halfLen * Math.sin(worldAngle);
+    hydroScratch.push(worldX - dx, worldY - dy, worldX + dx, worldY + dy);
+    return hydroScratch;
+}
 
 /**
  * Torrent Rail (`hydrojet`) segmented rushing water ribbon (`ground:case:hydro` or `ground:case:hydro:ax,ay,bx,by;...`).
@@ -804,51 +853,20 @@ export function drawCaseHydroTrail(
     now: number,
     calm: boolean,
 ): void {
-    hydroScratch.length = 0;
-    if (name.length > 18) {
-        let start = 18;
-        while (start < name.length) {
-            const sep = name.indexOf(";", start);
-            const end = sep === -1 ? name.length : sep;
-            const c1 = name.indexOf(",", start);
-            const c2 = c1 === -1 || c1 >= end ? -1 : name.indexOf(",", c1 + 1);
-            const c3 = c2 === -1 || c2 >= end ? -1 : name.indexOf(",", c2 + 1);
-            if (c3 !== -1 && c3 < end) {
-                const ax = Number(name.slice(start, c1));
-                const ay = Number(name.slice(c1 + 1, c2));
-                const bx = Number(name.slice(c2 + 1, c3));
-                const by = Number(name.slice(c3 + 1, end));
-                if (Number.isFinite(ax) && Number.isFinite(ay) && Number.isFinite(bx) && Number.isFinite(by)) {
-                    hydroScratch.push(ax, ay, bx, by);
-                }
-            }
-            if (sep === -1) break;
-            start = sep + 1;
-        }
-    }
-    if (hydroScratch.length === 0) {
-        const dx = halfLen * Math.cos(worldAngle);
-        const dy = halfLen * Math.sin(worldAngle);
-        hydroScratch.push(worldX - dx, worldY - dy, worldX + dx, worldY + dy);
-    }
-
+    const segs = resolveHydroSegments(name, worldX, worldY, worldAngle, halfLen);
     const teamFill = colors.fill(teamHex);
     const teamStroke = colors.outline(teamHex, "shade");
-
-    const traceSegments = () => {
-        ctx.beginPath();
-        for (let i = 0; i < hydroScratch.length; i += 4) {
-            ctx.moveTo(hydroScratch[i], hydroScratch[i + 1]);
-            ctx.lineTo(hydroScratch[i + 2], hydroScratch[i + 3]);
-        }
-    };
 
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
     // Exact hitbox capsule: dark team-shade outer rim + bold team border
-    traceSegments();
+    ctx.beginPath();
+    for (let i = 0; i < segs.length; i += 4) {
+        ctx.moveTo(segs[i], segs[i + 1]);
+        ctx.lineTo(segs[i + 2], segs[i + 3]);
+    }
     ctx.strokeStyle = teamStroke;
     ctx.lineWidth = width;
     ctx.stroke();
@@ -871,47 +889,83 @@ export function drawCaseHydroTrail(
     ctx.lineWidth = width * 0.24;
     ctx.stroke();
 
-    // Flowing directional surge chevrons + crisp white-cyan foam droplets along each segment
+    // Flowing directional surge chevrons + crisp white-cyan foam droplets batched across segments
     const flow = calm ? 0 : (now * 0.085) % 58;
+    const beadShift = calm ? 0 : (now * 0.045) % 72;
     const step = 58;
-    for (let i = 0; i < hydroScratch.length; i += 4) {
-        const ax = hydroScratch[i], ay = hydroScratch[i + 1];
-        const bx = hydroScratch[i + 2], by = hydroScratch[i + 3];
+    const wing = width * 0.17;
+    const back = width * 0.14;
+    const backFwd = back * 0.6;
+    const beadR = width * 0.075;
+    const dotR = width * 0.14;
+
+    let hasChevrons = false;
+    let hasShortDots = false;
+    ctx.beginPath();
+    for (let i = 0; i < segs.length; i += 4) {
+        const ax = segs[i], ay = segs[i + 1];
+        const bx = segs[i + 2], by = segs[i + 3];
         const dx = bx - ax, dy = by - ay;
         const len = Math.hypot(dx, dy);
         if (len < 6) {
-            ctx.fillStyle = "#e6fbff";
-            ctx.beginPath();
-            ctx.arc(ax, ay, width * 0.14, 0, PI2);
-            ctx.fill();
+            hasShortDots = true;
             continue;
         }
         const ux = dx / len, uy = dy / len;
         const nx = -uy, ny = ux;
-        const wing = width * 0.17;
-        const back = width * 0.14;
-        ctx.strokeStyle = "#e6fbff";
-        ctx.lineWidth = Math.max(2, width * 0.065);
         for (let dist = flow; dist < len - back; dist += step) {
             const cx = ax + ux * dist;
             const cy = ay + uy * dist;
-            ctx.beginPath();
             ctx.moveTo(cx - ux * back + nx * wing, cy - uy * back + ny * wing);
-            ctx.lineTo(cx + ux * back * 0.6, cy + uy * back * 0.6);
+            ctx.lineTo(cx + ux * backFwd, cy + uy * backFwd);
             ctx.lineTo(cx - ux * back - nx * wing, cy - uy * back - ny * wing);
-            ctx.stroke();
+            hasChevrons = true;
         }
-        // Subtle foam beads riding the outer edges of the hydro channel
-        ctx.fillStyle = "#dff8ff";
+    }
+    if (hasChevrons) {
+        ctx.strokeStyle = "#e6fbff";
+        ctx.lineWidth = Math.max(2, width * 0.065);
+        ctx.stroke();
+    }
+
+    if (hasShortDots) {
+        ctx.beginPath();
+        for (let i = 0; i < segs.length; i += 4) {
+            const ax = segs[i], ay = segs[i + 1];
+            if (Math.hypot(segs[i + 2] - ax, segs[i + 3] - ay) < 6) {
+                ctx.moveTo(ax + dotR, ay);
+                ctx.arc(ax, ay, dotR, 0, PI2);
+            }
+        }
+        ctx.fillStyle = "#e6fbff";
+        ctx.fill();
+    }
+
+    let hasBeads = false;
+    ctx.beginPath();
+    for (let i = 0; i < segs.length; i += 4) {
+        const ax = segs[i], ay = segs[i + 1];
+        const bx = segs[i + 2], by = segs[i + 3];
+        const dx = bx - ax, dy = by - ay;
+        const len = Math.hypot(dx, dy);
+        if (len < 6) continue;
+        const ux = dx / len, uy = dy / len;
+        const nx = -uy, ny = ux;
         const beadCount = Math.max(1, Math.floor(len / 72));
         for (let k = 0; k < beadCount; k++) {
-            const d = ((len * (k + 0.5)) / beadCount + (calm ? 0 : (now * 0.045) % 72)) % len;
+            const d = ((len * (k + 0.5)) / beadCount + beadShift) % len;
             const side = k % 2 === 0 ? 1 : -1;
             const off = side * width * 0.21;
-            ctx.beginPath();
-            ctx.arc(ax + ux * d + nx * off, ay + uy * d + ny * off, width * 0.075, 0, PI2);
-            ctx.fill();
+            const fx = ax + ux * d + nx * off;
+            const fy = ay + uy * d + ny * off;
+            ctx.moveTo(fx + beadR, fy);
+            ctx.arc(fx, fy, beadR, 0, PI2);
+            hasBeads = true;
         }
+    }
+    if (hasBeads) {
+        ctx.fillStyle = "#dff8ff";
+        ctx.fill();
     }
     ctx.restore();
 }

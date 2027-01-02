@@ -21,10 +21,7 @@
  **/
 
 const convo = new ArrayBuffer(4);
-const u8 = new Uint8Array(convo);
-const u16 = new Uint16Array(convo);
 const i32 = new Int32Array(convo);
-const u32 = new Uint32Array(convo);
 const f32 = new Float32Array(convo);
 
 const Decoder = new TextDecoder();
@@ -40,9 +37,13 @@ export default class Reader {
     private buffer: Uint8Array;
 
     public constructor(buf: Uint8Array | ArrayBuffer | Buffer) {
-        this.buffer = buf instanceof ArrayBuffer
-            ? new Uint8Array(buf)
-            : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        this.buffer = buf instanceof ArrayBuffer ? new Uint8Array(buf) : buf;
+    }
+
+    public reset(buf: Uint8Array): this {
+        this.buffer = buf;
+        this.at = 0;
+        return this;
     }
 
     public u8() {
@@ -50,14 +51,17 @@ export default class Reader {
     }
 
     public u16() {
-        u8.set(this.buffer.subarray(this.at, (this.at += 2)));
-        return u16[0];
+        const at = this.at;
+        const b = this.buffer;
+        this.at = at + 2;
+        return b[at] | (b[at + 1] << 8);
     }
 
     public u32() {
-        u8.set(this.buffer.subarray(this.at, (this.at += 4)));
-
-        return u32[0];
+        const at = this.at;
+        const b = this.buffer;
+        this.at = at + 4;
+        return (b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24)) >>> 0;
     }
 
     public vu() {
@@ -102,8 +106,10 @@ export default class Reader {
     }
 
     public float() {
-        u8.set(this.buffer.subarray(this.at, (this.at += 4)));
-
+        const at = this.at;
+        const b = this.buffer;
+        this.at = at + 4;
+        i32[0] = b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24);
         return f32[0];
     }
 }

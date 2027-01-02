@@ -10,7 +10,7 @@ import { EntityTags, PhysicsFlags, StyleFlags } from "../Const/Enums";
 import type { LightMask } from "../expedition/Fields";
 
 /** Returns the active zone LightMask if this arena uses Pyramid lighting, or null on the hot path. */
-function arenaLightOf(arena: ArenaEntity | null | undefined): LightMask | null {
+export function arenaLightOf(arena: ArenaEntity | null | undefined): LightMask | null {
     if (!arena) return null;
     const light = (arena as { readonly light?: LightMask | null }).light;
     return light ?? null;

@@ -11,7 +11,7 @@ export abstract class FrozenShot extends Ranged {
     protected burst(radius: number, share = 1, direct?: LivingEntity) {
         if (this.owner.isPhased()) return;
         const { x, y } = this.positionData.values;
-        for (const unit of livingInCircle(this.game, x, y, radius, u => u !== direct && this.target(u))) this.hit(unit, share);
+        for (const unit of livingInCircle(this.game, x, y, radius, u => u !== direct && this.target(u))) this.hit(unit, share, "explosion");
         this.game.emitVisualEvent({ kind: VisualEventKind.FrozenBurst, x, y, radius, color: 0x96edff, durationMs: 280 });
     }
 }
@@ -56,6 +56,7 @@ export class Torpedo extends FrozenShot {
     }
 
     protected override end() { this.detonate(); }
+    public override detonateInPlace() { this.detonate(); }
 
     private detonate(direct?: LivingEntity) {
         if (!this.hash || this.deletionAnimation || this.healthData.health <= 0) return;
@@ -67,7 +68,8 @@ export class Torpedo extends FrozenShot {
 export class SunderRound extends FrozenShot {
     public override get plateDamageFactor() { return this.barrelEntity.definition.bullet.breaker!.shield; }
 
-    public override onCollisionHit(victim: LivingEntity) {
+    public override onCollisionHit(victim: LivingEntity, dealt: number, postAttack: number) {
+        super.onCollisionHit(victim, dealt, postAttack);
         if (victim.isTankLikeTarget() && victim.healthData.health > 0 && !victim.deletionAnimation) {
             const { dp, tankDp, hardness } = this.barrelEntity.definition.bullet.breaker!;
             victim.applyEffect("cracked", { crack: { dp, tankDp, hardness } });
@@ -110,6 +112,7 @@ export class IceDisc extends FrozenShot {
 
     // SolidWalls supplies the swept WallOutline contact, including radial normals at endpoints.
     public override onSolidWallContact(_team?: Entity | null, nx = 0, ny = 0) {
+        if (this.tryProgramBounce(nx, ny)) return;
         const c = Math.cos(this.movementAngle), s = Math.sin(this.movementAngle);
         this.touched = true;
         if (c * nx + s * ny >= -1e-7) return;

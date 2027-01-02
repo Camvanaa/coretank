@@ -31,7 +31,6 @@ const TEXT = {
     tierMedium: { zh: "中", en: "Med" },
     tierStrong: { zh: "强", en: "Strong" },
     tierHeavy: { zh: "超强", en: "Heavy" },
-    reactionsPrefix: { zh: "可触发", en: "Reactions" },
     reactionsSection: { zh: "可触发反应", en: "Reactions" },
     loadoutNone: { zh: "纯物理配装", en: "Physical loadout" },
     loadoutElements: { zh: "配装元素", en: "Loadout" },

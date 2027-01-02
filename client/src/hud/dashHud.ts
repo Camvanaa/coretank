@@ -25,24 +25,34 @@ export interface DashHudView {
     readonly emptyDim: boolean;
 }
 
-/** Computes the Dash indicator state from the last server snapshot. */
-export function computeDashView(
+interface MutableDashHudView {
+    visible: boolean;
+    charges: number;
+    max: number;
+    recharging: boolean;
+    empty: boolean;
+    remMs: number;
+    sweepDeg: number;
+    emptyDim: boolean;
+}
+
+function fillDashView(
+    out: MutableDashHudView,
     dash: DashClientState | null,
     alive: boolean,
     now: number,
-    emptyDimUntil = 0
-): DashHudView {
+    emptyDimUntil: number
+): MutableDashHudView {
     if (!alive || !dash || dash.max <= 0) {
-        return {
-            visible: false,
-            charges: 0,
-            max: 0,
-            recharging: false,
-            empty: false,
-            remMs: 0,
-            sweepDeg: 0,
-            emptyDim: false,
-        };
+        out.visible = false;
+        out.charges = 0;
+        out.max = 0;
+        out.recharging = false;
+        out.empty = false;
+        out.remMs = 0;
+        out.sweepDeg = 0;
+        out.emptyDim = false;
+        return out;
     }
     const max = Math.max(1, Math.floor(dash.max));
     const charges = Math.max(0, Math.min(max, Math.floor(dash.charges)));
@@ -51,9 +61,31 @@ export function computeDashView(
     const recharging = charges < max && remMs > 0;
     const empty = charges === 0;
     const totalMs = Math.max(DASH_COOLDOWN_MS, dash.nextMs);
-    const sweepDeg = recharging ? Math.max(0, Math.min(1, remMs / totalMs)) * 360 : 0;
-    const emptyDim = empty && now < emptyDimUntil;
-    return { visible: true, charges, max, recharging, empty, remMs, sweepDeg, emptyDim };
+    out.visible = true;
+    out.charges = charges;
+    out.max = max;
+    out.recharging = recharging;
+    out.empty = empty;
+    out.remMs = remMs;
+    out.sweepDeg = recharging ? Math.max(0, Math.min(1, remMs / totalMs)) * 360 : 0;
+    out.emptyDim = empty && now < emptyDimUntil;
+    return out;
+}
+
+/** Computes the Dash indicator state from the last server snapshot. */
+export function computeDashView(
+    dash: DashClientState | null,
+    alive: boolean,
+    now: number,
+    emptyDimUntil = 0
+): DashHudView {
+    return fillDashView(
+        { visible: false, charges: 0, max: 0, recharging: false, empty: false, remMs: 0, sweepDeg: 0, emptyDim: false },
+        dash,
+        alive,
+        now,
+        emptyDimUntil
+    );
 }
 
 class DashButton {
@@ -64,6 +96,12 @@ class DashButton {
     private pips: HTMLElement[] = [];
     private renderedMax = -1;
     private lastCharges = 0;
+    private renderedCharges = -1;
+    private lastVisible = false;
+    private lastStateStr = "";
+    private lastEmptyDim = false;
+    private lastSweepTenths = -1;
+    private lastLabelKey: string | null = null;
     private pointerId: number | null = null;
 
     public constructor(
@@ -138,37 +176,67 @@ class DashButton {
         this.onHold(false);
     }
 
+    public clearLocaleCache(): void {
+        this.lastLabelKey = null;
+    }
+
+    public markEmptyDim(): void {
+        this.lastEmptyDim = true;
+        toggleClass(this.root, "is-empty-press", true);
+    }
+
     public sync(view: DashHudView, visible: boolean, keyLabel: string): void {
-        setShown(this.root, visible);
         if (!visible) {
+            if (!this.lastVisible) return;
+            this.lastVisible = false;
+            setShown(this.root, false);
             this.lastCharges = 0;
             this.releaseHeld();
             return;
         }
-        this.lastCharges = view.charges;
+        if (!this.lastVisible) {
+            this.lastVisible = true;
+            setShown(this.root, true);
+        }
         const stateStr = view.empty ? "empty" : view.recharging ? "recharging" : "full";
-        if (this.root.dataset.dashState !== stateStr) this.root.dataset.dashState = stateStr;
-        const cStr = String(view.charges);
-        if (this.root.dataset.charges !== cStr) this.root.dataset.charges = cStr;
-        const mStr = String(view.max);
-        if (this.root.dataset.max !== mStr) this.root.dataset.max = mStr;
-        toggleClass(this.root, "is-empty-press", view.emptyDim);
-        setStyle(this.sweepEl, "--cd-deg", `${view.sweepDeg.toFixed(1)}deg`);
-
-        if (view.max !== this.renderedMax) {
-            this.renderedMax = view.max;
-            this.pips = [];
-            for (let i = 0; i < view.max; i++) this.pips.push(el("i", "ah-dash-pip"));
-            this.pipsEl.replaceChildren(...this.pips);
+        const sweepTenths = Math.round(view.sweepDeg * 10);
+        if (stateStr !== this.lastStateStr) {
+            this.lastStateStr = stateStr;
+            if (this.root.dataset.dashState !== stateStr) this.root.dataset.dashState = stateStr;
         }
-        for (let i = 0; i < this.pips.length; i++) {
-            toggleClass(this.pips[i], "is-full", i < view.charges);
+        this.lastCharges = view.charges;
+        if (view.charges !== this.renderedCharges || view.max !== this.renderedMax) {
+            this.renderedCharges = view.charges;
+            const cStr = String(view.charges);
+            if (this.root.dataset.charges !== cStr) this.root.dataset.charges = cStr;
+            if (view.max !== this.renderedMax) {
+                this.renderedMax = view.max;
+                const mStr = String(view.max);
+                if (this.root.dataset.max !== mStr) this.root.dataset.max = mStr;
+                this.pips = [];
+                for (let i = 0; i < view.max; i++) this.pips.push(el("i", "ah-dash-pip"));
+                this.pipsEl.replaceChildren(...this.pips);
+            }
+            for (let i = 0; i < this.pips.length; i++) {
+                toggleClass(this.pips[i], "is-full", i < view.charges);
+            }
         }
-
-        const label = this.showKey ? `${t("ability.dashLabel")} [${keyLabel}]` : t("touch.dash");
-        if (this.root.title !== label) {
-            this.root.title = label;
-            this.root.setAttribute("aria-label", label);
+        if (view.emptyDim !== this.lastEmptyDim) {
+            this.lastEmptyDim = view.emptyDim;
+            toggleClass(this.root, "is-empty-press", view.emptyDim);
+        }
+        if (sweepTenths !== this.lastSweepTenths) {
+            this.lastSweepTenths = sweepTenths;
+            setStyle(this.sweepEl, "--cd-deg", `${(sweepTenths * 0.1).toFixed(1)}deg`);
+        }
+        const labelKey = this.showKey ? keyLabel : "";
+        if (labelKey !== this.lastLabelKey) {
+            this.lastLabelKey = labelKey;
+            const label = this.showKey ? `${t("ability.dashLabel")} [${keyLabel}]` : t("touch.dash");
+            if (this.root.title !== label) {
+                this.root.title = label;
+                this.root.setAttribute("aria-label", label);
+            }
         }
     }
 }
@@ -181,6 +249,16 @@ export class DashHud {
     public readonly touchBtn: HTMLButtonElement;
     private readonly hudControl: DashButton;
     private readonly touchControl: DashButton;
+    private readonly viewScratch: MutableDashHudView = {
+        visible: false,
+        charges: 0,
+        max: 0,
+        recharging: false,
+        empty: false,
+        remMs: 0,
+        sweepDeg: 0,
+        emptyDim: false,
+    };
     private keyLabel = "Shift";
     private emptyDimUntil = 0;
 
@@ -199,6 +277,8 @@ export class DashHud {
     }
 
     public applyLocale(): void {
+        this.hudControl.clearLocaleCache();
+        this.touchControl.clearLocaleCache();
         this.hudBtn.setAttribute("aria-label", `${t("ability.dashLabel")} [${this.keyLabel}]`);
         this.touchBtn.setAttribute("aria-label", t("touch.dash"));
     }
@@ -206,13 +286,13 @@ export class DashHud {
     /** Brief dim feedback when the player presses Dash with no charges left (no shake). */
     public flashEmpty(now: number): void {
         this.emptyDimUntil = now + DASH_EMPTY_DIM_MS;
-        toggleClass(this.hudBtn, "is-empty-press", true);
-        toggleClass(this.touchBtn, "is-empty-press", true);
+        this.hudControl.markEmptyDim();
+        this.touchControl.markEmptyDim();
     }
 
     public update(dash: DashClientState | null, alive: boolean, touchAllowed: boolean, now: number): DashHudView {
         if (!alive || !dash) this.emptyDimUntil = 0;
-        const view = computeDashView(dash, alive, now, this.emptyDimUntil);
+        const view = fillDashView(this.viewScratch, dash, alive, now, this.emptyDimUntil);
         this.hudControl.sync(view, view.visible, this.keyLabel);
         this.touchControl.sync(view, view.visible && touchAllowed, this.keyLabel);
         return view;

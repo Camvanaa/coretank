@@ -415,7 +415,7 @@ class Blackout extends PharaohMove {
             const p = at(tank);
             if (distance(this.origin, p) > blastRadius) continue;
             if (this.zones.some(z => distance(z, p) <= z.radius)) continue;
-            this.hit(tank, hit);
+            this.hit(tank, hit, undefined, undefined, "explosion");
         }
         if (hasActiveDendroCores(this.zone.game)) {
             triggerDendroCoresInCircle(

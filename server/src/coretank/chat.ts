@@ -1,4 +1,14 @@
-import { CHAT_MAX_CODE_POINTS, ChatChannel, ChatKind, SERVER_NOTIFICATION_IDS, type Chat, type ChatMessage } from "../../../shared/src";
+import {
+    CHAT_MAX_CODE_POINTS,
+    ChatChannel,
+    ChatFlags,
+    ChatKind,
+    SERVER_NOTIFICATION_IDS,
+    type Chat,
+    type ChatMessage,
+    type ChatPeersPayload,
+    type PublicChat,
+} from "../../../shared/src";
 import type Client from "../Client";
 import Reader from "../Coder/Reader";
 import Writer from "../Coder/Writer";
@@ -7,12 +17,35 @@ import type GameServer from "../Game";
 import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import { SQUAD } from "../../../shared/src/squad";
 
-type SquadLine = Chat & { name: string; to: string[] };
+type SquadLine = PublicChat & { name: string; to: string[] };
+
+export function sanitizeChatText(raw: string): string {
+    const cleaned = raw.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "").trim();
+    return Array.from(cleaned).slice(0, CHAT_MAX_CODE_POINTS).join("").trimEnd();
+}
+
+export function sanitizeTargetName(raw: string): string {
+    const cleaned = raw.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "").trim();
+    return cleaned.length > 0 && cleaned.length <= 16 ? cleaned : "";
+}
+
+export function clientChatName(client: Client): string {
+    return client.camera?.cameraData.player?.nameData?.name ?? client.lastSpawnName;
+}
 
 export function decodeChatPacket(data: Uint8Array): Chat | null {
     const r = new Reader(data);
     if (r.u8() !== ServerBound.Chat || data.length < 4) return null;
     const channel = r.u8();
+    if (channel === ChatChannel.Whisper) {
+        const kind = r.u8();
+        if (kind !== ChatKind.Text || data.length < 5 || data[data.length - 1] !== 0) return null;
+        const target = r.stringNT();
+        // Must have a separate NUL-terminated text body after target.
+        if (r.at >= data.length) return null;
+        const text = r.string(data.length - r.at - 1);
+        return { channel, kind, target, text };
+    }
     if (channel !== ChatChannel.Room && channel !== ChatChannel.Squad && channel !== ChatChannel.World) return null;
     const kind = r.u8();
     if (kind === ChatKind.Phrase && data.length === 4) return { channel, kind, phraseId: r.u8() };
@@ -25,10 +58,15 @@ export function decodeChatPacket(data: Uint8Array): Chat | null {
 export function encodeChatMessagePacket(message: ChatMessage): Uint8Array {
     const w = new Writer();
     w.u8(ClientBound.ChatMessage).u8(message.channel).stringNT(message.name)
-        .u8(0).u32(message.anchor).u8(message.kind);
+        .u8(message.flags ?? ChatFlags.None).u32(message.anchor).u8(message.kind);
     if (message.kind === ChatKind.Text) w.stringNT(message.text);
     else w.u8(message.phraseId);
     return w.write();
+}
+
+export function notifyWhisperResult(client: Client, result: "missing" | "ambiguous" | "self", name: string): void {
+    if (!client.ws || client.terminated) return;
+    client.notify(JSON.stringify({ result, name }), 0xff6666, 0, SERVER_NOTIFICATION_IDS.WHISPER_RESULT);
 }
 
 const TOKEN_MS = 1500;
@@ -45,11 +83,24 @@ interface WorldCooldown {
 const worldCooldownByAccount = new Map<string, WorldCooldown>();
 const worldCooldownByClient = new WeakMap<Client, WorldCooldown>();
 
-export type WorldChatPublisher = (sender: Client, content: Chat, name: string) => void;
+export type WorldChatPublisher = (sender: Client, content: PublicChat, name: string) => void;
+export type WhisperPublisher = (sender: Client, target: string, text: string, senderName: string) => void;
+export type ChatPeersProvider = (client: Client) => ChatPeersPayload;
+
 let worldChatPublisher: WorldChatPublisher | null = null;
+let whisperPublisher: WhisperPublisher | null = null;
+let chatPeersProvider: ChatPeersProvider | null = null;
 
 export function setWorldChatPublisher(fn: WorldChatPublisher | null): void {
     worldChatPublisher = fn;
+}
+
+export function setWhisperPublisher(fn: WhisperPublisher | null): void {
+    whisperPublisher = fn;
+}
+
+export function setChatPeersProvider(fn: ChatPeersProvider | null): void {
+    chatPeersProvider = fn;
 }
 
 interface Bucket {
@@ -67,6 +118,10 @@ export class RoomChat {
 
     private get coOp() {
         return EXPEDITION.enabled.some(id => this.game.gamemode === `expedition/${id}` && !EXPEDITION.solo.includes(id));
+    }
+
+    public hasClient(client: Client): boolean {
+        return this.buckets.has(client);
     }
 
     /** Already moderated at the source. Entity ids and chat bubbles stay in that zone. */
@@ -89,6 +144,31 @@ export class RoomChat {
         if (!this.buckets.has(client)) {
             this.buckets.set(client, { creditMs: CAPACITY_MS, updatedAt: this.clock(), warned: false });
         }
+        if (client.login > 0 && client.accounts) {
+            try { client.accounts.setAdmissionPlayer(client.login, clientChatName(client), true); }
+            catch { /* Ignore transient DB errors on spawn presence update. */ }
+        }
+    }
+
+    public sendPeers(client: Client): void {
+        if (!client.camera || !client.ws || client.terminated || !this.buckets.has(client)) return;
+        const payload = chatPeersProvider ? chatPeersProvider(client) : this.localPeers(client);
+        client.send(new Writer().u8(ClientBound.ChatPeers).stringNT(JSON.stringify(payload)).write());
+    }
+
+    private localPeers(sender: Client): ChatPeersPayload {
+        const seen = new Set<string>();
+        const room: string[] = [];
+        for (const client of this.game.clients) {
+            if (client === sender || (sender.accountId && client.accountId === sender.accountId)) continue;
+            if (!client.camera || !client.ws || client.terminated || !this.buckets.has(client)) continue;
+            const name = clientChatName(client);
+            if (name && !seen.has(name)) {
+                seen.add(name);
+                room.push(name);
+            }
+        }
+        return { room, other: [] };
     }
 
     public moderate(target: string, minutes: number | null) {
@@ -144,33 +224,80 @@ export class RoomChat {
         }
     }
 
+    private whisperInRoom(sender: Client, target: string, text: string, senderName: string): void {
+        const matches: Client[] = [];
+        for (const client of this.game.clients) {
+            if (client === sender || (sender.accountId && client.accountId === sender.accountId)) continue;
+            if (!client.camera || !client.ws || client.terminated || !this.buckets.has(client)) continue;
+            if (clientChatName(client) === target) matches.push(client);
+        }
+        if (matches.length > 1) return notifyWhisperResult(sender, "ambiguous", target);
+        if (matches.length === 0) {
+            return notifyWhisperResult(sender, target === senderName ? "self" : "missing", target);
+        }
+        const recipient = matches[0];
+        const recipientName = clientChatName(recipient);
+        recipient.send(encodeChatMessagePacket({
+            channel: ChatChannel.Whisper,
+            kind: ChatKind.Text,
+            name: senderName,
+            anchor: 0,
+            flags: ChatFlags.None,
+            text,
+        }));
+        sender.send(encodeChatMessagePacket({
+            channel: ChatChannel.Whisper,
+            kind: ChatKind.Text,
+            name: recipientName,
+            anchor: 0,
+            flags: ChatFlags.Outgoing,
+            text,
+        }));
+    }
+
     public receive(sender: Client, data: Uint8Array): void {
         const bucket = this.buckets.get(sender);
         if (!sender.camera || !sender.ws || !bucket) return;
         const chat = decodeChatPacket(data);
         if (!chat) return;
+        const ip = sender.ws.getUserData().ipAddress;
+        const checkMute = (): boolean => {
+            const until = mutedUntil.get(ip);
+            if (until !== undefined) {
+                const minutes = Math.ceil((until - this.clock()) / 60000);
+                if (minutes > 0) {
+                    sender.notify(JSON.stringify({ minutes }), 0xff4444, 3000, SERVER_NOTIFICATION_IDS.CHAT_MUTED);
+                    return true;
+                }
+                mutedUntil.delete(ip);
+            }
+            return false;
+        };
+
+        if (chat.channel === ChatChannel.Whisper) {
+            const target = sanitizeTargetName(chat.target);
+            const text = sanitizeChatText(chat.text);
+            if (!target || !text) return;
+            if (checkMute()) return;
+            if (!this.consume(sender, bucket)) return;
+            const senderName = clientChatName(sender);
+            if (whisperPublisher) whisperPublisher(sender, target, text, senderName);
+            else this.whisperInRoom(sender, target, text, senderName);
+            return;
+        }
+
         const { channel } = chat;
         if (channel === ChatChannel.Squad && !this.coOp) return;
-        let content: Chat;
+        let content: PublicChat;
         if (chat.kind === ChatKind.Text) {
-            const raw = chat.text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, "").trim();
-            const text = Array.from(raw).slice(0, CHAT_MAX_CODE_POINTS).join("").trimEnd();
+            const text = sanitizeChatText(chat.text);
             if (!text) return;
             content = { channel, kind: chat.kind, text };
         } else {
             if (chat.phraseId < 1 || chat.phraseId > 8) return;
             content = { ...chat, channel };
         }
-        const ip = sender.ws.getUserData().ipAddress;
-        const until = mutedUntil.get(ip);
-        if (until !== undefined) {
-            const minutes = Math.ceil((until - this.clock()) / 60000);
-            if (minutes > 0) {
-                sender.notify(JSON.stringify({ minutes }), 0xff4444, 3000, SERVER_NOTIFICATION_IDS.CHAT_MUTED);
-                return;
-            }
-            mutedUntil.delete(ip);
-        }
+        if (checkMute()) return;
         if (channel === ChatChannel.World) {
             const now = this.clock();
             const cooldown = this.getWorldCooldown(sender);
@@ -184,7 +311,7 @@ export class RoomChat {
             }
             if (!this.consume(sender, bucket)) return;
             this.setWorldCooldown(sender, now);
-            const name = sender.camera.cameraData.player?.nameData?.name ?? sender.lastSpawnName;
+            const name = clientChatName(sender);
             worldChatPublisher?.(sender, content, name);
             return;
         }
@@ -197,7 +324,7 @@ export class RoomChat {
                 members = new Set(squad.members.map(m => m.id));
             } catch { return; }
         }
-        const name = sender.camera.cameraData.player?.nameData?.name ?? sender.lastSpawnName;
+        const name = clientChatName(sender);
         for (const client of this.game.clients) {
             if (!client.camera || !client.ws || client.terminated) continue;
             if (members && (!this.buckets.has(client) || !members.delete(client.accountId))) continue;

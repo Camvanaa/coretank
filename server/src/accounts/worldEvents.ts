@@ -1,8 +1,9 @@
-import { ChatKind } from "../../../shared/src";
+import { CHAT_MAX_CODE_POINTS, ChatKind } from "../../../shared/src";
 import { EXPEDITION, type Species } from "../../../shared/src/catalog/expedition";
 import { WEAPON_BY_ID, type WeaponId } from "../../../shared/src/catalog/weapons";
 import type { SuperMobEvent } from "../../../shared/src/expedition";
 import type { ZoneId } from "../../../shared/src/layeredMap";
+import { SQUAD, type SquadInviteOutcome, type SquadZone } from "../../../shared/src/squad";
 
 export interface WorldSuperEvent {
     readonly type: "super";
@@ -34,9 +35,84 @@ export type WorldChatEvent = {
     | { readonly kind: typeof ChatKind.Phrase; readonly phraseId: number }
 );
 
-export type WorldBusEvent = WorldSuperEvent | WorldCraftEvent | WorldChatEvent;
+export interface WorldWhisperEvent {
+    readonly type: "whisper";
+    readonly origin?: string;
+    readonly fromService: string;
+    readonly toService: string;
+    readonly fromAccount: string;
+    readonly fromName: string;
+    readonly toAccount: string;
+    readonly toName: string;
+    readonly text: string;
+}
+
+export interface WorldWhisperFailedEvent {
+    readonly type: "whisperFailed";
+    readonly origin?: string;
+    readonly toService: string;
+    readonly toAccount: string;
+    readonly targetName: string;
+    readonly reason: "missing";
+}
+
+export interface WorldSquadInviteEvent {
+    readonly type: "squadInvite";
+    readonly origin?: string;
+    readonly toService: string;
+    readonly inviteKey: string;
+    readonly fromAccount: string;
+    readonly fromName: string;
+    readonly fromZone: SquadZone;
+    readonly code: string | null;
+    readonly members: number;
+    readonly toAccount: string;
+    readonly toName: string;
+    readonly until: number;
+}
+
+export interface WorldSquadInviteReplyEvent {
+    readonly type: "squadInviteReply";
+    readonly origin?: string;
+    readonly toService: string;
+    readonly inviteKey: string;
+    readonly fromAccount: string;
+    readonly toAccount: string;
+    readonly toName: string;
+    readonly outcome: SquadInviteOutcome;
+}
+
+export interface WorldSquadInviteCancelEvent {
+    readonly type: "squadInviteCancel";
+    readonly origin?: string;
+    readonly toService: string;
+    readonly inviteKey: string;
+    readonly toAccount: string;
+}
+
+export type WorldBusEvent =
+    | WorldSuperEvent
+    | WorldCraftEvent
+    | WorldChatEvent
+    | WorldWhisperEvent
+    | WorldWhisperFailedEvent
+    | WorldSquadInviteEvent
+    | WorldSquadInviteReplyEvent
+    | WorldSquadInviteCancelEvent;
 
 const ENABLED_ZONES: ReadonlySet<string> = new Set(EXPEDITION.enabled);
+const COOP_ZONES: ReadonlySet<string> = new Set(EXPEDITION.enabled.filter(z => !EXPEDITION.solo.includes(z)));
+const INVITE_OUTCOMES: ReadonlySet<string> = new Set<SquadInviteOutcome>([
+    "sent", "accepted", "declined", "expired", "inSquad", "full", "level", "wait", "gone", "missing", "ambiguous", "self", "wrongMode",
+]);
+
+function nonEmptyString(v: unknown, maxLen = 128): string | null {
+    return typeof v === "string" && v.length > 0 && v.length <= maxLen ? v : null;
+}
+
+function optionalNameString(v: unknown): string | null {
+    return typeof v === "string" && v.length <= 16 ? v : null;
+}
 
 /** Sanitize and shorten an optional player name without rejecting the caller. */
 export function sanitizeAnnounceName(name: unknown): string {
@@ -70,6 +146,114 @@ export function parseWorldEvent(payload: string): WorldBusEvent | null {
             return { type: "worldChat", ...(origin && { origin }), name: obj.name, kind: ChatKind.Phrase, phraseId: obj.phraseId };
         }
         return null;
+    }
+
+    if (obj.type === "whisper") {
+        const fromService = nonEmptyString(obj.fromService, 32);
+        const toService = nonEmptyString(obj.toService, 32);
+        const fromAccount = nonEmptyString(obj.fromAccount, 128);
+        const fromName = optionalNameString(obj.fromName);
+        const toAccount = nonEmptyString(obj.toAccount, 128);
+        const toName = optionalNameString(obj.toName);
+        if (!fromService || !toService || !fromAccount || fromName === null || !toAccount || toName === null) return null;
+        if (typeof obj.text !== "string" || !obj.text || Array.from(obj.text).length > CHAT_MAX_CODE_POINTS) return null;
+        return {
+            type: "whisper",
+            ...(origin && { origin }),
+            fromService,
+            toService,
+            fromAccount,
+            fromName,
+            toAccount,
+            toName,
+            text: obj.text,
+        };
+    }
+
+    if (obj.type === "whisperFailed") {
+        const toService = nonEmptyString(obj.toService, 32);
+        const toAccount = nonEmptyString(obj.toAccount, 128);
+        const targetName = optionalNameString(obj.targetName);
+        if (!toService || !toAccount || targetName === null || obj.reason !== "missing") return null;
+        return {
+            type: "whisperFailed",
+            ...(origin && { origin }),
+            toService,
+            toAccount,
+            targetName,
+            reason: "missing",
+        };
+    }
+
+    if (obj.type === "squadInvite") {
+        const toService = nonEmptyString(obj.toService, 32);
+        const inviteKey = nonEmptyString(obj.inviteKey, 64);
+        const fromAccount = nonEmptyString(obj.fromAccount, 128);
+        const fromName = optionalNameString(obj.fromName);
+        const toAccount = nonEmptyString(obj.toAccount, 128);
+        const toName = optionalNameString(obj.toName);
+        const code = obj.code === null ? null : nonEmptyString(obj.code, 16);
+        if (
+            !toService || !inviteKey || !fromAccount || fromName === null || !toAccount || toName === null ||
+            (obj.code !== null && code === null) ||
+            typeof obj.fromZone !== "string" || !COOP_ZONES.has(obj.fromZone) ||
+            typeof obj.members !== "number" || !Number.isInteger(obj.members) || obj.members < 1 || obj.members > SQUAD.size ||
+            typeof obj.until !== "number" || !Number.isFinite(obj.until)
+        ) {
+            return null;
+        }
+        return {
+            type: "squadInvite",
+            ...(origin && { origin }),
+            toService,
+            inviteKey,
+            fromAccount,
+            fromName,
+            fromZone: obj.fromZone as SquadZone,
+            code,
+            members: obj.members,
+            toAccount,
+            toName,
+            until: obj.until,
+        };
+    }
+
+    if (obj.type === "squadInviteReply") {
+        const toService = nonEmptyString(obj.toService, 32);
+        const inviteKey = nonEmptyString(obj.inviteKey, 64);
+        const fromAccount = nonEmptyString(obj.fromAccount, 128);
+        const toAccount = nonEmptyString(obj.toAccount, 128);
+        const toName = optionalNameString(obj.toName);
+        if (
+            !toService || !inviteKey || !fromAccount || !toAccount || toName === null ||
+            typeof obj.outcome !== "string" || !INVITE_OUTCOMES.has(obj.outcome)
+        ) {
+            return null;
+        }
+        return {
+            type: "squadInviteReply",
+            ...(origin && { origin }),
+            toService,
+            inviteKey,
+            fromAccount,
+            toAccount,
+            toName,
+            outcome: obj.outcome as SquadInviteOutcome,
+        };
+    }
+
+    if (obj.type === "squadInviteCancel") {
+        const toService = nonEmptyString(obj.toService, 32);
+        const inviteKey = nonEmptyString(obj.inviteKey, 64);
+        const toAccount = nonEmptyString(obj.toAccount, 128);
+        if (!toService || !inviteKey || !toAccount) return null;
+        return {
+            type: "squadInviteCancel",
+            ...(origin && { origin }),
+            toService,
+            inviteKey,
+            toAccount,
+        };
     }
 
     if (obj.type === "craft") {

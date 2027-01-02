@@ -3,6 +3,15 @@ export type SpiralAction =
     | { action: "start"; wave: number }
     | { action: "pick"; index: number; turn: number };
 
+/** The best waves of all players. Players with the same wave go by who reached it first. */
+export type SpiralRanks = {
+    rows: { rank: number; name: string; wave: number; self: boolean }[];
+    /** The reader's own place, on the list or not. Null without a wave cleared. */
+    own: { rank: number; wave: number } | null;
+    /** How many players have a place. */
+    total: number;
+};
+
 export type SpiralProgress = {
     /** Planned mobs already placed (or given up on) and the size of this wave's plan. */
     spawned: number;

@@ -5,6 +5,7 @@ import type { WeaponCaseId } from "./catalog/weaponCases";
 import type { Rarity, WeaponId } from "./catalog/weapons";
 import type { LoadoutWeapon } from "./loadout/schema";
 import type { ValidationError } from "./loadout/validate";
+import type { CircuitVariant, EtchQuality, EtchedStats, ProgramEntry } from "./program/types";
 import type { SquadZone } from "./squad";
 import type { StoryProgress } from "./story";
 import type { ZoneId } from "./layeredMap";
@@ -59,6 +60,76 @@ export interface WeaponInstance {
     kills: number;
     locked: boolean;
     createdAt: number;
+}
+
+/** Owned programmable barrel stored in the account. */
+export interface OwnedEtchedBarrel {
+    id: string;
+    quality: EtchQuality;
+    stats: EtchedStats;
+    program: ProgramEntry[];
+    locked: boolean;
+    createdAt: number;
+    /** Pending reforge stat candidates awaiting `etch-reforge-pick` (1 or 10 entries). Omitted when none. */
+    pendingStats?: EtchedStats[];
+}
+
+/** Unmounted stackable inscribed barrel circuits. */
+export interface CircuitStack {
+    kind: WeaponId;
+    rarity: Rarity;
+    variant?: CircuitVariant;
+    count: number;
+}
+
+/** Inscribed Weapon Case circuit instance retaining wear and StatTrak kills. */
+export interface CircuitInstance {
+    id: string;
+    kind: WeaponId;
+    variant?: CircuitVariant;
+    wear: number;
+    statTrak: boolean;
+    kills: number;
+    /** Id of the etched barrel mounting this circuit, or null when unmounted. */
+    barrel: string | null;
+    createdAt: number;
+}
+
+export interface InscribeResultItem {
+    kind: WeaponId;
+    rarity: Rarity;
+    limited: boolean;
+    success: boolean;
+    lost: boolean;
+    variant?: CircuitVariant;
+    /** Created circuit instance id; present only when a limited inscription succeeds. */
+    circuitId?: string;
+    wear?: number;
+    statTrak?: boolean;
+    kills?: number;
+}
+
+export interface EtchBatchSkipCounts {
+    locked: number;
+    inUse: number;
+    pendingReforge: number;
+    maxQuality?: number;
+    remainder?: number;
+}
+
+export interface InscribeSummary {
+    attempted: number;
+    succeeded: number;
+    lost: number;
+    kept: number;
+    /** Aggregated variant counts across successful rolls (used in compact batch responses). */
+    variants?: Partial<Record<CircuitVariant, number>>;
+}
+
+export interface EtchHistoryEntry {
+    action: string;
+    detail: Record<string, unknown>;
+    time: number;
 }
 
 export interface CraftTotal {
@@ -124,6 +195,14 @@ export interface Account {
     barrels: BarrelStack[];
     /** Unique unboxed Weapon Case instances (limited barrels carrying float wear & StatTrak™ counters). */
     weaponInstances?: WeaponInstance[];
+    /** Owned programmable barrels. Omitted when empty. */
+    etched?: OwnedEtchedBarrel[];
+    /** Consecutive etch pulls below quality IV (`0..9`). Omitted when 0. */
+    etchPity?: number;
+    /** Unmounted stackable inscribed barrel circuits. Omitted when empty. */
+    circuits?: CircuitStack[];
+    /** Inscribed Weapon Case circuit instances (mounted and unmounted). Omitted when empty. */
+    circuitInstances?: CircuitInstance[];
     loadouts: OwnedLoadout[];
     /** Id of the loadout last reported with `active-loadout`. */
     activeLoadout: string | null;

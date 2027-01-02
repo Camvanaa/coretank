@@ -53,24 +53,29 @@ export function isSuperBarRelevant(
     return Boolean(marker && Math.hypot(marker.x - ctx.playerX, marker.y - ctx.playerY) <= ZONE_BAR_RANGE);
 }
 
+const bossKindsScratch = new Set<string>();
+
 /**
  * Selects which top health bars are visible right now: the Boss first (if relevant), then at most one non-Boss Super.
  * A Super Boss appears only once (as the Boss bar), even though `superMarkers` also tracks its kind.
  */
 export function selectVisibleZoneBars<T extends ZoneBar>(bars: readonly T[], ctx: ZoneBarContext): T[] {
+    if (bars.length === 0) return [];
     let boss: T | undefined;
     let superBar: T | undefined;
-    const bossKinds = new Set<string>();
-    for (const bar of bars) {
-        if (bar.phase !== undefined) bossKinds.add(bar.kind);
+    bossKindsScratch.clear();
+    for (let i = 0; i < bars.length; i++) {
+        const bar = bars[i];
+        if (bar.phase !== undefined) bossKindsScratch.add(bar.kind);
     }
-    for (const bar of bars) {
+    for (let i = 0; i < bars.length; i++) {
+        const bar = bars[i];
         if (bar.phase !== undefined) {
             if (boss) continue;
             const relevant = ctx.isBossRelevant ? ctx.isBossRelevant(bar) : isBossBarRelevant(bar, ctx);
             if (relevant) boss = bar;
         } else {
-            if (superBar || bossKinds.has(bar.kind)) continue;
+            if (superBar || bossKindsScratch.has(bar.kind)) continue;
             if (isSuperBarRelevant(bar, ctx)) superBar = bar;
         }
     }

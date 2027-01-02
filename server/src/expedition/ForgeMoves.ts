@@ -76,7 +76,7 @@ class Stamp extends Move {
                 slab.nameData.name += ":slab";
                 slab.elementMove = "icePillar:slab";
             }
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 if (!this.struck.has(tank) && inside(line,at(tank)) && this.hit(tank,hit,from)) this.struck.add(tank);
             }
         }
@@ -108,7 +108,7 @@ class CloseMold extends SuperSkill {
     protected override strike() { return true; }
     protected override run(age: number) {
         if (age && age<this.spec.again) return true;
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             if (!this.struck.has(tank) && this.cells.some(l=>inside(l,tank.positionData.values)) && this.hit(tank,this.spec.hit)) this.struck.add(tank);
         }
         if (!age && this.active) this.preview(1,this.spec.again);
@@ -205,7 +205,7 @@ class ReturnPour extends SuperSkill {
         this.fan!.last = age;
         const progress = age/(sweep-1), angle = this.heading+(2*progress-1)*half*rad;
         const line = {from:this.fan!.positionData.values,angle,length:radius,width:rules.slagladle.width};
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const p = at(tank);
             if (this.struck.has(tank) || distance(line.from,p)>radius || Math.cos(this.mob.aim(tank)-this.heading)<Math.cos(half*rad)) continue;
             if (inside(line,p) && this.hit(tank,hit,line.from)) this.struck.add(tank);
@@ -252,7 +252,7 @@ export class Husk extends Mark {
         this.game.emitVisualEvent({kind:VisualEventKind.ShellBurst,x:p.x,y:p.y,radius:this.blast,color:0xff9639,durationMs:320});
         for (const tank of this.tanks()) {
             if (!(tank.entityTags & EntityTags.isTank) || this.struck?.has(tank)) continue;
-            if (this.caster.blow(tank,hit*catalog.damage[this.caster.rarity],p)) this.struck?.add(tank);
+            if (this.caster.blow(tank,hit*catalog.damage[this.caster.rarity],p,1,undefined,"explosion")) this.struck?.add(tank);
         }
         if (hasActiveDendroCores(this.game)) {
             triggerDendroCoresInCircle(this.game, this.caster, p.x, p.y, this.blast, this.game.tick);
@@ -321,7 +321,7 @@ class IronFlow extends Formation {
             if ((step-1)*speed>=line.length) continue;
             const a = at(unit), b = offset(line.from,line.angle,Math.min(step*speed,line.length));
             if (!alive(unit) || !this.canJoin(unit,b) || !unit.advanceTo(b)) return false;
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 const reach = Math.max(line.width/2,unit.physicsData.size+tank.physicsData.size);
                 if (this.struck.has(tank)) continue;
                 const from = ramFrom(unit,tank,a,b,reach);
@@ -434,7 +434,7 @@ class HammerSweep extends Move {
     }
     protected override strike() {
         const { half,hit,push } = rules.forgehammer, radius = this.reachFor(rules.forgehammer.radius), cosHalf = Math.cos(half*rad), p = this.origin;
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const q = at(tank), d = distance(p,q), a = d>1e-6 ? toward(p,q) : this.heading;
             if (d>radius || d>1e-6 && Math.cos(a-this.heading)<cosHalf) continue;
             if (this.hit(tank,hit,p)) tank.applyExternalKnockback(push*Math.cos(a),push*Math.sin(a));
@@ -508,9 +508,9 @@ class WhirlHammer extends SuperSkill {
         }
         if (reach>0) {
             const line = { from,angle,length:reach,width };
-            const swept = this.sweep.crossed(this.zone.targets,line);
+            const swept = this.sweep.crossed(this.mob.foes,line);
             let stopped = false;
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 if (this.now<(this.next.get(tank) ?? -Infinity) || (!inside(line,at(tank)) && !swept.has(tank))) continue;
                 if (this.hit(tank,hit,from)) this.next.set(tank,this.now+interval);
                 if (!this.active) { stopped = true; break; }
@@ -607,7 +607,7 @@ function stepFlameJet(zone: Fields, mob: Mob, mark: Mark, angle: number, maxLen:
     if (limit > 0) {
         const barriers = (livingOnLine(zone.game, from.x, from.y, from.x+limit*c, from.y+limit*s, half, u =>
             u.isShield() && u.relationsData.values.team !== mob.relationsData.values.team) as Barrier[]).filter(b =>
-            isSlab(b) ? b.isBlocking : b.isActive && !b.ownerTank.isPhased() && zone.targets.includes(b.ownerTank));
+            isSlab(b) ? b.isBlocking : b.isActive && !b.ownerTank.isPhased() && mob.foes.includes(b.ownerTank));
         const hits = barriers.map(barrier => ({ barrier, d: firstHit(barrier, from.x, from.y, c, s, limit, half) }))
             .filter((x): x is { barrier: Barrier; d: number } => x.d !== null)
             .sort((a, b) => a.d - b.d);
@@ -630,7 +630,7 @@ function stepFlameJet(zone: Fields, mob: Mob, mark: Mark, angle: number, maxLen:
     if (mark.hash) mark.physicsData.size = limit;
     if (limit <= 0) return;
     const line = { from, angle, length: limit, width };
-    for (const tank of zone.targets.slice()) {
+    for (const tank of mob.foes.slice()) {
         if (!state.canHit(tank) || !inside(line, at(tank))) continue;
         const rem = partial.get(tank) ?? 1;
         if (mob.blow(tank, damage*rem*through, from)) state.markHit(tank);
@@ -818,7 +818,7 @@ class Reheat extends SuperSkill {
             this.impact([from],radius,hit);
             return false;
         }
-        for (const tank of this.zone.targets) {
+        for (const tank of this.mob.foes) {
             if (tank.isPhased()) continue;
             const p = at(tank), d = distance(p,from);
             if (d>=1 && d<=reach && this.mob.clearPath(from,p)) {

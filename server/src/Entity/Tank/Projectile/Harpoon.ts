@@ -7,6 +7,7 @@ import type LivingEntity from "../../Live";
 import type Barrel from "../Barrel";
 import type TankBody from "../TankBody";
 import type { BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import Bullet from "./Bullet";
 
 const LINE = 0x8d949e;
@@ -33,8 +34,8 @@ export default class Harpoon extends Bullet {
     private stuckX = 0;
     private stuckY = 0;
 
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
-        super(barrel, tank, tankDefinition, shootAngle);
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, origin?: Origin) {
+        super(barrel, tank, tankDefinition, shootAngle, origin);
         this.rules = barrel.definition.bullet.hook!;
         this.physicsData.values.sides = 3;
         if (this.shooter.healthData) this.line = this.game.addTether(this.shooter, this, TetherKind.HarpoonFlight, LINE);

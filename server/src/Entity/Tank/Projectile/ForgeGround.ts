@@ -16,6 +16,7 @@ import LivingEntity from "../../Live";
 import type ObjectEntity from "../../Object";
 import type Barrel from "../Barrel";
 import TankBody, { type BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import type Bullet from "./Bullet";
 import { Ranged, StormShot } from "./StormShots";
 import { alongLine, getEntityCollisionRadius, isShot, livingInBox, livingOnLine } from "../../../coretank/abilities/area";
@@ -32,7 +33,6 @@ function slabsOf(game: GameServer): Set<Slab> {
 
 function obbValid(
     game: GameServer,
-    barrel: Barrel,
     tx: number,
     ty: number,
     mx: number,
@@ -104,7 +104,7 @@ function obbValid(
     const existing = activeSlabs.get(game);
     if (existing) {
         for (const other of existing) {
-            if (!other.hash || other.deletionAnimation || other.isFromBarrel(barrel)) continue;
+            if (!other.hash || other.deletionAnimation) continue;
             if (obbIntersectsOBB(
                 px, py, obbAngle, halfL, halfW,
                 other.positionData.values.x, other.positionData.values.y, other.positionData.values.angle,
@@ -151,32 +151,75 @@ export class Slab extends StormShot {
     private readonly shootAngle: number;
     private readonly to: { readonly x: number; readonly y: number };
     private landed = false;
+    private onRemoved?: () => void;
     private due = 0;
     private expires = 0;
 
     public get halfLength() { return this.rules.length * 0.5; }
     public get halfWidth() { return this.rules.width * 0.5; }
-    public isFromBarrel(barrel: Barrel) { return this.barrelEntity === barrel; }
     public get isBlocking() { return this.landed && this.hash !== 0 && !this.deletionAnimation && this.allowed && !this.owner.isPhased(); }
 
-    public static target(barrel: Barrel, tank: BarrelBase): { x: number; y: number; angle: number } | null {
+    /** Instant walls use the cursor itself, with no range projection, warning or landing hit. */
+    public static summon(barrel: Barrel, tank: TankBody, parallel: boolean, onRemoved: () => void): boolean {
+        const { game, inputs: { mouse: { x, y } } } = tank;
+        const pos = tank.getWorldPosition();
+        const aim = Math.atan2(y - pos.y, x - pos.x);
+        const angle = parallel ? aim : aim + Math.PI / 2;
+        const { length, width } = barrel.definition.bullet.slab!;
+        const halfL = length / 2, halfW = width / 2;
+        if (!obbValid(game, pos.x, pos.y, pos.x, pos.y, x, y, angle, halfL, halfW)) return false;
+        const reach = Math.hypot(halfL, halfW);
+        const overlaps = livingInBox(game, x, y, reach, reach, unit => unit.isTankLikeTarget() &&
+            sweptCircleIntersectsOBB(unit.positionData.x, unit.positionData.y, unit.positionData.x, unit.positionData.y,
+                getEntityCollisionRadius(unit), x, y, angle, halfL, halfW));
+        if (overlaps.length) return false;
+
+        const landing = { x, y, angle: angle - Math.PI / 2 };
+        const slab = new Slab(barrel, tank, tank.definition, angle, landing, landing);
+        if (!slab.place("slab", length, width, "forge")) {
+            slab.destroy(false);
+            return false;
+        }
+        slab.onRemoved = onRemoved;
+        slab.build(game.tick);
+        slabsOf(game).add(slab);
+        game.entities.markProgramShot(slab);
+        game.entities.weaponAreas.add(slab);
+        return true;
+    }
+
+    public static target(barrel: Barrel, tank: BarrelBase, origin?: Origin, fromPayload = false): { x: number; y: number; angle: number } | null {
         const { definition, game } = barrel, rules = definition.bullet.slab!;
-        const { x: tx, y: ty } = tank.getWorldPosition(), { mouse } = tank.inputs;
-        const shootAngle = tank.getWorldAngle() + definition.angle;
+        const { mouse } = tank.inputs;
+        const shootAngle = origin ? origin.angle : tank.getWorldAngle() + definition.angle;
         const obbAngle = shootAngle + Math.PI * 0.5;
         const c = Math.cos(shootAngle), s = Math.sin(shootAngle);
-        const scaleFactor = tank.scaleFactor;
-        const muzzleAlong = barrel.physicsData.values.size + (definition.distance || 0) * scaleFactor;
-        const muzzlePerp = definition.offset * scaleFactor;
-        const mx = tx + c * muzzleAlong - s * muzzlePerp;
-        const my = ty + s * muzzleAlong + c * muzzlePerp;
-        if (wallsBetween(game, tx, ty, mx, my) || game.arena.domeGrid?.between({ x: tx, y: ty }, { x: mx, y: my })) return null;
+        let tx: number, ty: number, mx: number, my: number;
+        if (fromPayload && origin) {
+            tx = mx = origin.x;
+            ty = my = origin.y;
+        } else {
+            const pos = tank.getWorldPosition();
+            tx = pos.x;
+            ty = pos.y;
+            if (origin) {
+                mx = origin.x;
+                my = origin.y;
+            } else {
+                const scaleFactor = tank.scaleFactor;
+                const muzzleAlong = barrel.physicsData.values.size + (definition.distance || 0) * scaleFactor;
+                const muzzlePerp = definition.offset * scaleFactor;
+                mx = tx + c * muzzleAlong - s * muzzlePerp;
+                my = ty + s * muzzleAlong + c * muzzlePerp;
+            }
+            if (wallsBetween(game, tx, ty, mx, my) || game.arena.domeGrid?.between({ x: tx, y: ty }, { x: mx, y: my })) return null;
+        }
 
         const lifetime = 1 + ((tank.rootParent as LivingEntity).talents?.range?.lifetime ?? 0) / 100;
         const maxRange = rules.range * lifetime;
         const desired = Math.min(maxRange, Math.hypot(mouse.x - tx, mouse.y - ty));
         const halfL = rules.length * 0.5, halfW = rules.width * 0.5;
-        const validAt = (d: number) => obbValid(game, barrel, tx, ty, mx, my, tx + d * c, ty + d * s, obbAngle, halfL, halfW);
+        const validAt = (d: number) => obbValid(game, tx, ty, mx, my, tx + d * c, ty + d * s, obbAngle, halfL, halfW);
 
         if (validAt(desired)) return { x: tx + desired * c, y: ty + desired * s, angle: shootAngle };
         const free = freeWay(game, tx, ty, tx + desired * c, ty + desired * s);
@@ -205,8 +248,9 @@ export class Slab extends StormShot {
         tankDefinition: TankDefinition | null,
         shootAngle: number,
         landing: { readonly x: number; readonly y: number; readonly angle: number },
+        origin?: Origin,
     ) {
-        super(barrel, tank, tankDefinition, shootAngle);
+        super(barrel, tank, tankDefinition, shootAngle, origin);
         this.shootAngle = landing.angle;
         this.to = { x: landing.x, y: landing.y };
         this.isProjectileFlag = false;
@@ -220,15 +264,14 @@ export class Slab extends StormShot {
     }
 
     public open() {
-        const { length, width, delaySec, limit } = this.rules;
+        const { length, width, delaySec } = this.rules;
         if (!this.canPlaceAt(this.to.x, this.to.y)) return this.destroy(false);
-        this.owner.reserveGround(1, (u): u is Slab => u instanceof Slab && u !== this && u.barrelEntity === this.barrelEntity);
-        this.owner.reserveGround(limit, (u): u is Slab => u instanceof Slab && u !== this);
         this.positionData.x = this.to.x;
         this.positionData.y = this.to.y;
         this.positionData.angle = this.shootAngle + Math.PI * 0.5;
         if (!this.place("slabWarn", length, width, "forge")) return this.destroy(false);
-        this.due = this.game.tick + Math.ceil(delaySec * SERVER_TPS);
+        const delay = Math.ceil(delaySec * SERVER_TPS);
+        this.due = this.game.tick + (this.barrelEntity.programPace?.duration(delay) ?? delay);
         slabsOf(this.game).add(this);
         this.game.entities.weaponAreas.add(this);
     }
@@ -242,7 +285,10 @@ export class Slab extends StormShot {
     public override getCollisionDamageAgainst() { return 0; }
     public override receiveDamage() {}
     public override applyPhysics() { if (this.deletionAnimation) super.applyPhysics(); }
-    public override tick() { if (!this.hash || !this.allowed) this.destroy(false); }
+    public override tick(tick: number) {
+        if (!this.hash || !this.allowed) { this.destroy(false); return; }
+        if (this.hasProgramTick && this.program) this.program.onTick(tick);
+    }
 
     public override shouldCollideWith(other: ObjectEntity): boolean {
         if (!this.isBlocking) return false;
@@ -325,7 +371,7 @@ export class Slab extends StormShot {
 
     private drop(tick: number) {
         const { x, y, angle } = this.positionData.values;
-        const { length, width, duration, health } = this.rules;
+        const { length, width } = this.rules;
         const halfL = length * 0.5, halfW = width * 0.5;
 
         if (!this.owner.isPhased()) {
@@ -349,6 +395,11 @@ export class Slab extends StormShot {
             }
         }
 
+        this.build(tick);
+    }
+
+    private build(tick: number) {
+        const { length, width, duration, health } = this.rules;
         const mode = this.game.arena?.multipliers ?? pvp;
         const slabHp = WEAPON_BY_ID.shieldplate.rarities[this.rarity].health! * mode.plate[this.rarity] * health;
         this.landed = true;
@@ -365,9 +416,12 @@ export class Slab extends StormShot {
         this.styleData.opacity = 1;
         this.hasCustomNarrowPhase = true;
         this.expires = tick + Math.ceil(duration * SERVER_TPS);
+        this.program?.markLanded();
     }
 
     public override delete() {
+        this.onRemoved?.();
+        this.onRemoved = undefined;
         this.landed = false;
         activeSlabs.get(this.game)?.delete(this);
         this.game.entities.weaponAreas.delete(this);

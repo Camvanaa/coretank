@@ -305,7 +305,7 @@ export function createTemperPanel(opts: TemperPanelOptions): HTMLElement {
             detailBadge.className = "hg-pill ctp-badge-queued ol-thin";
             setText(detailBadge, t("temper.stateQueued"));
             const jumpNextBtn = button(
-                "ab ab-blue ctp-act-btn",
+                "ab ab-gray ctp-act-btn",
                 () => {
                     selectedTier = (lit + 1) as ActiveTemperTier;
                     render();
@@ -317,7 +317,7 @@ export function createTemperPanel(opts: TemperPanelOptions): HTMLElement {
             detailBadge.className = "hg-pill hg-pill-ro ol-thin";
             setText(detailBadge, t("temper.stateLocked"));
             const warpBtn = button(
-                "ab ab-blue ctp-act-btn",
+                "ab ab-gray ctp-act-btn",
                 () => {
                     if (opts.onJumpToWarp) opts.onJumpToWarp(coreId);
                     else openWarpForCore(coreId);

@@ -21,7 +21,7 @@ import GameServer from "../Game";
 import ObjectEntity, { type ContactSweep, type EntityViewBounds } from "../Entity/Object";
 import LivingEntity from "../Entity/Live";
 import type TankBody from "../Entity/Tank/TankBody";
-import type { IceCable } from "../Entity/Tank/Projectile/IceAnchor";
+import type { GravityFields } from "../coretank/program/effects/status";
 
 import CollisionManager from "../Physics/CollisionManager";
 import HashGrid from "../Physics/HashGrid";
@@ -54,6 +54,13 @@ export const enum SnapVisFlags {
 
 const VIEW_CELL_SHIFT = 10; // 1024x1024 coarse viewport cells (~15 cells per camera instead of ~209)
 const VIEW_CELL_MASK_PAD = (1 << VIEW_CELL_SHIFT) - 1;
+/** Slots kept free for mobs, players, and normal barrels when programmable barrels spawn many shots. */
+export const PROGRAM_ENTITY_RESERVE = 2048;
+
+/** A cable or field crossed between two collision passes. */
+interface SweptBarrier {
+    touch(unit: LivingEntity, x: number, y: number, scripted: boolean): boolean | void;
+}
 
 /**
  * Manages all entities in the game.
@@ -73,7 +80,8 @@ export default class EntityManager {
     private readonly contactBodies: ObjectEntity[] = [];
     /** Sample both ends of a wire and shots in tunnels before any object moves or loses penetration. */
     public readonly weaponAreas = new Set<{ beforeContacts(tick: number): void }>();
-    public readonly cables = new Map<number, IceCable>();
+    declare public programGravity?: GravityFields;
+    public readonly cables = new Map<number, SweptBarrier>();
 
     /** Keeps a count of how many objects existed. */
     public zIndex = 0;
@@ -93,8 +101,37 @@ export default class EntityManager {
     public hashTable: Uint8Array;
     /** The last used ID */
     public lastId = -1;
+    /** Live entities currently in `inner`. */
+    public count = 0;
+    /** Live entities created by programmable barrels. */
+    public programShotCount = 0;
     /** Lowest potentially free entity ID hint (preserves exact lowest-free-ID allocation in O(1) amortized). */
     private firstFreeId = 0;
+
+    public get freeSlots(): number {
+        return this.capacity - this.count;
+    }
+
+    public get nonProgramCount(): number {
+        return this.count - this.programShotCount;
+    }
+
+    public canSpawnProgramShot(reserve = PROGRAM_ENTITY_RESERVE): boolean {
+        return this.capacity - this.count >= reserve;
+    }
+
+    public markProgramShot(entity: Entity): void {
+        if (entity.hash === 0) return;
+        if (!entity.isProgramShot) {
+            entity.isProgramShot = true;
+            this.programShotCount++;
+        }
+        if (ObjectEntity.isObject(entity) && entity.children.length > 0) {
+            for (let i = 0; i < entity.children.length; i++) {
+                this.markProgramShot(entity.children[i]);
+            }
+        }
+    }
 
     /** Per-tick reusable byte arena for caching default entity updates across overlapping viewers. */
     public updateCacheBuf: Uint8Array = new Uint8Array(65536);
@@ -103,6 +140,14 @@ export default class EntityManager {
     public updateCacheTickArr: Int32Array;
     public updateCacheOffArr: Int32Array;
     public updateCacheLenArr: Int32Array;
+    /** Per-tick reusable byte arena for caching viewer-independent entity creations across overlapping viewers. */
+    public createCacheBuf: Uint8Array = new Uint8Array(65536);
+    public createCacheTick = -1;
+    public createCachePos = 0;
+    public createCacheTickArr: Int32Array;
+    public createCacheHashArr: Uint8Array;
+    public createCacheOffArr: Int32Array;
+    public createCacheLenArr: Int32Array;
 
     /** Per-tick SoA camera snapshot arrays + coarse 1024x1024 viewport grid (built once per tick before cameras run). */
     public cameraFrameTick = -1;
@@ -145,6 +190,10 @@ export default class EntityManager {
         this.updateCacheTickArr = new Int32Array(cap).fill(-1);
         this.updateCacheOffArr = new Int32Array(cap);
         this.updateCacheLenArr = new Int32Array(cap);
+        this.createCacheTickArr = new Int32Array(cap).fill(-1);
+        this.createCacheHashArr = new Uint8Array(cap);
+        this.createCacheOffArr = new Int32Array(cap);
+        this.createCacheLenArr = new Int32Array(cap);
         this.preTickInsertedStamp = new Int32Array(cap).fill(-1);
         this.snapHash = new Uint8Array(cap);
         this.snapState = new Uint8Array(cap);
@@ -173,6 +222,7 @@ export default class EntityManager {
             entity.hash = entity.preservedHash = h;
             this.snapHash[id] = h;
             this.inner[id] = entity;
+            this.count++;
             this.firstFreeId = id + 1;
 
             // Classify entity so that we know what to send to client
@@ -203,6 +253,11 @@ export default class EntityManager {
 
         if (!entity) throw new RangeError("Deleting entity that isn't in the game?");
         entity.hash = 0;
+        this.count--;
+        if (entity.isProgramShot) {
+            entity.isProgramShot = false;
+            this.programShotCount--;
+        }
 
         if (this.collisionManager && ObjectEntity.isObject(entity)) {
             // Nothing I guess
@@ -214,15 +269,19 @@ export default class EntityManager {
         this.inner[id] = null;
         this.snapHash[id] = 0;
         this.updateCacheTickArr[id] = -1;
+        this.createCacheTickArr[id] = -1;
         this.preTickInsertedStamp[id] = -1;
         if (id < this.firstFreeId) this.firstFreeId = id;
     }
 
     /** Wipes all entities from the game. */
     public clear() {
+        this.programGravity?.clear();
         this.weaponAreas.clear();
         this.cables.clear();
         this.lastId = -1;
+        this.count = 0;
+        this.programShotCount = 0;
         this.firstFreeId = 0;
         this.cameraFrameTick = -1;
         this.lastPreTick = -1;
@@ -234,6 +293,7 @@ export default class EntityManager {
         this.hashTable.fill(0);
         this.snapHash.fill(0);
         this.updateCacheTickArr.fill(-1);
+        this.createCacheTickArr.fill(-1);
         this.AIs.length = 0;
         this.otherEntities.length = 0;
         this.cameras.length = 0;
@@ -563,6 +623,9 @@ export default class EntityManager {
         if (entityA.entityTags & EntityTags.isMob && entityB.entityTags & EntityTags.isMob &&
             !entityA.isProjectile() && !entityB.isProjectile()) {
             const a = entityA as Mob, b = entityB as Mob;
+            if ((a.allegiance || b.allegiance) && a.relationsData.values.team !== b.relationsData.values.team && !a.sharesBody(b)) {
+                LivingEntity.handleCollision(a, b, true);
+            }
             if (a.physicsData.values.pushFactor && b.physicsData.values.pushFactor && !a.isPhased() && !b.isPhased() && !a.sharesBody(b)) {
                 a.onMobContact(b);
                 b.onMobContact(a);
@@ -628,6 +691,34 @@ export default class EntityManager {
             dst.set(src.subarray(start, end), pos);
         }
         this.updateCachePos = needed;
+        return pos;
+    }
+
+    /** Copy a compiled entity creation slice into the per-tick arena and return its start offset. */
+    public allocCreateCacheSlice(tick: number, src: Uint8Array, start: number, end: number): number {
+        if (this.createCacheTick !== tick) {
+            this.createCacheTick = tick;
+            this.createCachePos = 0;
+        }
+        const len = end - start;
+        const pos = this.createCachePos;
+        const needed = pos + len;
+        if (needed > this.createCacheBuf.length) {
+            let newLen = this.createCacheBuf.length;
+            while (newLen < needed) newLen *= 2;
+            const grown = new Uint8Array(newLen);
+            grown.set(this.createCacheBuf.subarray(0, pos), 0);
+            this.createCacheBuf = grown;
+        }
+        const dst = this.createCacheBuf;
+        if (len <= 32) {
+            for (let i = 0; i < len; ++i) {
+                dst[pos + i] = src[start + i];
+            }
+        } else {
+            dst.set(src.subarray(start, end), pos);
+        }
+        this.createCachePos = needed;
         return pos;
     }
 
@@ -730,7 +821,7 @@ export default class EntityManager {
         const { x, y } = entity.positionData.values, radius = entity.physicsData.size;
         if (!this.collisionManager.mayHitWall(ax, ay, x, y, radius)) return;
         const nearby = this.collisionManager.retrieve((ax + x) / 2, (ay + y) / 2, Math.abs(ax - x) / 2 + radius, Math.abs(ay - y) / 2 + radius);
-        let found: IceCable[] | undefined;
+        let found: SweptBarrier[] | undefined;
         for (let i = 0; i < nearby.touchedCount; i++) {
             const word = nearby.touchedWords[i];
             for (let bits = nearby.data[word]; bits; bits &= bits - 1) {
@@ -774,6 +865,17 @@ export default class EntityManager {
 
     /** Ticks all entities in the game. */
     public tick(tick: number) {
+        // Whoever leaves the game within this tick still gets what was queued.
+        const clients = [...this.game.clients];
+        for (const client of clients) client.beginBatch();
+        try {
+            this.tickWorld(tick);
+        } finally {
+            for (const client of clients) client.endBatch();
+        }
+    }
+
+    private tickWorld(tick: number) {
         for (const id of this.cameras) (this.inner[id] as CameraEntity).prepareDash(tick);
         for (const area of this.weaponAreas) area.beforeContacts(tick);
         this.collisionManager.forEachCollisionPair(this.handleCollision, true);

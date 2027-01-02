@@ -323,7 +323,9 @@ export class InputController {
                 e.code === "ArrowUp" ||
                 e.code === "ArrowDown" ||
                 e.code === "ArrowLeft" ||
-                e.code === "ArrowRight"
+                e.code === "ArrowRight" ||
+                // Driving with Alt held for the difficulty colours: Alt+D would go to the address bar
+                (e.altKey && !e.ctrlKey && !e.metaKey && this.net.state.isAlive() && /^Key[WASD]$/.test(e.code))
             ) {
                 e.preventDefault();
             }

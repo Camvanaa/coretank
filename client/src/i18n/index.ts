@@ -84,10 +84,11 @@ export function localizeText(text: LocalizedText): string {
  * en:    rarity first with a space ("Common Cannon", "Rare Destroyer")
  */
 export function formatBarrelName(kind: WeaponId, rarity: number): string {
-    const rDef = RARITIES[rarity];
     const wDef = WEAPON_BY_ID[kind];
-    const rName = rDef ? localizeText(rDef.name) : String(rarity);
     const wName = wDef ? localizeText(wDef.name) : kind;
+    if (kind === "etched") return wName;
+    const rDef = RARITIES[rarity];
+    const rName = rDef ? localizeText(rDef.name) : String(rarity);
     return getCatalogLocale() === "zh" ? `${rName}${wName}` : `${rName} ${wName}`;
 }
 
@@ -225,6 +226,10 @@ export function formatValidationError(error: WireLoadoutError): string {
     const params: Record<string, string | number> = { ...error.params, code: error.code };
     if (error.code === "MISSING_UNIT") params.core = localizeText(CORE_BY_ID[params.core as CoreId].name);
     if (error.code === "MISSING_BARREL") {
+        if (params.kind === "etched") {
+            if (error.weaponIndex !== undefined) params.weaponSlot = error.weaponIndex + 1;
+            return t("loadout.error.MISSING_ETCHED", params);
+        }
         params.kind = localizeText(WEAPON_BY_ID[params.kind as WeaponId].name);
         params.rarity = localizeText(RARITIES[Number(params.rarity)].name);
     }
@@ -467,6 +472,12 @@ export function formatServerNotification(id: string, rawText: string): string | 
             if (payload.result === "muted") return t("notify.mute", { name, minutes: asNum(payload.minutes) });
             if (payload.result === "unmuted") return t("notify.unmute", { name });
             return t(payload.result === "missing" ? "notify.muteMissing" : "notify.muteUsage");
+        }
+        case SERVER_NOTIFICATION_IDS.WHISPER_RESULT: {
+            const name = typeof payload.name === "string" && payload.name ? payload.name : t("hud.unnamed");
+            if (payload.result === "ambiguous") return t("chat.cmd.err.duplicateName", { name });
+            if (payload.result === "self") return t("chat.cmd.err.whisperSelf");
+            return t("chat.cmd.err.playerMissing", { name });
         }
         case SERVER_NOTIFICATION_IDS.GIVE_RESULT: {
             const { result } = payload as { result?: string };

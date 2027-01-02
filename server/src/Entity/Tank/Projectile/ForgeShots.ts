@@ -56,7 +56,6 @@ export class CrucibleBall extends Ranged {
         const { radius, duration, intervalSec, burn } = this.rules;
         const total = Math.max(1, Math.ceil(duration * SERVER_TPS));
         const interval = Math.max(1, Math.ceil(intervalSec * SERVER_TPS));
-        this.owner.reserveGround(2, (u): u is CrucibleBall => u instanceof CrucibleBall && u.grounded);
         if (!this.place("molten", radius, total, "forge")) return false;
         this.healthData.health = this.healthData.values.maxHealth;
         this.opened = this.game.tick;
@@ -103,7 +102,8 @@ export class CrucibleBall extends Ranged {
 
     public override tick(tick: number) {
         if (!this.grounded) return super.tick(tick);
-        if (!this.hash || !this.allowed) this.destroy(false);
+        if (!this.hash || !this.allowed) { this.destroy(false); return; }
+        if (this.hasProgramTick && this.program) this.program.onTick(tick);
     }
 
     public override delete() {
@@ -123,7 +123,15 @@ export class SplitCore extends Ranged {
     public get shardDamage() { return this.damagePerTick / (this.rules.count * this.rules.blunt); }
 
     public aim() {
-        const { x, y } = this.owner.positionData.values, { mouse } = this.owner.inputs;
+        const { mouse } = this.owner.inputs;
+        if (this.customOrigin) {
+            const { x, y } = this.positionData.values;
+            const radius = Math.min(this.remaining, Math.max(this.rules.minRange, Math.hypot(mouse.x - x, mouse.y - y)));
+            this.remaining = Math.max(0, radius);
+            this.damagePerTick *= this.rules.count * this.rules.blunt;
+            return;
+        }
+        const { x, y } = this.owner.positionData.values;
         const radius = Math.min(this.remaining, Math.max(this.rules.minRange, Math.hypot(mouse.x - x, mouse.y - y)));
         // Intersect the barrel axis with the cursor circle, even for an offset mount.
         const dx = this.positionData.x - x, dy = this.positionData.y - y;
@@ -167,7 +175,8 @@ export class SplitCore extends Ranged {
         for (const offset of [-frontDeg, frontDeg, -rearDeg, rearDeg]) {
             const angle = this.movementAngle + offset * Math.PI / 180;
             if (this.normals.some(n => n.x * Math.cos(angle) + n.y * Math.sin(angle) < -1e-7)) continue;
-            new Shard(this, hits, this.barrelEntity, this.tank, this.tankDefinition, angle);
+            const shard = new Shard(this, hits, this.barrelEntity, this.tank, this.tankDefinition, angle);
+            this.program?.guideFragment?.(shard);
         }
         this.destroy();
     }
@@ -280,7 +289,8 @@ class EmberBlast extends LivingEntity {
     public override getMeterWeaponIndex() { return this.ember.weaponIndex; }
     public override getMeterShotId() { return this.ember.meterShotId; }
     public override getElementWeaponId() {
-        return this.ember.actor.ownerTank?.loadout?.weapons[this.ember.weaponIndex]?.kind ?? "cindershot";
+        const kind = this.ember.actor.ownerTank?.loadout?.weapons[this.ember.weaponIndex]?.kind;
+        return kind && kind !== "etched" ? kind : "cindershot";
     }
     public override getElementRarity() { return this.ember.rarity; }
     public override isPlayerCombatSource() { return Boolean(this.ember.actor.ownerTank || this.ember.actor.ownerCamera); }
@@ -342,8 +352,9 @@ class EmberBlast extends LivingEntity {
             const directRes = settled.finalDamage > 0
                 ? playerElementResistanceFactor(this, unit, damageElement, null)
                 : 1;
+            const vuln = elementalVulnerabilityFactor(unit, damageElement, "explosion");
             const directElemMul = settled.finalDamage > 0
-                ? playerElementDamageFactor(this, unit, damageElement) * elementalVulnerabilityFactor(unit, damageElement)
+                ? playerElementDamageFactor(this, unit, damageElement) * vuln
                 : 1;
             const directScale = directRes * directElemMul;
             const directFinal = settled.finalDamage * directScale;
@@ -353,7 +364,7 @@ class EmberBlast extends LivingEntity {
             let addFinal = 0;
             if (elemHit && elemHit.additiveRaw > 0 && !attacker?.isPhased && !state?.isPhased) {
                 const addRes = playerElementResistanceFactor(this, unit, damageElement, elemHit.additiveReaction);
-                const addPre = elemHit.additiveRaw * unit.damageReduction * settled.vulnMul * addRes * elementalVulnerabilityFactor(unit, damageElement);
+                const addPre = elemHit.additiveRaw * unit.damageReduction * settled.vulnMul * addRes * vuln;
                 const addPostDp = addPre * settled.dpMul;
                 addFinal = addPostDp * settled.ffMul;
                 finalDamage += addFinal;
@@ -451,7 +462,8 @@ export class CinderShot extends Ranged {
         };
     }
 
-    public override onCollisionHit(victim: LivingEntity) {
+    public override onCollisionHit(victim: LivingEntity, dealt: number, postAttack: number) {
+        super.onCollisionHit(victim, dealt, postAttack);
         if (!isEmberTarget(victim)) return;
         if (victim.healthData.values.health > 0.0001 && !victim.deletionAnimation) {
             victim.applyEffect("ember", { durationSec: this.rules.duration, ember: this.mark });
@@ -464,7 +476,9 @@ export class CinderShot extends Ranged {
 export class RecastShot extends Ranged {
     constructor(...args: ConstructorParameters<typeof Bullet>) {
         super(...args);
-        const scrap = this.owner.recasters[this.weaponIndex]?.consume(this.game.tick) ?? 0;
+        const scrap = this.barrelEntity.recaster?.consume(this.game.tick)
+            ?? this.owner.recasters[this.weaponIndex]?.consume(this.game.tick)
+            ?? 0;
         if (scrap > 0) {
             const { bonus, size } = this.barrelEntity.definition.bullet.recast!;
             this.damagePerTick *= 1 + scrap * bonus;

@@ -1,25 +1,41 @@
 import type { BossKind } from "./catalog/expedition";
-import { CHAPTERS, READ_RADIUS, TEXT_COLLECTION_POINTS, TEXT_POINTS, TEXT_REWARD, type StoryStep } from "./catalog/story";
+import {
+    BOSS_CHAPTER_ID,
+    CHAPTERS,
+    READ_RADIUS,
+    REGION_BOSSES,
+    TEXT_COLLECTION_POINTS,
+    TEXT_POINTS,
+    TEXT_REWARD,
+    type ChapterId,
+    type StoryStep,
+} from "./catalog/story";
 import type { ZoneId } from "./layeredMap";
 
 /** How many steps of each chapter an account has done. */
-export type StorySteps = Partial<Record<ZoneId, number>>;
+export type StorySteps = Partial<Record<ChapterId, number>>;
 
 export interface StoryProgress {
     steps: StorySteps;
     /** Mobs counted for the step after them. */
-    kills: Partial<Record<ZoneId, number>>;
+    kills: Partial<Record<ChapterId, number>>;
     /** Ids of the texts that were read. */
     texts: string[];
 }
+
+export type StoryEvent =
+    | { chapter: ChapterId; step: number; boss?: BossKind }
+    | { text: string; points?: number };
 
 /** To one player: on arrival, and whenever something of it changes. */
 export interface StoryUpdate {
     steps: StorySteps;
     /** Mobs counted for the current step of the chapter of this region. */
     kills: number;
-    /** What has just been earned, in this order: a step of this region by its index, or a text by its id. */
-    events?: ({ step: number } | { text: string; points?: number })[];
+    /** Bosses this account has beaten with loot eligibility. */
+    bosses: BossKind[];
+    /** What has just been earned, in this order: a step of a chapter by its index, or a text by its id. */
+    events?: StoryEvent[];
 }
 
 /** Whether every text point in `zone` has been collected. */
@@ -56,14 +72,14 @@ export function textCollectionPoints(texts?: Iterable<string> | null): number {
 /** What the chapters and full regional text collections give in talent points, on top of those of the level. */
 export function storyPoints(steps: StorySteps, texts?: Iterable<string> | null): number {
     let points = textCollectionPoints(texts);
-    for (const [zone, done] of Object.entries(steps)) {
-        CHAPTERS[zone as ZoneId]?.steps.forEach((step, i) => { if (i < done) points += step.points ?? 0; });
+    for (const [chapter, done] of Object.entries(steps)) {
+        CHAPTERS[chapter as ChapterId]?.steps.forEach((step, i) => { if (i < done) points += step.points ?? 0; });
     }
     return points;
 }
 
-export function chapterOpen(zone: ZoneId, steps: StorySteps): boolean {
-    const chapter = CHAPTERS[zone];
+export function chapterOpen(chapterId: ChapterId, steps: StorySteps): boolean {
+    const chapter = CHAPTERS[chapterId];
     if (!chapter) return false;
     if (!chapter.after) return true;
     const { of, count, complete } = chapter.after;
@@ -79,9 +95,26 @@ export function zoneOpen(zone: ZoneId, steps: StorySteps = {}): boolean {
     return zone !== "firstforge" || chapterOpen(zone, steps);
 }
 
-/** The step to do in a region: none without a chapter, before it is open and after its end. */
-export function currentStep(zone: ZoneId, steps: StorySteps): StoryStep | undefined {
-    return chapterOpen(zone, steps) ? CHAPTERS[zone]!.steps[steps[zone] ?? 0] : undefined;
+/** The step to do in a chapter: none without a chapter, before it is open and after its end. */
+export function currentStep(chapterId: ChapterId, steps: StorySteps): StoryStep | undefined {
+    return chapterOpen(chapterId, steps) ? CHAPTERS[chapterId]!.steps[steps[chapterId] ?? 0] : undefined;
+}
+
+/** How many distinct outer-ring regions (from REGION_BOSSES) have had their Boss beaten. */
+export function beatenRegionBossCount(beaten: ReadonlySet<BossKind>): number {
+    let count = 0;
+    for (const entry of REGION_BOSSES) {
+        if (entry.kinds.some(kind => beaten.has(kind))) count++;
+    }
+    return count;
+}
+
+/** Regions whose Boss the Boss chapter still asks for; empty while it is closed and once it is done. */
+export function bossesLeft(steps: StorySteps, beaten: ReadonlySet<BossKind>): ZoneId[] {
+    const chapter = CHAPTERS[BOSS_CHAPTER_ID];
+    if (!chapter || !chapterOpen(BOSS_CHAPTER_ID, steps)) return [];
+    if ((steps[BOSS_CHAPTER_ID] ?? 0) >= chapter.steps.length) return [];
+    return REGION_BOSSES.filter(entry => !entry.kinds.some(kind => beaten.has(kind))).map(entry => entry.zone);
 }
 
 export interface StoryFacts {
@@ -98,10 +131,13 @@ export function readingOptions(read: NonNullable<StoryStep["read"]>): readonly n
     return typeof read === "number" ? [read] : read;
 }
 
-export function stepMet(zone: ZoneId, { reach, read, kills, checkpoint, boss }: StoryStep, facts: StoryFacts): boolean {
+export function stepMet(chapterId: ChapterId, { reach, read, kills, checkpoint, boss, bosses }: StoryStep, facts: StoryFacts): boolean {
     return (!reach || facts.reached) &&
-        (!read || readingOptions(read).some(n => facts.read(textId(zone, n)))) && (!kills || facts.kills >= kills.count) &&
-        (!checkpoint || facts.checkpoint) && (!boss || boss.some(facts.beaten));
+        (!read || (chapterId !== BOSS_CHAPTER_ID && readingOptions(read).some(n => facts.read(textId(chapterId, n))))) &&
+        (!kills || facts.kills >= kills.count) &&
+        (!checkpoint || facts.checkpoint) &&
+        (!boss || boss.some(facts.beaten)) &&
+        (!bosses || REGION_BOSSES.filter(entry => entry.kinds.some(facts.beaten)).length >= bosses);
 }
 
 /** `n` counts from 1. */

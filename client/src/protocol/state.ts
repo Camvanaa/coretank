@@ -4,13 +4,16 @@ import type {
     BuildInfoRecord,
     ChatChannelValue,
     ChatMessage,
+    ChatPeersPayload,
+    CircuitDef,
     CoreId,
     DamageMeterSnapshot,
     EffectId,
+    EtchQuality,
     TetherKindValue,
     VisualEventKindValue,
 } from "../../../shared/src";
-import { RELEASED, VisualEventKind, retune, type TuningState } from "../../../shared/src";
+import { ChatChannel, RELEASED, VisualEventKind, retune, type TuningState } from "../../../shared/src";
 import type { SquadUpdate } from "../../../shared/src/expedition";
 import type { SpiralState } from "../../../shared/src/spiral";
 import { ElementWorldState } from "../elements/state";
@@ -46,6 +49,26 @@ export interface ImmunePopupItem {
     readonly effectId: EffectId;
     readonly createdAt: number;
     readonly expiresAt: number;
+}
+
+export interface ProgramBarrelState {
+    readonly weaponIndex: number;
+    readonly quality: EtchQuality;
+    readonly mana: number;
+    readonly manaMax: number;
+    readonly manaRegen: number;
+    readonly framesPerSecond: number;
+    readonly delay: number;
+    readonly recharge: number;
+    readonly waitTotal: number;
+    readonly uses: readonly { circuit: CircuitDef; remaining: number }[];
+}
+
+export interface ProgramHudState {
+    readonly receivedAtMs: number;
+    readonly merit: number;
+    readonly usesMerit: boolean;
+    readonly barrels: readonly ProgramBarrelState[];
 }
 
 export interface AbilityClientState {
@@ -181,6 +204,14 @@ export class HealthRemainder {
     }
 }
 
+export type ChatLogLine = ChatMessage & {
+    receivedAtMs: number;
+    anchor: number;
+    system?: true;
+    outgoing?: true;
+    local?: "info" | "ok" | "error";
+};
+
 export type SquadMarker = SquadUpdate["markers"][number] & { remainder?: HealthRemainder };
 
 /**
@@ -205,6 +236,11 @@ export class ClientEntity {
     public x = 0;
     public y = 0;
     public angle = 0;
+    /** Exact quantized wire angle (rad * 64) and 2nd-order motion deltas for coretank/21 decoding. */
+    public a = 0;
+    public vx = 0;
+    public vy = 0;
+    public va = 0;
     public posFlags = 0;
 
     public physFlags = 0;
@@ -343,6 +379,10 @@ export class ClientEntity {
         this.x = 0;
         this.y = 0;
         this.angle = 0;
+        this.a = 0;
+        this.vx = 0;
+        this.vy = 0;
+        this.va = 0;
         this.posFlags = 0;
 
         this.physFlags = 0;
@@ -720,7 +760,9 @@ export class WorldState {
     public lastLoadoutError = "";
 
     public notifications: NotificationItem[] = [];
-    public readonly chatMessages: (ChatMessage & { receivedAtMs: number; anchor: number; system?: true })[] = [];
+    public readonly chatMessages: ChatLogLine[] = [];
+    public chatPeers?: ChatPeersPayload;
+    public chatPeersRevision = 0;
     public builds = new Map<number, BuildInfoRecord>();
     public entityEffects = new Map<number, number>();
     public entityCracks = new Map<number, { stacks: number; until: number }>();
@@ -734,8 +776,12 @@ export class WorldState {
     public immunePopups: ImmunePopupItem[] = [];
     public lastImmuneBanner: { readonly effectId: EffectId; readonly createdAt: number; readonly expiresAt: number } | null = null;
     public ability: AbilityClientState | null = null;
+    public programHud: ProgramHudState | null = null;
     public abilityRevision = 0;
     public visualEvents: VisualEventItem[] = [];
+    /** Persistent segments must neither evict warnings nor be evicted by the burst queue. */
+    public readonly programEvents: VisualEventItem[] = [];
+    private programPruneTick = -1;
     public tethers: TetherBeamState[] = [];
     public tetherRevision = 0;
     public sandboxState: SandboxToolbarState = {
@@ -786,6 +832,8 @@ export class WorldState {
     /** Rising ability press edge for instant client-side Mauler lunge prediction. */
     public kitDashPress?: { aim: number; move?: number };
     public readonly superMarkers = new Map<string,{x:number;y:number}>();
+    public eyeMarkers: { x: number; y: number }[] = [];
+    public eyeVersion = 0;
     public zoneReceived = 0;
     public spiral?: SpiralState;
     public spiralReceived = 0;
@@ -810,9 +858,13 @@ export class WorldState {
         this.dashPress = undefined;
         this.kitDashPress = undefined;
         this.superMarkers.clear();
+        this.eyeMarkers = [];
+        this.eyeVersion++;
         this.squad = undefined;
         this.squadInvite = undefined;
         this.squadInviteResult = undefined;
+        this.chatPeers = undefined;
+        this.chatPeersRevision++;
         this.groundDrops.clear();
         if (crossing) {
             // Entity ids belong to the old zone. Keep the lines but detach their bubbles.
@@ -853,8 +905,11 @@ export class WorldState {
         this.immunePopups.length = 0;
         this.lastImmuneBanner = null;
         this.ability = null;
+        this.programHud = null;
         this.abilityRevision++;
         this.visualEvents.length = 0;
+        this.programEvents.length = 0;
+        this.programPruneTick = -1;
         this.tethers = [];
         this.tetherRevision++;
         this.sandboxState = {
@@ -948,6 +1003,21 @@ export class WorldState {
     /** A line of the game itself in the chat log. */
     public pushSystemLine(name: string, text: string, channel: ChatChannelValue, now: number): void {
         this.chatMessages.push({ name, text, channel, kind: 0, anchor: 0, receivedAtMs: now, system: true });
+        if (this.chatMessages.length > 50) this.chatMessages.shift();
+    }
+
+    /** A private command feedback line visible only to this client, fading out with normal chat lines. */
+    public pushLocalLine(text: string, tone: "info" | "ok" | "error", now: number): void {
+        this.chatMessages.push({
+            name: "",
+            text,
+            channel: ChatChannel.Room,
+            kind: 0,
+            anchor: 0,
+            receivedAtMs: now,
+            system: true,
+            local: tone,
+        });
         if (this.chatMessages.length > 50) this.chatMessages.shift();
     }
 
@@ -1049,13 +1119,28 @@ export class WorldState {
             to,
             anchorKey,
         };
+        if (kind === VisualEventKind.ProgramTrail || kind === VisualEventKind.ProgramArc) {
+            // Packets may keep arriving while the tab isn't painting. Sweep once per update, not per segment.
+            const first = this.programEvents[0];
+            if (first && first.expiresAt <= now && this.programPruneTick !== this.tick) {
+                this.pruneExpired(this.programEvents, now);
+                this.programPruneTick = this.tick;
+            }
+            this.programEvents.push(item);
+            return item;
+        }
         this.visualEvents.push(item);
         if (this.visualEvents.length > MAX_VISUAL_EVENTS) this.visualEvents.shift();
         return item;
     }
 
     public pruneVisualEvents(now: number): void {
-        const items = this.visualEvents;
+        this.programPruneTick = this.tick;
+        this.pruneExpired(this.visualEvents, now);
+        this.pruneExpired(this.programEvents, now);
+    }
+
+    private pruneExpired(items: VisualEventItem[], now: number): void {
         let n = 0;
         for (let i = 0; i < items.length; i++) {
             if (now < items[i].expiresAt) items[n++] = items[i];

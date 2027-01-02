@@ -1,5 +1,6 @@
 import { pyramidLamps } from "../../../shared/src/catalog/pyramidMap";
 import { PYRAMID_MOVES } from "../../../shared/src/catalog/pyramidMobs";
+import { PROGRAM_LIGHTS } from "../../../shared/src/program/looks";
 import { layoutOf, zoneMap } from "../../../shared/src/zoneMap";
 import type { SquadUpdate } from "../../../shared/src/expedition";
 import type { ClientEntity } from "../protocol/state";
@@ -193,13 +194,18 @@ export function collectPyramidLights(
     const visMaxY = view.camY + halfH;
 
     const safeLights: LightSourceCircle[] = [];
-    const obelisks: LightSourceCircle[] = [];
+    const dynamic: LightSourceCircle[] = [];
     let hasAnySafeLight = false;
     let pharaohBlackout = false;
 
     for (let i = 0; i < roots.length; i++) {
         const e = roots[i];
         if (e.renderOpacity <= 0.02) continue;
+        const lamp = e.nameFlags & PROGRAM_LIGHTS.torch.flag ? PROGRAM_LIGHTS.torch :
+            e.nameFlags & PROGRAM_LIGHTS.light.flag ? PROGRAM_LIGHTS.light : undefined;
+        if (lamp && circleIntersectsRect(e.worldX, e.worldY, lamp.radius, visMinX, visMinY, visMaxX, visMaxY)) {
+            dynamic.push({ x: e.worldX, y: e.worldY, radius: lamp.radius, kind: "lamp" });
+        }
         if (e.name === "ground:pit:circle:light" && (e.nameFlags & 1) !== 0 && e.renderSize > 0) {
             hasAnySafeLight = true;
             if (circleIntersectsRect(e.worldX, e.worldY, e.renderSize, visMinX, visMinY, visMaxX, visMaxY)) {
@@ -223,7 +229,7 @@ export function collectPyramidLights(
         } else if (tag.kind === "obelisk") {
             const r = PYRAMID_LIGHT_RADIUS.obelisk;
             if (circleIntersectsRect(e.worldX, e.worldY, r, visMinX, visMinY, visMaxX, visMaxY)) {
-                obelisks.push({ x: e.worldX, y: e.worldY, radius: r, kind: "obelisk" });
+                dynamic.push({ x: e.worldX, y: e.worldY, radius: r, kind: "obelisk" });
             }
         }
     }
@@ -259,9 +265,9 @@ export function collectPyramidLights(
         }
     }
 
-    // 3. Visible Obelisks (500 radius, suppressed inside Boss Hall during Blackout).
-    for (let i = 0; i < obelisks.length; i++) {
-        const ob = obelisks[i];
+    // 3. Dynamic lights, suppressed inside the Boss Hall during Blackout.
+    for (let i = 0; i < dynamic.length; i++) {
+        const ob = dynamic[i];
         if (blackout && pointInBox(ob.x, ob.y, hallRect)) continue;
         lights.push(ob);
     }

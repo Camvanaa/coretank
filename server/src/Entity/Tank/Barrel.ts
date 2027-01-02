@@ -58,10 +58,317 @@ import { BriarSeed, FulminBolt, RimeWheel, SunflareCore, TideLance, clearFulminC
 import { AcidShell, BroodEgg, LeafBlade, PheromoneDart, activeBroodAntCount, activePheromoneCount } from "./Projectile/AnthillShots";
 import { BandageShot, HourglassShot, ScarabShot, SundialShot } from "./Projectile/PyramidShots";
 import { BriarNeedleShot, FrostShardShot, GaleReaverShot, HydroJetShot, PyroCoreShot, QuakeRoundShot, VoltPulseShot } from "./Projectile/CaseShots";
-import { wallsBetween } from "../../Physics/SolidWalls";
+import { crossesShortcut, wallsBetween } from "../../Physics/SolidWalls";
 import type LivingEntity from "../Live";
 import type { ActiveTether } from "../../coretank/abilities/types";
+import type { Origin } from "../../coretank/program/types";
+import type { ProgramRunner } from "../../coretank/program/runner";
+import type { ShotPace } from "../../coretank/program/flying";
+import type { Recaster } from "./Recaster";
 import { modelFactor, SERVER_TPS, TetherKind, type TetherKindValue } from "../../../../shared/src";
+
+/** Shared projectile constructor dispatch used by both mounted Barrels and programmable-barrel emitters. */
+export function launchProjectile(
+    barrel: Barrel,
+    tank: BarrelBase,
+    tankDefinition: TankDefinition | null,
+    angle: number,
+    emitterTank: TankBody | null,
+    landing: { x: number; y: number } | null,
+    prey: ObjectEntity | null,
+    slabLanding: { x: number; y: number; angle: number } | null,
+    onProjectile: (projectile: ObjectEntity) => void,
+    origin?: Origin,
+    single = false,
+): void {
+    let projectile: ObjectEntity | null = null;
+
+    switch (barrel.definition.bullet.type) {
+        case "tide":
+            projectile = new TideLance(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "briar":
+            projectile = new BriarSeed(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "fulmin":
+            projectile = new FulminBolt(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "rime":
+            projectile = new RimeWheel(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "flare":
+            projectile = new SunflareCore(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "acid":
+            projectile = new AcidShell(barrel, tank, tankDefinition, angle, landing!, origin);
+            break;
+        case "leaf":
+            projectile = new LeafBlade(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "pheromone":
+            projectile = new PheromoneDart(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "brood":
+            projectile = new BroodEgg(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "sundial":
+            projectile = new SundialShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "bandage":
+            projectile = new BandageShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "scarab":
+            projectile = new ScarabShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "hourglass":
+            projectile = new HourglassShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "split":
+            projectile = new SplitCore(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "crucible":
+            projectile = new CrucibleBall(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "cinder":
+            projectile = new CinderShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "recast":
+            projectile = new RecastShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "slab":
+            projectile = new Slab(barrel, tank, tankDefinition, angle, slabLanding!, origin);
+            break;
+        case "slag":
+            projectile = new SlagShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "heat":
+            projectile = new Ranged(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "torpedo":
+            projectile = new Torpedo(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "disc":
+            projectile = new IceDisc(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "breaker":
+            projectile = new SunderRound(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "drill":
+            projectile = new DrillRound(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "mine":
+            projectile = new ProximityMine(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "fog":
+            projectile = new FogCanister(barrel, tank, tankDefinition, angle, landing!, origin);
+            break;
+        case "anchor":
+            projectile = new FrostAnchor(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "sonic":
+            projectile = new Sonic(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "wind":
+            projectile = new Wind(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "intercept":
+            projectile = new Intercept(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "rail":
+            projectile = new Rail(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "pin":
+            projectile = new Pin(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "capacitor":
+            projectile = new CapacitorBall(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "wire": {
+            const left = new WireSlug(barrel, tank, tankDefinition, angle, origin);
+            if (single) {
+                projectile = left;
+                break;
+            }
+            const right = new WireSlug(barrel, tank, tankDefinition, angle, origin);
+            left.pair(right);
+            onProjectile(left);
+            projectile = right;
+            break;
+        }
+        case "lance":
+            projectile = new Lance(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "net":
+            projectile = new Net(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "bolt":
+            projectile = new Bolt(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "skimmer":
+            projectile = new Skimmer(barrel, tank, tankDefinition, angle, tank.inputs.attemptingRepel() ? -Skimmer.BASE_ROTATION : Skimmer.BASE_ROTATION);
+            break;
+        case "rocket":
+            projectile = new Rocket(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "bullet": {
+            projectile = new Bullet(barrel, tank, tankDefinition, angle, origin);
+
+            if (tankDefinition && (tankDefinition.id === Tank.ArenaCloser || tankDefinition.id === DevTank.Squirrel)) projectile.positionData.flags |= PositionFlags.canMoveThroughWalls;
+            break;
+        }
+        case "ricochet":
+            projectile = new Ricochet(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "harpoon":
+            projectile = new Harpoon(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "mortar":
+            projectile = new MortarShell(barrel, tank, tankDefinition, angle, landing!, origin);
+            break;
+        case "boomerang":
+            projectile = new Boomerang(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "snowball":
+            projectile = new Snowball(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "gravity":
+            projectile = new GravityShell(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "arc":
+            projectile = new Arc(barrel, tank, tankDefinition, angle, prey!, origin);
+            break;
+        case "beam":
+            projectile = new Beam(barrel, tank, tankDefinition, angle, prey!, origin);
+            break;
+        case "laser":
+            projectile = new LaserBeam(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "flames":
+            projectile = new Flames(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "trap":
+            projectile = new Trap(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "drone":
+            projectile = new Drone(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "necrodrone":
+            projectile = new NecromancerSquare(barrel, tank, tankDefinition, angle);
+            break;
+        case "swarm":
+            projectile = new Swarm(barrel, tank, tankDefinition, angle);
+            break;
+        case "minion":
+            projectile = new Minion(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "flame":
+            projectile = new Flame(barrel, tank, tankDefinition, angle);
+            break;
+        case "wall": {
+            const w = projectile = new MazeWall(barrel.game.arena, Math.round(tank.inputs.mouse.x / 50) * 50, Math.round(tank.inputs.mouse.y / 50) * 50, 250, 250);
+            setTimeout(() => {
+                w.delete();
+            }, 60 * 1000);
+            break;
+        }
+        case "croc":
+            projectile = new CrocSkimmer(barrel, tank, tankDefinition, angle);
+            break;
+        case "frostshard":
+            projectile = new FrostShardShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "voltpulse":
+            projectile = new VoltPulseShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "pyrocore":
+            projectile = new PyroCoreShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "hydrojet":
+            projectile = new HydroJetShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "quakeround":
+            projectile = new QuakeRoundShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "briarneedle":
+            projectile = new BriarNeedleShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        case "galereaver":
+            projectile = new GaleReaverShot(barrel, tank, tankDefinition, angle, origin);
+            break;
+        default:
+            util.log("Ignoring attempt to spawn projectile of type " + barrel.definition.bullet.type);
+            break;
+    }
+
+    if (projectile) onProjectile(projectile);
+    void emitterTank;
+}
+
+/** Shared post-construct release flow for both mounted Barrels and programmable-barrel emitters. */
+export function releaseProjectile(
+    barrel: Barrel,
+    tank: BarrelBase,
+    projectile: ObjectEntity,
+    emitterTank: TankBody | null,
+    fromPayload = false,
+    onBeforeAim?: (bullet: Bullet) => void,
+): boolean {
+    const talents = emitterTank?.talents;
+    if (projectile instanceof Bullet && projectile.weaponIndex >= 0) {
+        if (talents) projectile.applyTalents(talents, projectile instanceof Trap ? modelFactor(emitterTank!.model, "trapLife") : 1);
+        else if (tank instanceof Bullet && tank.talents) projectile.applyTalents(tank.talents);
+    }
+    if (emitterTank && projectile instanceof Bullet) {
+        emitterTank.spiral?.onProjectileLaunched?.(barrel, projectile, barrel.game.tick);
+    }
+    // Do not let a blocked instant shot deal damage or fire copies before its own muzzle checks.
+    if (onBeforeAim && (projectile instanceof Lance || projectile instanceof LaserBeam || projectile instanceof Flames) && projectile.isBlocked) {
+        projectile.destroy(false);
+        return false;
+    }
+    const synchronous = projectile instanceof Lance || projectile instanceof Sonic;
+    if (projectile instanceof Bullet && onBeforeAim && !synchronous) {
+        onBeforeAim(projectile);
+        if (!projectile.hash) return false;
+    }
+    if (projectile instanceof SplitCore || projectile instanceof TideLance || projectile instanceof RimeWheel || projectile instanceof BroodEgg || projectile instanceof SundialShot) projectile.aim();
+    if (!fromPayload && projectile instanceof Bullet && projectile.program?.passesWalls) {
+        const from = barrel.rootParent.positionData.values, to = projectile.positionData.values;
+        if (crossesShortcut(barrel.game, from.x, from.y, to.x, to.y)) {
+            projectile.program.suppress();
+            projectile.destroy(false);
+            return false;
+        }
+    } else if (!fromPayload && (projectile instanceof Bolt || projectile instanceof Net || projectile instanceof StormShot && !(projectile instanceof FogCanister) && !(projectile instanceof Slab) && !(projectile instanceof AcidShell))) {
+        const from = barrel.rootParent.positionData.values, to = projectile.positionData.values;
+        if (wallsBetween(barrel.game, from.x, from.y, to.x, to.y)) {
+            if (projectile instanceof Bullet) projectile.program?.suppress();
+            projectile.destroy(false);
+            return false;
+        }
+    }
+    if (!fromPayload && barrel.game.arena.domeGrid) {
+        const from = tank.rootParent.positionData.values, to = projectile.positionData.values;
+        if (!projectile.hash) return false;
+        if (barrel.game.arena.domeGrid.freeWay(from.x, from.y, to.x, to.y, projectile.isPhysical ? projectile.physicsData.values.size : 0) < 1) {
+            if (projectile instanceof Bullet) projectile.program?.suppress();
+            projectile.destroy(false);
+            return false;
+        }
+    }
+    if (synchronous && onBeforeAim) {
+        onBeforeAim(projectile);
+        if (!projectile.hash) return false;
+    }
+    if (barrel.definition.bullet.sides) projectile.physicsData.values.sides = barrel.definition.bullet.sides;
+    if (barrel.definition.bullet.color) projectile.styleData.values.color = barrel.definition.bullet.color;
+    if (emitterTank && projectile instanceof Bullet && projectile.weaponIndex >= 0 && projectile.meterShotId > 0) {
+        barrel.game.arena?.onWeaponProjectileFired?.(emitterTank, projectile.weaponIndex, projectile.meterShotId);
+    }
+    if (projectile instanceof Lance) projectile.tick();
+    if (projectile instanceof Sonic || projectile instanceof Wind || projectile instanceof FrozenGround || projectile instanceof Slab) projectile.open();
+    return projectile.hash !== 0;
+}
 
 /**
  * Class that determines when barrels can shoot, and when they can't.
@@ -151,6 +458,12 @@ export default class Barrel extends ObjectEntity {
     public draw = 0;
     private released = false;
     private companions?: PitCompanions;
+    /** Optional per-emitter identity and Recaster hook (unused on ordinary mounted barrels). */
+    public readonly emitterKey?: object;
+    public readonly programPace?: ShotPace;
+    public recaster?: Recaster;
+    /** Program clock & caster when this barrel is an "etched" programmable barrel (null otherwise). */
+    public program: ProgramRunner | null = null;
 
     /** What shows that a shot is loaded. */
     private readonly loaded: ObjectEntity[];
@@ -225,6 +538,7 @@ export default class Barrel extends ObjectEntity {
     /** Shoots a bullet from the barrel. */
     public shoot() {
         const emitterTank = this.resolveEmitterTank();
+        if (emitterTank?.effects.phasedOut(this.game.tick)) return;
         if (emitterTank?.effects.summary.isPacified && !this.canRepairInside(emitterTank)) return;
         if (emitterTank && emitterTank.weaponReady[this.definition.weaponIndex ?? -1] > this.game.tick) return;
         if (this.definition.bullet.heat && (!emitterTank?.effects.summary.canTriggerPassives || emitterTank.overheaters[this.definition.weaponIndex!]?.locked)) return;
@@ -282,253 +596,13 @@ export default class Barrel extends ObjectEntity {
         prey: ObjectEntity | null,
         slabLanding: { x: number; y: number; angle: number } | null,
     ) {
-        let projectile: ObjectEntity | null = null;
-
-        switch (this.definition.bullet.type) {
-            case "tide":
-                projectile = new TideLance(this, this.tank, tankDefinition, angle);
-                break;
-            case "briar":
-                projectile = new BriarSeed(this, this.tank, tankDefinition, angle);
-                break;
-            case "fulmin":
-                projectile = new FulminBolt(this, this.tank, tankDefinition, angle);
-                break;
-            case "rime":
-                projectile = new RimeWheel(this, this.tank, tankDefinition, angle);
-                break;
-            case "flare":
-                projectile = new SunflareCore(this, this.tank, tankDefinition, angle);
-                break;
-            case "acid":
-                projectile = new AcidShell(this, this.tank, tankDefinition, angle, landing!);
-                break;
-            case "leaf":
-                projectile = new LeafBlade(this, this.tank, tankDefinition, angle);
-                break;
-            case "pheromone":
-                projectile = new PheromoneDart(this, this.tank, tankDefinition, angle);
-                break;
-            case "brood":
-                projectile = new BroodEgg(this, this.tank, tankDefinition, angle);
-                break;
-            case "sundial":
-                projectile = new SundialShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "bandage":
-                projectile = new BandageShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "scarab":
-                projectile = new ScarabShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "hourglass":
-                projectile = new HourglassShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "split":
-                projectile = new SplitCore(this, this.tank, tankDefinition, angle);
-                break;
-            case "crucible":
-                projectile = new CrucibleBall(this, this.tank, tankDefinition, angle);
-                break;
-            case "cinder":
-                projectile = new CinderShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "recast":
-                projectile = new RecastShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "slab":
-                projectile = new Slab(this, this.tank, tankDefinition, angle, slabLanding!);
-                break;
-            case "slag":
-                projectile = new SlagShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "heat":
-                projectile = new Ranged(this, this.tank, tankDefinition, angle);
-                break;
-            case "torpedo":
-                projectile = new Torpedo(this, this.tank, tankDefinition, angle);
-                break;
-            case "disc":
-                projectile = new IceDisc(this, this.tank, tankDefinition, angle);
-                break;
-            case "breaker":
-                projectile = new SunderRound(this, this.tank, tankDefinition, angle);
-                break;
-            case "drill":
-                projectile = new DrillRound(this, this.tank, tankDefinition, angle);
-                break;
-            case "mine":
-                projectile = new ProximityMine(this, this.tank, tankDefinition, angle);
-                break;
-            case "fog":
-                projectile = new FogCanister(this, this.tank, tankDefinition, angle, landing!);
-                break;
-            case "anchor":
-                projectile = new FrostAnchor(this, this.tank, tankDefinition, angle);
-                break;
-            case "sonic":
-                projectile = new Sonic(this, this.tank, tankDefinition, angle);
-                break;
-            case "wind":
-                projectile = new Wind(this, this.tank, tankDefinition, angle);
-                break;
-            case "intercept":
-                projectile = new Intercept(this, this.tank, tankDefinition, angle);
-                break;
-            case "rail":
-                projectile = new Rail(this, this.tank, tankDefinition, angle);
-                break;
-            case "pin":
-                projectile = new Pin(this, this.tank, tankDefinition, angle);
-                break;
-            case "capacitor":
-                projectile = new CapacitorBall(this, this.tank, tankDefinition, angle);
-                break;
-            case "wire": {
-                const left = new WireSlug(this, this.tank, tankDefinition, angle);
-                const right = new WireSlug(this, this.tank, tankDefinition, angle);
-                left.pair(right);
-                this.release(left, emitterTank);
-                projectile = right;
-                break;
-            }
-            case "lance":
-                projectile = new Lance(this, this.tank, tankDefinition, angle);
-                break;
-            case "net":
-                projectile = new Net(this, this.tank, tankDefinition, angle);
-                break;
-            case "bolt":
-                projectile = new Bolt(this, this.tank, tankDefinition, angle);
-                break;
-            case "skimmer":
-                projectile = new Skimmer(this, this.tank, tankDefinition, angle, this.tank.inputs.attemptingRepel() ? -Skimmer.BASE_ROTATION : Skimmer.BASE_ROTATION);
-                break;
-            case "rocket":
-                projectile = new Rocket(this, this.tank, tankDefinition, angle);
-                break;
-            case "bullet": {
-                projectile = new Bullet(this, this.tank, tankDefinition, angle);
-
-                if (tankDefinition && (tankDefinition.id === Tank.ArenaCloser || tankDefinition.id === DevTank.Squirrel)) projectile.positionData.flags |= PositionFlags.canMoveThroughWalls;
-                break;
-            }
-            case "ricochet":
-                projectile = new Ricochet(this, this.tank, tankDefinition, angle);
-                break;
-            case "harpoon":
-                projectile = new Harpoon(this, this.tank, tankDefinition, angle);
-                break;
-            case "mortar":
-                projectile = new MortarShell(this, this.tank, tankDefinition, angle, landing!);
-                break;
-            case "boomerang":
-                projectile = new Boomerang(this, this.tank, tankDefinition, angle);
-                break;
-            case "snowball":
-                projectile = new Snowball(this, this.tank, tankDefinition, angle);
-                break;
-            case "gravity":
-                projectile = new GravityShell(this, this.tank, tankDefinition, angle);
-                break;
-            case "arc":
-                projectile = new Arc(this, this.tank, tankDefinition, angle, prey!);
-                break;
-            case "beam":
-                projectile = new Beam(this, this.tank, tankDefinition, angle, prey!);
-                break;
-            case "laser":
-                projectile = new LaserBeam(this, this.tank, tankDefinition, angle);
-                break;
-            case "flames":
-                projectile = new Flames(this, this.tank, tankDefinition, angle);
-                break;
-            case "trap":
-                projectile = new Trap(this, this.tank, tankDefinition, angle);
-                break;
-            case "drone":
-                projectile = new Drone(this, this.tank, tankDefinition, angle);
-                break;
-            case "necrodrone":
-                projectile = new NecromancerSquare(this, this.tank, tankDefinition, angle);
-                break;
-            case "swarm":
-                projectile = new Swarm(this, this.tank, tankDefinition, angle);
-                break;
-            case "minion":
-                projectile = new Minion(this, this.tank, tankDefinition, angle);
-                break;
-            case "flame":
-                projectile = new Flame(this, this.tank, tankDefinition, angle);
-                break;
-            case "wall": {
-                const w = projectile = new MazeWall(this.game.arena, Math.round(this.tank.inputs.mouse.x / 50) * 50, Math.round(this.tank.inputs.mouse.y / 50) * 50, 250, 250);
-                setTimeout(() => {
-                    w.delete();
-                }, 60 * 1000);
-                break;
-            }
-            case "croc": 
-                projectile = new CrocSkimmer(this, this.tank, tankDefinition, angle);
-                break;
-            case "frostshard":
-                projectile = new FrostShardShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "voltpulse":
-                projectile = new VoltPulseShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "pyrocore":
-                projectile = new PyroCoreShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "hydrojet":
-                projectile = new HydroJetShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "quakeround":
-                projectile = new QuakeRoundShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "briarneedle":
-                projectile = new BriarNeedleShot(this, this.tank, tankDefinition, angle);
-                break;
-            case "galereaver":
-                projectile = new GaleReaverShot(this, this.tank, tankDefinition, angle);
-                break;
-            default:
-                util.log("Ignoring attempt to spawn projectile of type " + this.definition.bullet.type);
-                break;
-        }
-
-        if (projectile) this.release(projectile, emitterTank);
+        launchProjectile(this, this.tank, tankDefinition, angle, emitterTank, landing, prey, slabLanding, (projectile) => {
+            this.release(projectile, emitterTank);
+        });
     }
 
     private release(projectile: ObjectEntity, emitterTank: TankBody | null) {
-        const talents = emitterTank?.talents;
-        if (projectile instanceof Bullet && projectile.weaponIndex >= 0) {
-            if (talents) projectile.applyTalents(talents, projectile instanceof Trap ? modelFactor(emitterTank!.model, "trapLife") : 1);
-            else if (this.tank instanceof Bullet && this.tank.talents) projectile.applyTalents(this.tank.talents);
-        }
-        if (emitterTank && projectile instanceof Bullet) {
-            emitterTank.spiral?.onProjectileLaunched?.(this, projectile, this.game.tick);
-        }
-        if (projectile instanceof SplitCore || projectile instanceof TideLance || projectile instanceof RimeWheel || projectile instanceof BroodEgg || projectile instanceof SundialShot) projectile.aim();
-        if (projectile instanceof Bolt || projectile instanceof Net || projectile instanceof StormShot && !(projectile instanceof FogCanister) && !(projectile instanceof Slab) && !(projectile instanceof AcidShell)) {
-            const from = this.rootParent.positionData.values, to = projectile.positionData.values;
-            if (wallsBetween(this.game, from.x, from.y, to.x, to.y)) return projectile.destroy(false);
-        }
-        if (this.game.arena.domeGrid) {
-            const from = this.tank.rootParent.positionData.values, to = projectile.positionData.values;
-            if (!projectile.hash) return;
-            if (this.game.arena.domeGrid.freeWay(from.x, from.y, to.x, to.y, projectile.isPhysical ? projectile.physicsData.values.size : 0) < 1) {
-                projectile.destroy(false);
-                return;
-            }
-        }
-        if (this.definition.bullet.sides) projectile.physicsData.values.sides = this.definition.bullet.sides;
-        if (this.definition.bullet.color) projectile.styleData.values.color = this.definition.bullet.color;
-        if (emitterTank && projectile instanceof Bullet && projectile.weaponIndex >= 0 && projectile.meterShotId > 0) {
-            this.game.arena?.onWeaponProjectileFired?.(emitterTank, projectile.weaponIndex, projectile.meterShotId);
-        }
-        if (projectile instanceof Lance) projectile.tick();
-        if (projectile instanceof Sonic || projectile instanceof Wind || projectile instanceof FrozenGround || projectile instanceof Slab) projectile.open();
+        releaseProjectile(this, this.tank, projectile, emitterTank);
     }
     
     /** Whether the time of a Laser has come. Until then its trigger only makes it charge, which slows its tank and shows everybody its line. */
@@ -570,6 +644,11 @@ export default class Barrel extends ObjectEntity {
     }
 
     public interrupt() {
+        if (this.program !== null) {
+            this.program.interrupt();
+            this.dropBeam();
+            return;
+        }
         this.draw = 0;
         if (this.definition.bullet.crucible) this.resetCrucible();
         if (this.definition.bullet.recast && TankBody.isTank(this.tank.rootParent)) {
@@ -581,6 +660,10 @@ export default class Barrel extends ObjectEntity {
     }
 
     public override delete() {
+        if (this.program !== null) {
+            this.program.destroy();
+            this.dropBeam();
+        }
         this.interrupt();
         super.delete();
     }
@@ -670,11 +753,25 @@ export default class Barrel extends ObjectEntity {
 
     private canRepairInside(tank: TankBody) {
         const { x, y } = tank.positionData.values;
-        return !!this.definition.bullet.beam && tank.weaponsEnabled && !tank.effects.summary.isLevitating && this.game.arena.domeGrid?.at(x,y)?.kind === 'gate';
+        return !!this.definition.bullet.beam && tank.weaponsEnabled && !tank.polymorphed && !tank.effects.summary.isLevitating &&
+            !tank.effects.phasedOut(this.game.tick) && this.game.arena.domeGrid?.at(x,y)?.kind === 'gate';
     }
 
     public tick(tick: number) {
         this.relationsData.values.team = this.tank.relationsData.values.team;
+
+        if (this.program !== null) {
+            this.program.tick(tick);
+            if (this.beam && (tick >= this.beam.until || !this.tank.rootParent.hash || this.tank.rootParent.deletionAnimation)) {
+                this.dropBeam();
+            }
+            super.tick(tick);
+            return;
+        }
+        if (this.definition.isEtched) {
+            super.tick(tick);
+            return;
+        }
 
         const root = this.tank.rootParent;
         const canFire = TankBody.isTank(root) ? (root.canFireWeapons() || this.canRepairInside(root)) && !(root.weaponReady[this.definition.weaponIndex ?? -1] > tick) :

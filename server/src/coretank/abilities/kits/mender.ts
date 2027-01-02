@@ -141,7 +141,7 @@ export const MenderKit: CoreKit = {
                     if (game.arena.domeGrid?.between(self.positionData.values, live.positionData.values)) continue;
                     shocked++;
                     const raw = 24 * self.skillDamage * (live.isPveDefenseTarget() ? 6 : 1) * self.damageFactor(live, "skill");
-                    live.receiveDamage(self, raw * 0.5, {
+                    live.receiveDamage(self, raw * 0.5 * (1 + (live.programCurses?.bonus("indirect", "lightning") ?? 0)), {
                         isSkill: true,
                         isWeapon: false,
                         skillSlot: "active",

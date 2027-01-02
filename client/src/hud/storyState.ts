@@ -1,9 +1,12 @@
-import { CHAPTERS, TEXT_POINTS, type Chapter, type StoryStep } from "../../../shared/src/catalog/story";
-import { currentStep, readingOptions, textPlaces, zoneOpen, type StoryProgress, type StorySteps, type StoryUpdate, type TextPlace } from "../../../shared/src/story";
+import type { Account } from "../../../shared/src/account";
+import { EXPEDITION, type BossKind } from "../../../shared/src/catalog/expedition";
+import { BOSS_CHAPTER_ID, CHAPTERS, TEXT_POINTS, type Chapter, type ChapterId, type StoryStep } from "../../../shared/src/catalog/story";
+import { bossesLeft, currentStep, readingOptions, textPlaces, zoneOpen, type StoryProgress, type StorySteps, type StoryUpdate, type TextPlace } from "../../../shared/src/story";
 import type { ZoneId } from "../../../shared/src/layeredMap";
-import { zoneMap } from "../../../shared/src/zoneMap";
+import { checkpointsOf, zoneMap, zoneOverview } from "../../../shared/src/zoneMap";
 import { account } from "../account";
-import { getCatalogLocale, localizeText, t } from "../i18n";
+import { getCatalogLocale, localizeText, t, type MessageKey } from "../i18n";
+import { WORLD_CELL, localToWorld, zoneWorldRect } from "./worldMapMath";
 
 export interface TrackedText {
     readonly zone: ZoneId;
@@ -19,8 +22,15 @@ let liveSteps: StorySteps | undefined;
 let liveZone: ZoneId | null = null;
 let liveKills = 0;
 let liveCheckpoint = false;
+let liveBosses: readonly BossKind[] | undefined;
 let liveKey = "";
+let lastSyncStory: StoryUpdate | undefined;
+let lastSyncZone: ZoneId | null | undefined = undefined;
+let lastSyncCheckpoint = false;
 let revision = 0;
+let beatenCache: ReadonlySet<BossKind> | null = null;
+let beatenCacheRev = -1;
+let beatenCacheBestiary: Account["bestiary"] | undefined;
 
 const placesCache = new Map<ZoneId, readonly TextPlace[]>();
 const textByIdCache = new Map<string, TrackedText>();
@@ -81,7 +91,14 @@ function syncAccountScope(): void {
     liveZone = null;
     liveKills = 0;
     liveCheckpoint = false;
+    liveBosses = undefined;
     liveKey = "";
+    lastSyncStory = undefined;
+    lastSyncZone = undefined;
+    lastSyncCheckpoint = false;
+    beatenCache = null;
+    beatenCacheRev = -1;
+    beatenCacheBestiary = undefined;
     const stored = readStoredTracked(id);
     trackedEntry = stored ? resolveTextById(stored) : null;
     trackedVisible = null;
@@ -180,7 +197,13 @@ export function clearTrackedText(): void {
 /** Syncs the latest live StoryUpdate into shared client state (no-op when unchanged). */
 export function syncLiveStory(story: StoryUpdate | undefined, zone: ZoneId | null, checkpointDone = false): void {
     syncAccountScope();
-    const key = story ? `${zone ?? ""}|${story.kills}|${checkpointDone ? 1 : 0}|${Object.entries(story.steps).map(([k, v]) => `${k}:${v}`).join(",")}` : "";
+    if (story === lastSyncStory && zone === lastSyncZone && checkpointDone === lastSyncCheckpoint) return;
+    lastSyncStory = story;
+    lastSyncZone = zone;
+    lastSyncCheckpoint = checkpointDone;
+    const key = story
+        ? `${zone ?? ""}|${story.kills}|${checkpointDone ? 1 : 0}|${Object.entries(story.steps).map(([k, v]) => `${k}:${v}`).join(",")}|${story.bosses ? [...story.bosses].sort().join(",") : ""}`
+        : "";
     if (key === liveKey) return;
     liveKey = key;
     if (story) {
@@ -188,13 +211,39 @@ export function syncLiveStory(story: StoryUpdate | undefined, zone: ZoneId | nul
         liveZone = zone;
         liveKills = story.kills;
         liveCheckpoint = checkpointDone;
+        liveBosses = story.bosses;
     } else {
         liveSteps = undefined;
         liveZone = null;
         liveKills = 0;
         liveCheckpoint = false;
+        liveBosses = undefined;
     }
     revision++;
+}
+
+/** Bosses defeated by the current account, merging account bestiary and live StoryUpdate. */
+export function beatenBosses(): ReadonlySet<BossKind> {
+    syncAccountScope();
+    const bestiary = account?.bestiary;
+    if (beatenCache && beatenCacheRev === revision && beatenCacheBestiary === bestiary) {
+        return beatenCache;
+    }
+    const set = new Set<BossKind>();
+    if (bestiary) {
+        for (const entry of bestiary) {
+            if (entry.total > 0 && entry.kind in EXPEDITION.bosses) {
+                set.add(entry.kind as BossKind);
+            }
+        }
+    }
+    if (liveBosses) {
+        for (const kind of liveBosses) set.add(kind);
+    }
+    beatenCache = set;
+    beatenCacheRev = revision;
+    beatenCacheBestiary = bestiary;
+    return set;
 }
 
 /** Whether a non-entrance checkpoint has been activated in `zone`, merging live state and account data. */
@@ -212,7 +261,14 @@ export function resetStoryState(): void {
     liveZone = null;
     liveKills = 0;
     liveCheckpoint = false;
+    liveBosses = undefined;
     liveKey = "";
+    lastSyncStory = undefined;
+    lastSyncZone = undefined;
+    lastSyncCheckpoint = false;
+    beatenCache = null;
+    beatenCacheRev = -1;
+    beatenCacheBestiary = undefined;
     trackedEntry = null;
     trackedVisible = null;
     trackedValidatedRev = -1;
@@ -250,7 +306,7 @@ export function mergedStoryProgress(fromAccount = account?.story): StoryProgress
     if (!fromAccount && !liveSteps) return null;
     // The zone sends all chapters, and knows more than the last read of the account
     const steps: StorySteps = { ...(liveSteps ?? fromAccount?.steps) };
-    const kills: Partial<Record<ZoneId, number>> = { ...(fromAccount?.kills ?? {}) };
+    const kills: Partial<Record<ChapterId, number>> = { ...(fromAccount?.kills ?? {}) };
     if (liveZone && liveSteps) kills[liveZone] = liveKills;
     const texts = new Set<string>(fromAccount?.texts ?? []);
     for (const id of sessionRead) texts.add(id);
@@ -266,11 +322,119 @@ export function cachedTextPlaces(zone: ZoneId): readonly TextPlace[] {
     return list;
 }
 
-export function storyTargetPlaces(zone: ZoneId, story: StoryUpdate | undefined): readonly TextPlace[] {
-    const read = story && currentStep(zone, story.steps)?.read;
-    if (!read) return [];
-    const places = cachedTextPlaces(zone);
-    return readingOptions(read).map(n => places[n - 1]);
+export interface StoryTarget {
+    readonly zone: ZoneId;
+    readonly x: number;
+    readonly y: number;
+    readonly id?: string;
+}
+
+const EMPTY_TARGETS: readonly StoryTarget[] = [];
+const bossTargetCache = new Map<ZoneId, StoryTarget>();
+const stepStaticTargetsCache = new Map<string, readonly StoryTarget[]>();
+let cachedCpKey = "";
+let cachedCpTargets: readonly StoryTarget[] = EMPTY_TARGETS;
+
+/** The Boss area of a region. Taken from its plan: building the map of a region nobody has seen yet takes too long for a frame. */
+export function bossTarget(zone: ZoneId): StoryTarget {
+    let target = bossTargetCache.get(zone);
+    if (!target) {
+        const { map } = EXPEDITION.zones.find(({ id }) => id === zone)!, { width, height } = zoneWorldRect(zone);
+        target = { zone, x: map.boss.col * WORLD_CELL - width / 2, y: map.boss.row * WORLD_CELL - height / 2 };
+        bossTargetCache.set(zone, target);
+    }
+    return target;
+}
+
+let chapterTargets = EMPTY_TARGETS;
+let chapterSteps: StorySteps | undefined;
+let chapterBeaten: ReadonlySet<BossKind> | undefined;
+let chapterZone: ZoneId | undefined;
+
+/** What the Boss chapter still asks for: the Boss of `zone` first, then the others by distance. */
+function bossChapterTargets(zone: ZoneId, steps: StorySteps): readonly StoryTarget[] {
+    const beaten = beatenBosses();
+    if (steps !== chapterSteps || beaten !== chapterBeaten || zone !== chapterZone) {
+        chapterSteps = steps;
+        chapterBeaten = beaten;
+        chapterZone = zone;
+        const { cx, cy } = zoneWorldRect(zone);
+        const far = (target: StoryTarget) => {
+            const { wx, wy } = localToWorld(target.zone, target.x, target.y);
+            return target.zone === zone ? -1 : Math.hypot(wx - cx, wy - cy);
+        };
+        chapterTargets = bossesLeft(steps, beaten).map(bossTarget).sort((a, b) => far(a) - far(b));
+    }
+    return chapterTargets;
+}
+
+function staticStepTargets(zone: ZoneId, stepIndex: number, step: StoryStep): readonly StoryTarget[] {
+    const key = `${zone}:${stepIndex}`;
+    const cached = stepStaticTargetsCache.get(key);
+    if (cached) return cached;
+    const out: StoryTarget[] = [];
+    if (step.read) {
+        const places = cachedTextPlaces(zone);
+        for (const n of readingOptions(step.read)) {
+            const place = places[n - 1];
+            if (place) out.push({ zone, id: place.id, x: place.x, y: place.y });
+        }
+    }
+    if (step.reach && step.reach.length > 0) {
+        const { size, width, height } = zoneOverview(zone);
+        for (let i = 0; i < step.reach.length; i++) {
+            const [col, row] = step.reach[i];
+            out.push({ zone, x: (col + 0.5) * size - width * 0.5, y: (row + 0.5) * size - height * 0.5 });
+        }
+    }
+    if (step.boss && step.boss.length > 0) {
+        out.push(bossTarget(zone));
+    }
+    const list: readonly StoryTarget[] = out.length > 0 ? out : EMPTY_TARGETS;
+    stepStaticTargetsCache.set(key, list);
+    return list;
+}
+
+export function storyTargetPlaces(
+    zone: ZoneId,
+    story: StoryUpdate | undefined,
+    openCheckpoints?: readonly number[],
+    selfPos?: { readonly x: number; readonly y: number } | null
+): readonly StoryTarget[] {
+    if (!story) return EMPTY_TARGETS;
+    const step = currentStep(zone, story.steps);
+    if (!step) return zone in CHAPTERS ? bossChapterTargets(zone, story.steps) : EMPTY_TARGETS;
+    const stepIndex = story.steps[zone] ?? 0;
+    const base = staticStepTargets(zone, stepIndex, step);
+    if (!step.checkpoint) return base;
+
+    const hasExtra = openCheckpoints ? openCheckpoints.some((i) => i !== 0) : hasExtraCheckpoint(zone);
+    if (hasExtra) return base;
+
+    const cps = checkpointsOf(zone);
+    const sx = selfPos ? selfPos.x : 0;
+    const sy = selfPos ? selfPos.y : 0;
+    let bestIdx = -1;
+    let bestDistSq = Infinity;
+    for (let i = 1; i < cps.length; i++) {
+        if (openCheckpoints?.includes(i)) continue;
+        const dx = cps[i].x - sx;
+        const dy = cps[i].y - sy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestDistSq) {
+            bestDistSq = d2;
+            bestIdx = i;
+        }
+    }
+    if (bestIdx < 0) return base;
+
+    const cpKey = `${zone}:${stepIndex}:${bestIdx}`;
+    if (cpKey === cachedCpKey) return cachedCpTargets;
+    const cp = cps[bestIdx];
+    const cpTarget: StoryTarget = { zone, x: cp.x, y: cp.y };
+    cachedCpKey = cpKey;
+    cachedCpTargets = base.length > 0 ? [...base, cpTarget] : [cpTarget];
+    return cachedCpTargets;
 }
 
 export function formatChapterNum(n: number): string {
@@ -293,11 +457,25 @@ export function formatRewardLine(reward: { readonly alloy?: number; readonly xp?
     return parts.join(" · ");
 }
 
+export function formatRegionBossName(kinds: readonly BossKind[], compact = false): string {
+    if (kinds.length === 1) return t(`mob.${kinds[0]}` as MessageKey);
+    return t(compact ? "story.citadelBossShort" : "story.citadelBoss");
+}
+
 /** Concise one-line task text under the minimap (and in the Lore chapter summary). */
-export function formatStepTask(step: StoryStep, kills: number, checkpointDone: boolean): string {
+export function formatStepTask(step: StoryStep, kills: number, checkpointDone: boolean, readDone = false): string {
     if (step.checkpoint && step.kills) {
         const cur = Math.min(kills, step.kills.count);
         return t("story.taskCheckpointKills", { cp: checkpointDone ? "✓" : "0/1", cur, need: step.kills.count });
+    }
+    if (step.read && step.kills) {
+        const cur = Math.min(kills, step.kills.count);
+        return t("story.taskReadKills", {
+            task: localizeText(step.task),
+            read: readDone ? "✓" : "0/1",
+            cur,
+            need: step.kills.count,
+        });
     }
     if (step.kills) {
         const cur = Math.min(kills, step.kills.count);
@@ -311,7 +489,11 @@ export function formatStepTask(step: StoryStep, kills: number, checkpointDone: b
 
 export function formatChapterRequirement(chapter: Chapter): string {
     if (!chapter.after) return "";
-    if (chapter.after.complete) return t("map.firstForgeRequirement");
+    if (chapter.after.complete) {
+        return chapter.after.of.includes(BOSS_CHAPTER_ID)
+            ? t("map.firstForgeRequirement")
+            : t("book.loreNeedSixComplete");
+    }
     const { of, count } = chapter.after;
     const refs = of
         .map((id) => CHAPTERS[id])

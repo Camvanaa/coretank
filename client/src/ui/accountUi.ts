@@ -30,7 +30,7 @@ export function recovery(message: string): void {
         { role: "dialog", "aria-modal": "true", "aria-label": t("account.title") },
         [panel]
     );
-    openOverlay({ root, onEscape: () => true });
+    openOverlay({ root, sticky: true, onEscape: () => true });
 }
 
 let elsewhere: Overlay | null = null;
@@ -55,7 +55,7 @@ export function signedInElsewhere(takeBack: () => void): void {
         elsewhere?.close();
         takeBack();
     };
-    elsewhere = openOverlay({ root, onEscape: () => true });
+    elsewhere = openOverlay({ root, sticky: true, onEscape: () => true });
 }
 
 /** Account settings block styled to match the unified Settings form layout. */

@@ -5,7 +5,7 @@ import type GameServer from "../Game";
 import type { Entity } from "../Native/Entity";
 import { constrain } from "../util";
 import { dashPace } from "../../../shared/src/dash";
-import { mobWallRadius } from "../../../shared/src/catalog/expedition";
+import { EXPEDITION, mobWallRadius } from "../../../shared/src/catalog/expedition";
 import { MAX_WALL_CONTACTS, wayToBox, type WallOutline } from "../../../shared/src/wallOutline";
 
 // Count a resting contact even after roundoff in (wall edge + radius) - wall edge.
@@ -55,6 +55,62 @@ export function solidContact(game: GameServer, x: number, y: number, radius: num
         if (contact) return contact;
     }
     return null;
+}
+
+/** Visit every shortcut tile crossed by a step, even when both endpoints are outside it. */
+export function crossesShortcut({ arena }: GameServer, x: number, y: number, bx: number, by: number) {
+    if (arena.shortcutAt(x, y) || arena.shortcutAt(bx, by)) return true;
+    if (arena.mobWalls === arena.shores) return false;
+    const { leftX, topY, rightX, bottomY } = arena.arenaData.values, size = EXPEDITION.cellSize;
+    const cols = (rightX - leftX) / size, rows = (bottomY - topY) / size;
+    const dx = bx - x, dy = by - y, sx = Math.sign(dx), sy = Math.sign(dy);
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return false;
+    // A returning shot may start far beyond the arena. Enter the grid at its first boundary.
+    let entry = 0;
+    if (x < leftX || x > rightX) {
+        if (x < leftX ? dx <= 0 : dx >= 0) return false;
+        entry = ((x < leftX ? leftX : rightX) - x) / dx;
+    }
+    if (y < topY || y > bottomY) {
+        if (y < topY ? dy <= 0 : dy >= 0) return false;
+        const ty = ((y < topY ? topY : bottomY) - y) / dy;
+        if (ty > entry) entry = ty;
+    }
+    if (entry > 1) return false;
+    let col = Math.floor((x + dx * entry - leftX) / size), row = Math.floor((y + dy * entry - topY) / size);
+    if (entry && arena.shortcutAt(leftX + (col + .5) * size, topY + (row + .5) * size)) return true;
+    const endCol = Math.floor((bx - leftX) / size), endRow = Math.floor((by - topY) / size);
+    while (col !== endCol || row !== endRow) {
+        if (col < 0 && sx <= 0 || col >= cols && sx >= 0 || row < 0 && sy <= 0 || row >= rows && sy >= 0) break;
+        const tx = col === endCol ? Infinity : (leftX + (col + (sx > 0 ? 1 : 0)) * size - x) / dx;
+        const ty = row === endRow ? Infinity : (topY + (row + (sy > 0 ? 1 : 0)) * size - y) / dy;
+        if (tx <= ty) col += sx;
+        if (ty <= tx) row += sy;
+        if (arena.shortcutAt(leftX + (col + .5) * size, topY + (row + .5) * size)) return true;
+    }
+    return false;
+}
+
+/** Pay four times as much time inside terrain. Split on every entry and exit so thin walls also count. */
+export function drillFraction(game: GameServer, x: number, y: number, dx: number, dy: number): number {
+    const map = game.arena.walls, cuts: number[] = [1];
+    map?.appendCrossings(x, y, dx, dy, cuts);
+    for (const wall of game.entities.solidWalls) {
+        if (!wall.hash || !(wall.physicsData.values.flags & PhysicsFlags.isSolidWall)) continue;
+        const p = wall.positionData.values, { size, width } = wall.physicsData.values;
+        const enter = wayToBox(p.x, p.y, size, width, x, y, x + dx, y + dy);
+        if (enter < 1) cuts.push(enter, 1 - wayToBox(p.x, p.y, size, width, x + dx, y + dy, x, y));
+    }
+    let from = 0, time = 1;
+    for (const to of cuts.sort((a, b) => a - b)) {
+        if (to <= from) continue;
+        const mid = (from + to) / 2, mx = x + mid * dx, my = y + mid * dy;
+        const cost = map?.isWall(mx, my) || solidContact(game, mx, my, 0) ? 4 : 1;
+        if ((to - from) * cost >= time) return from + time / cost;
+        time -= (to - from) * cost;
+        from = to;
+    }
+    return 1;
 }
 
 /** The part of the way between two points, from 0 to 1, that is open: up to the first wall. */
@@ -110,6 +166,7 @@ export function resolveSolidWalls(entity: ObjectEntity, fromX: number, fromY: nu
         if (t < 1) {
             entity.positionData.x = fromX + (pos.x-fromX)*t;
             entity.positionData.y = fromY + (pos.y-fromY)*t;
+            (entity as { domeStopped?: boolean }).domeStopped = true;
             entity.destroy(false); // no ricochet, return leg, blast or secondary fire
             return true;
         }
@@ -159,7 +216,14 @@ function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, swe
     /** Slides along a wall; false once the contact has destroyed the entity. */
     const touch = (nx: number, ny: number, wallTeam: Entity | null) => {
         touched = true;
-        if (!preview) entity.onSolidWallContact(wallTeam, nx, ny);
+        if (!preview) {
+            // A program can release a payload or blink to the impact during this callback.
+            if (entity.isProgramShot) {
+                entity.positionData.x = x;
+                entity.positionData.y = y;
+            }
+            entity.onSolidWallContact(wallTeam, nx, ny);
+        }
         if (entity.deletionAnimation) {
             entity.positionData.x = x;
             entity.positionData.y = y;
@@ -172,10 +236,7 @@ function resolveContacts(entity: ObjectEntity, fromX: number, fromY: number, swe
         remainingX -= inward * nx;
         remainingY -= inward * ny;
         if (preview) return true;
-        const velocity = entity.velocity;
-        const normalSpeed = turned * Math.min(0, velocity.x * nx + velocity.y * ny);
-        velocity.x -= normalSpeed * nx;
-        velocity.y -= normalSpeed * ny;
+        entity.cancelInwardVelocity(nx, ny, entity.elasticity);
         return true;
     };
     do {

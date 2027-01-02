@@ -10,7 +10,7 @@ import { t, type MessageKey } from "../../i18n";
 import type { DiepNetClient } from "../../net/client";
 import type { WorldRenderer } from "../../render/world";
 import { requestZonesPack } from "../../render/zonesPack";
-import { el, setShown, setStyle, setText, toggleClass } from "../arena/dom";
+import { el, noFocus, setShown, setStyle, setText, toggleClass } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { ZONE_KEYS } from "../arena/settings";
 import { flyAlloyBadge, pulseBalance } from "../components/alloyFly";
@@ -27,6 +27,7 @@ import { TankDeck } from "./tankDeck";
 
 /** Connecting usually takes less; the line for it would only flash. */
 const CONNECTING_MS = 600;
+const QQ_GROUP_URL = "https://qun.qq.com/universal-share/share?ac=1&authKey=f7zU3FnWbZYb5gWP1zR27SGOOcr2HhJ5xYG3of8chrFIRrSXSPLzUcxRC8QD%2BLxD&busi_data=eyJncm91cENvZGUiOiI4Mzk0NzAxNzUiLCJ0b2tlbiI6IkUxd08yZ3JncTZibVUza1BBTmtoVm9LZVc1Nk9ud1pnMmwwbTErR20vL3QyQmoxQkI0aGZRWm9Ua2daOVFVbkQiLCJ1aW4iOiIzNDk5ODgwOTk3In0%3D&data=Yvycpcp84jw5l9v9aT_iYEWygEBzPCCb7wsZlDV2sOsNff_TmeLlkUAwT-9Um51gCuDyw0FRmkWPTsL3oUHtTQ&svctype=4&tempid=h5_group_info";
 const coOp = (mode: string) => {
     if (!mode.startsWith("expedition/")) return false;
     const id = mode.slice("expedition/".length) as ZoneId;
@@ -88,6 +89,7 @@ export class HomePage {
         this.essence,
     ]);
     private essenceShown: number | undefined;
+    private readonly qqGroup = el("a", "hm-corner hm-top-btn is-qq", { href: QQ_GROUP_URL, target: "_blank", rel: "noopener noreferrer", draggable: "false" }, [icon(SILHOUETTES.qq, "hm-sil")]);
     private readonly checkIn = el("span", "hm-corner-badge ol-thin");
     private readonly corners: Record<Corner, HTMLButtonElement>;
 
@@ -155,6 +157,7 @@ export class HomePage {
             bag: corner("bag", "inventory-open", SILHOUETTES.bag, "I", () => this.toggle("bag")),
             hangar: corner("hangar", "hangar-open", SILHOUETTES.wrench, "B", () => this.host.openHangar()),
             craft: corner("craft", "craft-open", SILHOUETTES.craft, "G", () => this.toggle("craft")),
+            etch: corner("etch", "etch-open", SILHOUETTES.etch, "", () => this.toggle("etch")),
             warp: corner("warp", "warp-open", SILHOUETTES.warp, "", () => this.openWarp()),
         };
 
@@ -176,11 +179,13 @@ export class HomePage {
                 this.corners.lore,
                 this.corners.book,
                 this.corners.shop,
+                this.qqGroup,
                 this.alloyPill,
                 this.essencePill,
             ]),
-            el("nav", "hm-bl", {}, [this.corners.bag, this.corners.hangar, this.corners.craft, this.corners.warp]),
+            el("nav", "hm-bl", {}, [this.corners.bag, this.corners.hangar, this.corners.craft, this.corners.etch, this.corners.warp]),
         ]);
+        noFocus(this.qqGroup);
         this.root.inert = true;
         this.layers = [this.toasts, this.count];
 
@@ -379,7 +384,7 @@ export class HomePage {
     private toggle(id: PanelId): void {
         if (openPanelId() === id) return closePanel();
         if (id !== "changelog" && !account) return;
-        if (account && !account.started && (id === "bag" || id === "craft" || id === "shop")) return openStarter();
+        if (account && !account.started && (id === "bag" || id === "craft" || id === "etch" || id === "shop")) return openStarter();
         this.host.openPanel(id);
         if (id === "shop") void this.collect();
     }
@@ -431,8 +436,10 @@ export class HomePage {
         setName(this.corners.account, t("account.title"));
         setName(this.corners.changelog, t("panel.changelog"));
         setName(this.corners.lore, t("panel.lore"));
+        setName(this.qqGroup, t("home.joinQQ"));
         setName(this.corners.bag, `${t("inventory.title")} (I)`);
         setName(this.corners.craft, `${t("panel.craft")} (G)`);
+        setName(this.corners.etch, t("etch.title"));
         setName(this.corners.hangar, `${t("home.openHangar")} (B)`);
         setName(this.corners.warp, t("warp.entry"));
         setName(this.corners.book, `${t("book.title")} (J)`);
@@ -468,7 +475,7 @@ export class HomePage {
     /** Draws the page and its ground. `covered` while something else is open over it. */
     private lastCoveredTickAt = -Infinity;
 
-    public update(ctx: CanvasRenderingContext2D, w: number, h: number, unit: number, dpr: number, now: number, covered: boolean): void {
+    public update(ctx: CanvasRenderingContext2D, w: number, h: number, unit: number, dpr: number, now: number, covered: boolean, hideBarrels = false): void {
         const { net, squad } = this;
         if (net.status === "disconnected") this.wantsPlay = false;
 
@@ -479,7 +486,7 @@ export class HomePage {
 
         // The middle of the page grows with the window, as long as the open squad panel still fits
         setStyle(this.root, "--k", Math.max(1, Math.min(1.45, unit / 13, h / 620, w / 900)).toFixed(3));
-        const moved = this.background.paint(ctx, zone, w, h, dpr, now, covered);
+        const moved = this.background.paint(ctx, zone, w, h, dpr, now, covered, hideBarrels);
         if (covered && !moved && !(coOp(gamemode) && squad.startsAt > 0) && now - this.lastCoveredTickAt < 250) {
             return;
         }
@@ -576,7 +583,7 @@ export class HomePage {
             this.essencePill.setAttribute("aria-label", label);
         }
         this.settings.setAttribute("aria-expanded", String(this.host.isSettingsOpen()));
-        for (const id of ["bag", "craft", "shop", "book", "lore", "account", "changelog"] as const) {
+        for (const id of ["bag", "craft", "etch", "shop", "book", "lore", "account", "changelog"] as const) {
             this.corners[id].setAttribute("aria-expanded", String(openPanelId() === id));
         }
         const due = this.checkInDue;

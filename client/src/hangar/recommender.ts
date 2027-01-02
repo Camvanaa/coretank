@@ -202,6 +202,7 @@ function getTalentPack(
     const hasFrontWire = weapons.some((w) => w.kind === "wiregun" && Math.abs(normalizeSignedAngleDeg(w.aim ?? 0)) <= 18);
 
     for (const w of weapons) {
+        if (w.kind === "etched") continue;
         if (w.kind === "spikes") hasSpikes = true;
         if (isFunctionPiece(w.kind)) continue;
         const fp = Math.max(1, weaponRarityFP(w.kind, w.rarity));
@@ -287,7 +288,7 @@ function buildCandidatePool(input: RecommendInput, core: CoreId, level: number, 
     const items: PoolItem[] = [];
 
     const pushItem = (def: WeaponDef, rarity: Rarity, capCount: number) => {
-        if (input.ban.has(def.id)) return;
+        if (def.id === "etched" || input.ban.has(def.id)) return;
         const rDef = def.rarities[rarity];
         if (!rDef || rDef.fp > maxFp) return;
         const isFunc = isFunctionPiece(def.id);
@@ -548,7 +549,7 @@ function layoutWeapons(
         for (let i = 0; i < placed.length; i++) {
             const w = placed[i];
             const def = WEAPON_BY_ID[w.kind];
-            if (!def || isFunctionPiece(w.kind) || def.mountType !== "barrel" || def.kind === "drone" || def.draw || def.crucible || def.laser) continue;
+            if (!def || w.kind === "etched" || isFunctionPiece(w.kind) || def.mountType !== "barrel" || def.kind === "drone" || def.draw || def.crucible || def.laser) continue;
             const list = byKind.get(w.kind) ?? [];
             list.push(i);
             byKind.set(w.kind, list);
@@ -706,6 +707,7 @@ function evaluateCandidate(
     let summonCount = 0;
 
     for (const w of weapons) {
+        if (w.kind === "etched") continue;
         const def = WEAPON_BY_ID[w.kind];
         if (!def) continue;
         const wKey = `${w.kind}:${w.rarity}`;

@@ -85,7 +85,7 @@ class Pounce extends Move {
             const followRange = this.reachFor(sight);
             const prey =
                 alive(this.target) &&
-                this.zone.targets.includes(this.target) &&
+                this.mob.foes.includes(this.target) &&
                 this.mob.visible(this.target, followRange) &&
                 this.mob.clearPath(this.origin, at(this.target))
                     ? this.target
@@ -171,12 +171,12 @@ class AcidLob extends Move {
                 if (elapsed >= air) {
                     if (mark.hash) mark.destroy(false);
                     if (!this.blocked(p, 0, true) && this.mob.clearPath(from, p)) {
-                        const targets = this.zone.targets;
+                        const targets = this.mob.foes;
                         const dmg = shot.getShieldThreatBase();
                         for (let j = targets.length - 1; j >= 0; j--) {
                             const tank = targets[j];
                             if (!struck.has(tank) && alive(tank) && distance(p, at(tank)) <= radius) {
-                                if (this.mob.blow(tank, dmg, p, 1, "acidant:acid")) struck.add(tank);
+                                if (this.mob.blow(tank, dmg, p, 1, "acidant:acid", "explosion")) struck.add(tank);
                             }
                         }
                         if (hasActiveDendroCores(this.zone.game)) {
@@ -270,7 +270,7 @@ class ThrowLeaf extends Move {
             shield.positionData.y = q.y;
             shield.positionData.angle = a;
 
-            const targets = this.zone.targets;
+            const targets = this.mob.foes;
             for (let i = targets.length - 1; i >= 0; i--) {
                 const tank = targets[i];
                 if (struck.has(tank) || !alive(tank)) continue;
@@ -367,14 +367,14 @@ class ColonyRally extends SuperSkill {
     protected override target() {
         const retal = this.reachFor(catalog.superSkills.retaliation);
         const rallied = (this.mob as WorkerAnt).alertedTank;
-        if (rallied && alive(rallied) && this.zone.targets.includes(rallied)) {
+        if (rallied && alive(rallied) && this.mob.foes.includes(rallied)) {
             return this.mob.nearest(retal, [rallied]);
         }
         if (
             this.lastFoe &&
             alive(this.lastFoe) &&
             this.now - this.lastFoeTick <= catalog.superSkills.memory &&
-            this.zone.targets.includes(this.lastFoe)
+            this.mob.foes.includes(this.lastFoe)
         ) {
             return this.mob.nearest(retal, [this.lastFoe]);
         }
@@ -385,7 +385,7 @@ class ColonyRally extends SuperSkill {
         const blastR = this.reachFor(this.spec.radius);
         let nearest = Infinity;
         const from = this.origin;
-        const targets = this.zone.targets;
+        const targets = this.mob.foes;
         for (let i = 0; i < targets.length; i++) {
             const d = distance(from, at(targets[i]));
             if (d < nearest) nearest = d;
@@ -521,7 +521,7 @@ class MandibleBlitz extends SuperSkill {
             }
             const r = this.reachFor(clampRadius);
             let nearest = Infinity;
-            const targets = this.zone.targets;
+            const targets = this.mob.foes;
             for (let i = 0; i < targets.length; i++) {
                 const d = distance(this.origin, at(targets[i]));
                 if (d < nearest) nearest = d;
@@ -575,7 +575,7 @@ class BroodEruption extends SuperSkill {
             this.lastFoe &&
             alive(this.lastFoe) &&
             this.now - this.lastFoeTick <= catalog.superSkills.memory &&
-            this.zone.targets.includes(this.lastFoe)
+            this.mob.foes.includes(this.lastFoe)
         ) {
             return this.mob.nearest(this.reachFor(catalog.superSkills.retaliation), [this.lastFoe]);
         }
@@ -586,7 +586,7 @@ class BroodEruption extends SuperSkill {
         const blastR = this.reachFor(this.spec.radius);
         let nearest = Infinity;
         const from = this.origin;
-        const targets = this.zone.targets;
+        const targets = this.mob.foes;
         for (let i = 0; i < targets.length; i++) {
             const d = distance(from, at(targets[i]));
             if (d < nearest) nearest = d;
@@ -676,12 +676,12 @@ class AcidDeluge extends SuperSkill {
                 if (elapsed >= air) {
                     if (mark.hash) mark.destroy(false);
                     if (!this.blocked(p, 0, true) && this.mob.clearPath(from, p)) {
-                        const targets = this.zone.targets;
+                        const targets = this.mob.foes;
                         const dmg = shot.getShieldThreatBase();
                         for (let j = targets.length - 1; j >= 0; j--) {
                             const tank = targets[j];
                             if (!struck.has(tank) && alive(tank) && distance(p, at(tank)) <= radius) {
-                                if (this.mob.blow(tank, dmg, p, 1, "acidant:deluge")) struck.add(tank);
+                                if (this.mob.blow(tank, dmg, p, 1, "acidant:deluge", "explosion")) struck.add(tank);
                             }
                         }
                         if (hasActiveDendroCores(this.zone.game)) {
@@ -822,7 +822,7 @@ class LeafCyclone extends SuperSkill {
                 disc.positionData.angle = a;
 
                 const hitSet = back ? struckBack : struckOut;
-                const targets = this.zone.targets;
+                const targets = this.mob.foes;
                 for (let j = targets.length - 1; j >= 0; j--) {
                     const tank = targets[j];
                     if (hitSet.has(tank) || !alive(tank)) continue;
@@ -913,7 +913,7 @@ class SubterraneanEruption extends SuperSkill {
             this.lastFoe &&
             alive(this.lastFoe) &&
             this.now - this.lastFoeTick <= catalog.superSkills.memory &&
-            this.zone.targets.includes(this.lastFoe)
+            this.mob.foes.includes(this.lastFoe)
         ) {
             return this.mob.nearest(this.retaliationRange, [this.lastFoe]);
         }

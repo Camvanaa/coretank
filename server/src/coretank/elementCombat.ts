@@ -27,7 +27,7 @@ import type LivingEntity from "../Entity/Live";
 import type TankBody from "../Entity/Tank/TankBody";
 import type GameServer from "../Game";
 import { spiralReactionBonus } from "../expedition/SpiralHooks";
-import { computeSettledDamage, type CombatActorRef } from "./damage";
+import { computeSettledDamage, type CombatActorRef, type HitKind } from "./damage";
 import {
     CORE_LIFETIME_TICKS,
     CORE_MAX_ACTIVE,
@@ -468,17 +468,16 @@ export function playerElementResistanceFactor(
     return elementTargetResistance(target, damageElement, source.getElementalPierce(), reaction);
 }
 
-/**
- * Elemental-only vulnerability multiplier (`1 + elementalVulnerability`) for non-physical elemental damage
- * (all 7 elements & elemental reactions, never physical).
- */
+/** Apply targeted weakening alongside the elemental multiplier, once the hit's element is known. */
 export function elementalVulnerabilityFactor(
     target: LivingEntity,
     damageElement: Element | null,
+    hit: HitKind | LivingEntity = "indirect",
 ): number {
-    if (damageElement === null) return 1;
+    const factor = 1 + (target.programCurses?.bonus(hit, damageElement) ?? 0);
+    if (damageElement === null) return factor;
     const bonus = target._effects?.summary.elementalVulnerability ?? 0;
-    return Number.isFinite(bonus) && bonus > 0 ? 1 + bonus : 1;
+    return Number.isFinite(bonus) && bonus > 0 ? (1 + bonus) * factor : factor;
 }
 
 /** Immediately strips any lingering elemental freeze immunity window on `target` (used when Frostbite lands). */
@@ -545,9 +544,13 @@ export function rollPhysicalCrit(
     const bonusChance = source.getBonusCritChance(target);
     if (level <= 0 && bonusChance <= 0) return 1;
     if (!isPhysicalCritEligible(source, target, isWeapon, isSkill)) return 1;
-    const chance = Math.min(1, Math.max(0, level * CRITICAL_CHANCE_PER_LEVEL + bonusChance));
-    const mult = 1 + Math.max(0.32, level * CRITICAL_DAMAGE_PER_LEVEL);
-    return rng() < chance ? mult : 1;
+    const rawChance = Math.max(0, level * CRITICAL_CHANCE_PER_LEVEL + bonusChance);
+    const critBonus = Math.max(0.32, level * CRITICAL_DAMAGE_PER_LEVEL);
+    if (rawChance > 1 && source.allowsOvercrit()) {
+        return 1 + critBonus * rawChance;
+    }
+    const chance = Math.min(1, rawChance);
+    return rng() < chance ? 1 + critBonus : 1;
 }
 
 function clampRarity(rarity: number): number {
@@ -1518,7 +1521,8 @@ function dealTransformativeDamage(
     const elemDmgMul = pveTarget && resistElement !== null
         ? 1 + resolveSourceElementalDamageBonus(source)
         : 1;
-    const elemVulnMul = elementalVulnerabilityFactor(target, damageElement);
+    const blast = reaction === "overload" || reaction === "bloom" || reaction === "burgeon" || reaction === "hyperbloom";
+    const elemVulnMul = elementalVulnerabilityFactor(target, damageElement, blast ? "explosion" : "indirect");
     const base = computeReactionBaseDamage(game, source, target);
     const bonus = safeSpiralReactionBonus(source.ownerTank);
     const rawDamage = base * effectiveFactor * (1 + bonus) * target.damageReduction * resistFactor * elemDmgMul * elemVulnMul;

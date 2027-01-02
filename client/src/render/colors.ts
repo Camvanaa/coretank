@@ -106,8 +106,12 @@ export class ColorPalette {
     /** The entry of a colour that has no id on the server. */
     public ofHex(hex: number): ColorEntry {
         const id = 0x1000000 + hex;
-        if (!this.entries.has(id)) this.entries.set(id, this.buildEntry(hex));
-        return this.get(id);
+        let entry = this.entries.get(id);
+        if (!entry) {
+            entry = this.buildEntry(hex);
+            this.entries.set(id, entry);
+        }
+        return entry;
     }
 
     public hexString(hex: number): string {

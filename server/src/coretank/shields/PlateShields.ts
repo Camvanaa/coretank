@@ -18,6 +18,12 @@ export interface PlateSpec {
 
 const TPS = 25;
 
+/** Program layers share the weapon interception pass but have their own mount lifetime. */
+export interface ProgramShield {
+    readonly arc?: EnergyArcShield;
+    syncPositions(): void;
+}
+
 /**
  * Each mounted plate has its own arc and durability. They go down with the other weapons when stowed.
  */
@@ -47,7 +53,12 @@ export class PlateShields extends ShieldGroupController {
     }
 
     public override getActiveShields(): readonly ShieldEntity[] {
-        return this.plates.flatMap(({ arc }) => arc.getActiveShields());
+        const shields = this.plates.flatMap(({ arc }) => arc.getActiveShields());
+        const layers = this.ownerTank.programShields;
+        if (layers) for (const { arc } of layers) {
+            if (arc?.entity?.isActive) shields.push(arc.entity);
+        }
+        return shields;
     }
 
     public override tick(nowTick: number, empActive: boolean): void {
@@ -59,6 +70,8 @@ export class PlateShields extends ShieldGroupController {
 
     public override syncPositions(): void {
         for (const { arc } of this.plates) arc.entity?.syncTransformToOwner();
+        const layers = this.ownerTank.programShields;
+        if (layers) for (const layer of layers) layer.syncPositions();
     }
 
     public override onOwnerDestroyed(): void {

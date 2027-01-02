@@ -20,6 +20,7 @@ export async function dispatch(
         case "guest": return store.guest();
         case "read": return { account: store.read(key) };
         case "squad": return { squad: store.squads.request(key, body as unknown as SquadRequest) };
+        case "spiral-ranks": return { ranks: store.spiralRanks(key) };
         case "check-in": return { account: store.checkIn(key) };
         case "starter": return { account: store.start(key, field("core")) };
         case "buy": return { account: store.buy(key, field("type"), field("item")) };
@@ -36,6 +37,15 @@ export async function dispatch(
         case "case-lock": return { account: store.caseLock(key, field("id"), body.locked) };
         case "case-dismantle": return store.caseDismantle(key, field("id"));
         case "case-history": return { history: store.caseHistory(key, body.caseId, body.limit) };
+        case "etch": return store.etch(key, body.count);
+        case "etch-reforge": return store.etchReforge(key, field("id"), body.count);
+        case "etch-reforge-pick": return store.etchReforgePick(key, field("id"), field("pick"), body.index);
+        case "etch-merge": return store.etchMerge(key, body.ids, body.batch);
+        case "etch-dismantle": return store.etchDismantle(key, body);
+        case "etch-lock": return store.etchLock(key, body);
+        case "inscribe": return store.inscribe(key, body);
+        case "program-save": return store.programSave(key, field("id"), body.program);
+        case "etch-history": return { history: store.etchHistory(key, body.limit) };
         case "save-loadout": return { account: store.saveLoadout(key, body) };
         case "active-loadout": return { account: store.chooseLoadout(key, body.id === null ? null : field("id")) };
         case "start-checkpoint": return { account: store.chooseCheckpoint(key, field("zone"), body.checkpoint) };

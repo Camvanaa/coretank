@@ -1,7 +1,9 @@
 import {
     ABILITY_CORE_INDEX_NONE,
     ChatChannel,
+    ChatFlags,
     ChatKind,
+    CIRCUITS,
     CORE_BY_ID,
     CORE_ID_BY_INDEX,
     EFFECTS_PACKET_FLAG_ENTITY_MASKS,
@@ -54,6 +56,7 @@ import {
     isSpiralRoom,
     type AbilityClientState,
     type DamageMeterClientState,
+    type ProgramBarrelState,
     type SelfEffectState,
     type TetherBeamState,
     type VisualEventItem,
@@ -86,99 +89,170 @@ export interface DecodeCallbacks {
 
 const sharedReader = new PacketReader();
 
-function decodeCreation(r: PacketReader, key: number, state: WorldState, tick: number, now: number): void {
-    // Read component jump table: (compId - at) ^ 1, terminated by byte 1 (delta = 0)
-    let mask = 0;
-    let at = -1;
-    while (true) {
-        const delta = r.vu() ^ 1;
-        if (delta === 0) break;
-        at += delta;
-        mask |= 1 << at;
+const DEATH_OP_F32 = new Float32Array(6);
+{
+    let op = 1 - 1 / 6;
+    for (let i = 0; i < 5; ++i) {
+        op -= 1 / 6;
+        if (op < 0) op = 0;
+        DEATH_OP_F32[i] = op;
     }
+    DEATH_OP_F32[5] = 0;
+}
+
+function applyMotionResiduals(ent: ClientEntity, pm: number, rx: number, ry: number, ra: number, now: number): void {
+    if (pm & 1) {
+        const dx = (ent.vx + rx) | 0;
+        ent.vx = dx;
+        ent.updateX((ent.x + dx) | 0, now);
+    }
+    if (pm & 2) {
+        const dy = (ent.vy + ry) | 0;
+        ent.vy = dy;
+        ent.updateY((ent.y + dy) | 0, now);
+    }
+    if (pm & 4) {
+        const da = (ent.va + ra) | 0;
+        ent.va = da;
+        const na = (ent.a + da) | 0;
+        ent.a = na;
+        ent.updateAngle(na / 64, now);
+    }
+}
+
+function decodeCreation(r: PacketReader, key: number, state: WorldState, tick: number, now: number): void {
+    // coretank/21 dense 11-bit component mask + 16-bit non-default presence mask.
+    const denseMask = r.vu();
+    const nonDef = r.vu();
+
+    const hasRelations = (denseMask & (1 << 0)) !== 0;
+    const hasBarrel = (denseMask & (1 << 1)) !== 0;
+    const hasPhysics = (denseMask & (1 << 2)) !== 0;
+    const hasHealth = (denseMask & (1 << 3)) !== 0;
+    const hasArena = (denseMask & (1 << 4)) !== 0;
+    const hasName = (denseMask & (1 << 5)) !== 0;
+    const hasCamera = (denseMask & (1 << 6)) !== 0;
+    const hasPosition = (denseMask & (1 << 7)) !== 0;
+    const hasStyle = (denseMask & (1 << 8)) !== 0;
+    const hasScore = (denseMask & (1 << 9)) !== 0;
+    const hasTeam = (denseMask & (1 << 10)) !== 0;
+
+    const mask =
+        (hasRelations ? ComponentBit.Relations : 0) |
+        (hasBarrel ? ComponentBit.Barrel : 0) |
+        (hasPhysics ? ComponentBit.Physics : 0) |
+        (hasHealth ? ComponentBit.Health : 0) |
+        (hasArena ? ComponentBit.Arena : 0) |
+        (hasName ? ComponentBit.Name : 0) |
+        (hasCamera ? ComponentBit.Camera : 0) |
+        (hasPosition ? ComponentBit.Position : 0) |
+        (hasStyle ? ComponentBit.Style : 0) |
+        (hasScore ? ComponentBit.Score : 0) |
+        (hasTeam ? ComponentBit.Team : 0);
 
     const ent = state.acquireEntity(key, mask, tick, now);
 
-    const hasRelations = (mask & ComponentBit.Relations) !== 0;
-    const hasBarrel = (mask & ComponentBit.Barrel) !== 0;
-    const hasPhysics = (mask & ComponentBit.Physics) !== 0;
-    const hasHealth = (mask & ComponentBit.Health) !== 0;
-    const hasArena = (mask & ComponentBit.Arena) !== 0;
-    const hasName = (mask & ComponentBit.Name) !== 0;
-    const hasCamera = (mask & ComponentBit.Camera) !== 0;
-    const hasPosition = (mask & ComponentBit.Position) !== 0;
-    const hasStyle = (mask & ComponentBit.Style) !== 0;
-    const hasScore = (mask & ComponentBit.Score) !== 0;
-    const hasTeam = (mask & ComponentBit.Team) !== 0;
-
-    // Exact field order matching diepcustom/src/Native/UpcreateCompiler.ts compileCreation
-    if (hasPosition) ent.y = r.vi();
-    if (hasPosition) ent.x = r.vi();
-    if (hasPosition) ent.angle = r.float64Precision();
-    if (hasPhysics) ent.size = r.float();
-    if (hasCamera) ent.playerKey = r.entid();
-    if (hasArena) ent.arenaFlags = r.vu();
-    if (hasStyle) ent.color = r.vu();
-    if (hasArena) for (let i = 0; i < 10; ++i) ent.scoreboardColors[i] = r.vu();
-    if (hasCamera) ent.killedBy = r.stringNT();
-    if (hasArena) ent.playersNeeded = r.vi();
-    if (hasPhysics) ent.sides = r.vu();
-    if (hasTeam) ent.teamFlags = r.vu();
-    if (hasHealth) ent.healthFlags = r.vu();
-    if (hasArena) for (let i = 0; i < 10; ++i) ent.scoreboardTanks[i] = r.vi();
-    if (hasCamera) ent.respawnLevel = r.vi();
-    if (hasCamera) ent.levelbarProgress = r.float();
-    if (hasCamera) ent.spawnTick = r.vi();
-    if (hasPhysics) ent.absorbtionFactor = r.float();
-    if (hasArena) ent.leaderX = r.float();
-    if (hasHealth) ent.maxHealth = r.float();
-    if (hasStyle) ent.styleFlags = r.vu();
-    if (hasBarrel) ent.trapezoidDirection = r.float();
-    if (hasPosition) ent.posFlags = r.vu();
-    if (hasArena) for (let i = 0; i < 10; ++i) ent.scoreboardNames[i] = r.stringNT();
-    if (hasCamera) ent.cameraScore = r.float();
-    if (hasTeam) ent.mothershipY = r.float();
-    if (hasArena) for (let i = 0; i < 10; ++i) ent.scoreboardSuffixes[i] = r.stringNT();
-    if (hasName) ent.nameFlags = r.vu();
-    if (hasCamera) ent.movementSpeed = r.float();
-    if (hasArena) ent.leaderY = r.float();
-    if (hasArena) ent.bottomY = r.float();
-    if (hasRelations) ent.teamKey = r.entid();
-    if (hasCamera) ent.level = r.vi();
-    if (hasTeam) ent.teamColor = r.vu();
-    if (hasCamera) ent.fov = r.float();
-    if (hasCamera) for (let i = 0; i < 8; ++i) ent.statLimits[i] = r.vi();
-    if (hasArena) ent.leftX = r.float();
-    if (hasArena) for (let i = 0; i < 10; ++i) ent.scoreboardScores[i] = r.float();
-    if (hasCamera) for (let i = 0; i < 8; ++i) ent.statLevels[i] = r.vi();
-    if (hasCamera) ent.tankOverride = r.stringNT();
-    if (hasCamera) ent.tank = r.vi();
-    if (hasStyle) ent.borderWidth = r.float64Precision();
-    if (hasCamera) ent.deathTick = r.vi();
-    if (hasPhysics) ent.width = r.float();
-    if (hasCamera) ent.statsAvailable = r.vi();
-    if (hasBarrel) ent.barrelFlags = r.vu();
-    if (hasCamera) ent.levelbarMax = r.float();
-    if (hasName) ent.name = r.stringNT();
-    if (hasRelations) ent.ownerKey = r.entid();
-    if (hasHealth) ent.health = r.float();
-    if (hasCamera) ent.cameraY = r.float();
-    if (hasStyle) ent.opacity = r.float();
-    if (hasBarrel) ent.reloadTime = r.float();
-    if (hasCamera) for (let i = 0; i < 8; ++i) ent.statNames[i] = r.stringNT();
-    if (hasCamera) ent.cameraX = r.float();
-    if (hasTeam) ent.mothershipX = r.float();
-    if (hasCamera) ent.unusedClientId = r.vu();
-    if (hasRelations) ent.parentKey = r.entid();
-    if (hasStyle) ent.zIndex = r.vu();
-    if (hasCamera) ent.cameraFlags = r.vu();
-    if (hasArena) ent.rightX = r.float();
-    if (hasPhysics) ent.pushFactor = r.float();
-    if (hasPhysics) ent.physFlags = r.vu();
-    if (hasArena) ent.scoreboardAmount = r.vu();
-    if (hasArena) ent.ticksUntilStart = r.float();
-    if (hasArena) ent.topY = r.float();
-    if (hasScore) ent.score = r.float();
+    if (hasPosition) {
+        ent.x = r.vi();
+        ent.y = r.vi();
+        const a = r.vi();
+        ent.a = a;
+        ent.angle = a / 64;
+        if (nonDef & (1 << 0)) ent.posFlags = r.vu();
+    }
+    if (hasPhysics) {
+        ent.size = r.float();
+        ent.sides = r.vu();
+        if (nonDef & (1 << 1)) ent.width = r.float();
+        if (nonDef & (1 << 2)) ent.absorbtionFactor = r.float();
+        if (nonDef & (1 << 3)) ent.pushFactor = r.float();
+        if (nonDef & (1 << 4)) ent.physFlags = r.vu();
+    }
+    if (hasStyle) {
+        ent.color = r.vu();
+        ent.styleFlags = r.vu();
+        ent.zIndex = r.vu();
+        if (nonDef & (1 << 5)) ent.borderWidth = r.float64Precision();
+        if (nonDef & (1 << 6)) ent.opacity = r.float();
+    }
+    if (hasHealth) {
+        ent.maxHealth = r.float();
+        ent.health = (nonDef & (1 << 7)) ? r.float() : ent.maxHealth;
+        if (nonDef & (1 << 8)) ent.healthFlags = r.vu();
+    }
+    if (hasRelations) {
+        if (nonDef & (1 << 9)) ent.parentKey = r.entid();
+        if (nonDef & (1 << 10)) ent.ownerKey = r.entid();
+        if (nonDef & (1 << 11)) ent.teamKey = r.entid();
+    }
+    if (hasBarrel) {
+        ent.reloadTime = r.float();
+        if (nonDef & (1 << 12)) ent.trapezoidDirection = r.float();
+        if (nonDef & (1 << 13)) ent.barrelFlags = r.vu();
+    }
+    if (hasName) {
+        if (nonDef & (1 << 14)) ent.nameFlags = r.vu();
+        if (nonDef & (1 << 15)) ent.name = r.stringNT();
+    }
+    if (hasScore) {
+        ent.score = r.float();
+    }
+    if (hasTeam) {
+        ent.teamFlags = r.vu();
+        ent.teamColor = r.vu();
+        ent.mothershipX = r.float();
+        ent.mothershipY = r.float();
+    }
+    if (hasArena) {
+        ent.arenaFlags = r.vu();
+        ent.playersNeeded = r.vi();
+        ent.leftX = r.float();
+        ent.topY = r.float();
+        ent.rightX = r.float();
+        ent.bottomY = r.float();
+        ent.leaderX = r.float();
+        ent.leaderY = r.float();
+        ent.ticksUntilStart = r.float();
+        ent.scoreboardAmount = r.vu();
+        const sbMask = r.vu();
+        for (let i = 0; i < 10; ++i) {
+            if (sbMask & (1 << i)) {
+                ent.scoreboardColors[i] = r.vu();
+                ent.scoreboardTanks[i] = r.vi();
+                ent.scoreboardNames[i] = r.stringNT();
+                ent.scoreboardSuffixes[i] = r.stringNT();
+                ent.scoreboardScores[i] = r.float();
+            }
+        }
+    }
+    if (hasCamera) {
+        ent.playerKey = r.entid();
+        ent.cameraFlags = r.vu();
+        ent.fov = r.float();
+        ent.level = r.vi();
+        ent.tank = r.vi();
+        ent.levelbarProgress = r.float();
+        ent.levelbarMax = r.float();
+        ent.statsAvailable = r.vi();
+        ent.cameraX = r.float();
+        ent.cameraY = r.float();
+        ent.cameraScore = r.float();
+        ent.respawnLevel = r.vi();
+        ent.killedBy = r.stringNT();
+        ent.spawnTick = r.vi();
+        ent.deathTick = r.vi();
+        ent.tankOverride = r.stringNT();
+        ent.movementSpeed = r.float();
+        ent.unusedClientId = r.vu();
+        const statMask = r.u8();
+        for (let i = 0; i < 8; ++i) {
+            if (statMask & (1 << i)) {
+                ent.statLimits[i] = r.vi();
+                ent.statLevels[i] = r.vi();
+                ent.statNames[i] = r.stringNT();
+            }
+        }
+    }
 
     ent.initInterp(now);
 }
@@ -527,46 +601,121 @@ export function decodePacket(
             state.tick = tick;
 
             const deleteCount = r.vu();
+            let prevDelSlot = state.entityList.length;
             for (let i = 0; i < deleteCount; ++i) {
-                const key = r.entid();
-                if (key !== 0) state.deleteEntity(key);
+                const delSlot = prevDelSlot - 1 - r.vu();
+                prevDelSlot = delSlot;
+                const ent = state.entityList[delSlot];
+                if (!ent) throw new Error(`Invalid delete slot ${delSlot}`);
+                state.deleteEntity(ent.key);
             }
 
-            const upcreateCount = r.vu();
-            let tagged = 0, slot = -1;
-            for (let i = 0; i < upcreateCount; ++i) {
-                let key = i < tagged ? 0 : r.entid();
-                if (!i && !key) {
-                    tagged = r.vu();
-                    if (!tagged || tagged > upcreateCount) throw Error('Invalid update prefix');
-                }
-                if (i < tagged) {
-                    const tag = r.vu();
-                    if (tag) {
-                        slot += 1 + ((tag >>> 4) ^ -((tag >>> 3) & 1));
-                        const ent = state.entityList[slot];
-                        if (!ent || !(tag & 7)) throw Error(`Invalid motion slot ${slot}`);
-                        ent.lastUpdatedTick = tick;
-                        if (tag & 1) ent.updateX((ent.x + r.vi()) | 0, now);
-                        if (tag & 2) ent.updateY((ent.y + r.vi()) | 0, now);
-                        if (tag & 4) ent.updateAngle(((ent.angle * 64 + r.vi()) | 0) / 64, now);
-                        continue;
+            const updCount = r.vu();
+            let slot = -1;
+            for (let i = 0; i < updCount; ++i) {
+                const tag = r.u8();
+                if (tag < 0x7e) {
+                    const gap = (tag / 9) | 0;
+                    const rem = tag - gap * 9;
+                    const rx = ((rem / 3) | 0) - 1;
+                    const ry = (rem % 3) - 1;
+                    slot += 1 + gap;
+                    const ent = state.entityList[slot];
+                    if (!ent) throw new Error(`Invalid motion slot ${slot}`);
+                    ent.lastUpdatedTick = tick;
+                    applyMotionResiduals(ent, 3, rx, ry, 0, now);
+                } else if (tag === 0x7e) {
+                    const packed = r.vu();
+                    const gap = 14 + ((packed / 9) | 0);
+                    const rem = packed % 9;
+                    const rx = ((rem / 3) | 0) - 1;
+                    const ry = (rem % 3) - 1;
+                    slot += 1 + gap;
+                    const ent = state.entityList[slot];
+                    if (!ent) throw new Error(`Invalid motion slot ${slot}`);
+                    ent.lastUpdatedTick = tick;
+                    applyMotionResiduals(ent, 3, rx, ry, 0, now);
+                } else if (tag === 0x7f) {
+                    const packed = r.vu();
+                    const gap = (packed / 18) | 0;
+                    const rem = packed - gap * 18;
+                    const hasRa = rem & 1;
+                    const xy = rem >>> 1;
+                    const rx = ((xy / 3) | 0) - 1;
+                    const ry = (xy % 3) - 1;
+                    const ra = hasRa ? r.vi() : 0;
+                    slot += 1 + gap;
+                    const ent = state.entityList[slot];
+                    if (!ent) throw new Error(`Invalid motion slot ${slot}`);
+                    ent.lastUpdatedTick = tick;
+                    applyMotionResiduals(ent, 7, rx, ry, ra, now);
+                } else if (tag < 0xe0) {
+                    const sub = tag - 0x80;
+                    const gapCode = sub >>> 3;
+                    const mode = sub & 7;
+                    const gap = gapCode < 11 ? gapCode : 11 + r.vu();
+                    slot += 1 + gap;
+                    const ent = state.entityList[slot];
+                    if (!ent) throw new Error(`Invalid motion slot ${slot}`);
+                    ent.lastUpdatedTick = tick;
+                    if (mode === 0) {
+                        applyMotionResiduals(ent, 4, 0, 0, 0, now);
+                    } else {
+                        const rx = (mode & 1) ? r.vi() : 0;
+                        const ry = (mode & 2) ? r.vi() : 0;
+                        const ra = (mode & 4) ? r.vi() : 0;
+                        applyMotionResiduals(ent, mode, rx, ry, ra, now);
                     }
-                    key = r.entid();
-                }
-                const isCreate = r.u8();
-                if (isCreate === 1) {
-                    decodeCreation(r, key, state, tick, now);
+                } else if (tag < 0xef) {
+                    const gap = tag < 0xee ? tag - 0xe0 : 14 + r.vu();
+                    slot += 1 + gap;
+                    const ent = state.entityList[slot];
+                    if (!ent) throw new Error(`Invalid update slot ${slot}`);
+                    decodeUpdate(r, ent, tick, now);
+                } else if (tag < 0xfe) {
+                    const gap = tag < 0xfd ? tag - 0xef : 14 + r.vu();
+                    slot += 1 + gap;
+                    const ent = state.entityList[slot];
+                    if (!ent) throw new Error(`Invalid update slot ${slot}`);
+                    const pm = r.u8();
+                    const rx = (pm & 1) ? r.vi() : 0;
+                    const ry = (pm & 2) ? r.vi() : 0;
+                    const ra = (pm & 4) ? r.vi() : 0;
+                    applyMotionResiduals(ent, pm, rx, ry, ra, now);
+                    decodeUpdate(r, ent, tick, now);
+                } else if (tag === 0xfe) {
+                    const packed = r.vu();
+                    const gap = packed >>> 3;
+                    const opIdx = packed & 7;
+                    if (opIdx >= DEATH_OP_F32.length) throw new Error(`Invalid fade step ${opIdx}`);
+                    slot += 1 + gap;
+                    const ent = state.entityList[slot];
+                    if (!ent) throw new Error(`Invalid fade slot ${slot}`);
+                    ent.lastUpdatedTick = tick;
+                    const posCode = r.u8();
+                    if (posCode < 9) {
+                        const rx = ((posCode / 3) | 0) - 1;
+                        const ry = (posCode % 3) - 1;
+                        applyMotionResiduals(ent, 3, rx, ry, 0, now);
+                    } else {
+                        const pm = posCode - 9;
+                        const rx = (pm & 1) ? r.vi() : 0;
+                        const ry = (pm & 2) ? r.vi() : 0;
+                        const ra = (pm & 4) ? r.vi() : 0;
+                        if (pm !== 0) applyMotionResiduals(ent, pm, rx, ry, ra, now);
+                    }
+                    ent.updateSize(Math.fround(ent.size * 1.1), now);
+                    ent.updateOpacity(DEATH_OP_F32[opIdx], now);
                 } else {
-                    const isUpdate = r.u8();
-                    if (isUpdate === 1) {
-                        const ent = state.entities.get(key);
-                        if (!ent) {
-                            throw new Error(`Update for missing entity key=${key} (id=${key & 0xffff})`);
-                        }
-                        decodeUpdate(r, ent, tick, now);
-                    }
+                    throw new Error(`Invalid update tag 0x${tag.toString(16)}`);
                 }
+            }
+
+            const createCount = r.vu();
+            for (let i = 0; i < createCount; ++i) {
+                const key = r.entid();
+                if (key === 0) throw new Error("Invalid creation entity key 0");
+                decodeCreation(r, key, state, tick, now);
             }
 
             if (typeof performance !== "undefined") {
@@ -574,6 +723,7 @@ export function decodePacket(
             }
             if (previousPlayer !== state.camera?.playerKey || !state.isAlive()) {
                 state.dash = null;
+                state.programHud = null;
                 state.dashPress = undefined;
                 state.kitDashPress = undefined;
             }
@@ -593,6 +743,9 @@ export function decodePacket(
             const id = r.stringNT();
             if (callbacks?.onCommandReply && id.startsWith("cmd-callback")) {
                 callbacks.onCommandReply(text, color);
+            } else if (id === SERVER_NOTIFICATION_IDS.WHISPER_RESULT) {
+                const formatted = callbacks?.formatNotification?.(id, text) ?? text;
+                if (formatted) state.pushLocalLine(formatted, "error", now);
             } else if (SANDBOX_COMMAND_NOTIFICATION_IDS.has(id) || id === SERVER_NOTIFICATION_IDS.CHAT_MUTE_RESULT ||
                 id === SERVER_NOTIFICATION_IDS.GIVE_RESULT || id === SERVER_NOTIFICATION_IDS.COMMAND_ERROR) {
                 const formatted = callbacks?.formatNotification?.(id, text) ?? text;
@@ -694,6 +847,24 @@ export function decodePacket(
         }
         case ClientBound.PlayerCount: {
             state.globalPlayerCount = r.vu();
+            break;
+        }
+        case ClientBound.ProgramHud: {
+            const flags = r.u8(), count = flags & 0x7f;
+            if (!count) {
+                state.programHud = null;
+                break;
+            }
+            const merit = r.vu(), barrels: ProgramBarrelState[] = [];
+            for (let i = 0; i < count; i++) {
+                const weaponIndex = r.u8(), quality = r.u8() as ProgramBarrelState["quality"];
+                const mana = r.vi(), manaMax = r.vu(), manaRegen = r.vu() / 100, framesPerSecond = r.vu() / 100;
+                const delay = r.vu(), recharge = r.vu(), waitTotal = r.vu();
+                const uses = [];
+                for (let j = r.vu(); j > 0; j--) uses.push({ circuit: CIRCUITS[r.vu()], remaining: r.vu() });
+                barrels.push({ weaponIndex, quality, mana, manaMax, manaRegen, framesPerSecond, delay, recharge, waitTotal, uses });
+            }
+            state.programHud = { receivedAtMs: now, merit, usesMerit: !!(flags & 0x80), barrels };
             break;
         }
         case ClientBound.DashState: {
@@ -868,6 +1039,7 @@ export function decodePacket(
                     const w: { kind: WeaponId; rarity: Rarity; mount?: number; aim?: number } = {
                         kind: kindRaw as WeaponId,
                         rarity,
+                        ...(kindRaw === "etched" ? { etchCode: flags >>> 2 } : {}),
                     };
                     if (mount !== undefined) w.mount = mount;
                     if (aim !== undefined) w.aim = aim;
@@ -944,13 +1116,18 @@ export function decodePacket(
             state.pvpRewards.push(JSON.parse(r.stringNT()));
             break;
         case ClientBound.SuperEvent: {
-            let news: import("../../../shared/src/expedition").SuperEvent;
+            let news: import("../../../shared/src/expedition").SuperEvent | { type: "eye"; marks: { x: number; y: number }[] };
             try {
                 news = JSON.parse(r.stringNT());
             } catch {
                 break;
             }
             if (!news || typeof news !== "object") break;
+            if (news.type === "eye") {
+                state.eyeMarkers = Array.isArray(news.marks) ? news.marks.filter(m => m && Number.isFinite(m.x) && Number.isFinite(m.y)) : [];
+                state.eyeVersion++;
+                break;
+            }
             if (news.type === "craft") {
                 if (
                     typeof news.name === "string" &&
@@ -1086,17 +1263,61 @@ export function decodePacket(
         }
         case ClientBound.ChatMessage: {
             const channel = r.u8();
-            if (channel !== ChatChannel.Room && channel !== ChatChannel.Squad && channel !== ChatChannel.World) break;
+            if (
+                channel !== ChatChannel.Room &&
+                channel !== ChatChannel.Squad &&
+                channel !== ChatChannel.World &&
+                channel !== ChatChannel.Whisper
+            ) break;
             const name = r.stringNT();
-            r.u8(); // Reserved
+            const flags = r.u8();
             const anchor = r.u32();
             const kind = r.u8();
+            if (channel === ChatChannel.Whisper) {
+                if (kind !== ChatKind.Text) break;
+                const text = r.stringNT();
+                const outgoing = (flags & ChatFlags.Outgoing) !== 0;
+                state.chatMessages.push({
+                    channel,
+                    name,
+                    anchor: 0,
+                    flags,
+                    kind,
+                    text,
+                    receivedAtMs: now,
+                    ...(outgoing && { outgoing: true }),
+                });
+                if (state.chatMessages.length > 50) state.chatMessages.shift();
+                break;
+            }
             if (kind !== ChatKind.Text && kind !== ChatKind.Phrase) break;
             const content = kind === ChatKind.Text
                 ? { kind, text: r.stringNT() } as const
                 : { kind, phraseId: r.u8() } as const;
-            state.chatMessages.push({ channel, name, anchor, ...content, receivedAtMs: now });
+            state.chatMessages.push({ channel, name, anchor, flags, ...content, receivedAtMs: now });
             if (state.chatMessages.length > 50) state.chatMessages.shift();
+            break;
+        }
+        case ClientBound.ChatPeers: {
+            let parsed: unknown;
+            try { parsed = JSON.parse(r.stringNT()); } catch { break; }
+            if (!parsed || typeof parsed !== "object") break;
+            const obj = parsed as { room?: unknown; other?: unknown };
+            const room = Array.isArray(obj.room)
+                ? obj.room.filter((n): n is string => typeof n === "string" && n.length > 0)
+                : [];
+            const other = Array.isArray(obj.other)
+                ? obj.other
+                    .filter((o): o is { name: string; zone: string } =>
+                        Boolean(o) && typeof o === "object" &&
+                        typeof (o as { name?: unknown }).name === "string" &&
+                        (o as { name: string }).name.length > 0 &&
+                        typeof (o as { zone?: unknown }).zone === "string"
+                    )
+                    .map((o) => ({ name: o.name, zone: o.zone }))
+                : [];
+            state.chatPeers = { room, other };
+            state.chatPeersRevision++;
             break;
         }
         case ClientBound.DamageMeter: {
@@ -1162,6 +1383,31 @@ export function decodePacket(
         }
         case CLIENT_BOUND_ELEMENTS: {
             decodeElementPacket(r.stringNT(), state, now);
+            break;
+        }
+        case ClientBound.Batch: {
+            let at = 1;
+            const end = bytes.byteLength;
+            while (at < end) {
+                let len = 0;
+                let shift = 0;
+                let done = false;
+                while (at < end) {
+                    const b = bytes[at++];
+                    len |= (b & 0x7f) << shift;
+                    if ((b & 0x80) === 0) {
+                        done = true;
+                        break;
+                    }
+                    shift += 7;
+                    if (shift > 28) break;
+                }
+                if (!done || len <= 0 || at + len > end) {
+                    throw new Error("Malformed batch frame");
+                }
+                decodePacket(bytes.subarray(at, at + len), state, now, callbacks);
+                at += len;
+            }
             break;
         }
         case ClientBound.InvalidParty:

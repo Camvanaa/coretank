@@ -4,6 +4,8 @@ import type { EXPEDITION } from "./catalog/expedition";
 /** What the squad service and the home page agreed on for #112. The rules are in docs/plan/12-expedition.md. */
 export const SQUAD = {
     size: 4,
+    /** Maximum difference between two accounts' highest core levels when grouping up. */
+    levelDiff: 20,
     /** From "everyone is ready" or "start now" until all pages enter together. */
     countdownMs: 3000,
     /** A member whose page has not been heard of for this long leaves by himself. */
@@ -48,7 +50,7 @@ export type SquadRequest =
     | { action: "open"; open: boolean }
     | { action: "kick"; id: string };
 
-export type SquadError = "squadInvalid" | "squadFull" | "squadNone" | "squadAway" | "squadSoloZone" | "firstforgeLocked" | "insideOnly";
+export type SquadError = "squadInvalid" | "squadFull" | "squadLevel" | "squadNone" | "squadAway" | "squadSoloZone" | "firstforgeLocked" | "insideOnly";
 
 /** An invitation shown to a player in a zone. */
 export interface SquadInvite {
@@ -57,6 +59,8 @@ export interface SquadInvite {
     from: string;
     members: number;
     leftMs: number;
+    /** Inviter's zone, populated when inviting across co-op zones. */
+    zone?: SquadZone;
 }
 
 /**
@@ -71,15 +75,27 @@ export type SquadInviteOutcome =
     /** The invited player has a squad. */
     | "inSquad"
     | "full"
+    /** The two accounts differ by more than SQUAD.levelDiff levels. */
+    | "level"
     /** The squad has already asked him, or he declined less than a minute ago. */
     | "wait"
     /** One of the two has left the zone, or the tank is no longer there. */
-    | "gone";
+    | "gone"
+    /** Target name was not found or is offline. */
+    | "missing"
+    /** Multiple online players share the target name. */
+    | "ambiguous"
+    /** Player tried to invite themselves. */
+    | "self"
+    /** Target is not in a co-op Expedition zone (e.g. Colosseum, Sandbox, or Deep Spiral). */
+    | "wrongMode";
 
 export interface SquadInviteResult {
     /** Name of the other player, empty if there is none. */
     name: string;
     outcome: SquadInviteOutcome;
+    /** Present when initiated by chat command name lookup so chat displays private feedback. */
+    byName?: true;
 }
 
 /** JSON of ClientBound.SquadInvite: the invitation to show now (null takes it away), or a result. */

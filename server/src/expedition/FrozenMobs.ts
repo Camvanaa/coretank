@@ -169,9 +169,9 @@ class SeaMine extends FrozenMob {
             this.lit = new MineLight(this,tick+fuse+1);
         }
         const p = at(this), age = tick-this.since;
-        if (this.warned && (!alive(this.warned) || !this.zone.targets.includes(this.warned))) this.endWarning();
+        if (this.warned && (!alive(this.warned) || !this.foes.includes(this.warned))) this.endWarning();
         this.lit.follow(p);
-        const touch = this.zone.targets.some(t=>alive(t) && !t.isPhased() && distance(p,at(t))<=this.physicsData.size+t.physicsData.size+catalog.contact.gap && this.clearPath(p,at(t)));
+        const touch = this.foes.some(t=>alive(t) && !t.isPhased() && distance(p,at(t))<=this.physicsData.size+t.physicsData.size+catalog.contact.gap && this.clearPath(p,at(t)));
         if (age>=fuse || age>=warn && touch) {
             if (!this.skill) {
                 this.clearRepairShield();
@@ -190,14 +190,15 @@ class SeaMine extends FrozenMob {
         const { hit,mobs } = rules.seamine, radius = this.reachFor(rules.seamine.radius), scale = catalog.damage[this.rarity];
         this.game.emitVisualEvent({ kind:VisualEventKind.ShellBurst,x:p.x,y:p.y,radius,color:0x89d8ff,durationMs:360 });
         const struck = new WeakSet<LivingEntity>();
-        for (const tank of this.zone.targets.slice()) {
-            if (distance(p,at(tank))<=radius && this.blow(tank,hit*scale,p)) struck.add(tank);
+        for (const tank of this.foes.slice()) {
+            if (distance(p,at(tank))<=radius && this.blow(tank,hit*scale,p,1,undefined,"explosion")) struck.add(tank);
         }
         for (const unit of livingInCircle(this.game,p.x,p.y,radius,u=>u instanceof Mob && u!==this && !u.isProjectile())) {
             if (!alive(unit) || !this.clearPath(p,at(unit))) continue;
             const { finalDamage,preMitigationDamage } = computeSettledDamage({
                 rawDamage:mobs*scale,attackerDamageBoost:0,attackerSuppression:this._effects?.summary.suppression ?? 0,
                 targetVulnerability:unit._effects?.summary.vulnerability ?? 0,targetDefensePoints:0,targetForcefieldReduction:0,
+                extraVulnerability:unit.programCurses?.bonus("explosion"),
             });
             unit.receiveDamage(this,finalDamage,{preMitigationDamage});
         }

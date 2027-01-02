@@ -3,8 +3,11 @@ import { PortalTravel } from "../../hud/portalTravel";
 import { SpiralHud } from "../../hud/spiral";
 import { DeathWaypointPicker, deathRespawnState, homecomingMates } from "../../hud/waypoints";
 import {
+    closeFieldGear,
+    fieldGear,
     fieldLoadout,
     isAtCheckpoint,
+    isFieldGearOpen,
     onEditWeapons,
     onFieldGearChange,
     refreshFieldGearLocale,
@@ -12,8 +15,10 @@ import {
 import type { CoreUnit } from "../../../../shared/src/account";
 import { account, adoptUnit, creditPvpReward, refreshAccount, submit } from "../../account";
 import { HomePage } from "../home/homePage";
-import { isModalOpen, onOverlayChange } from "../overlay";
-import { closePanel, openPanel, openPanelId, refreshPanelLocale, syncPanel, type BookTab, type PanelId } from "../panels";
+import { closeAllOverlays, isModalOpen, onOverlayChange } from "../overlay";
+import { captureOpenPanelState, closePanel, openPanel, openPanelId, refreshPanelLocale, syncPanel, type BookTab, type EtchTab, type ForgeTab, type PanelId } from "../panels";
+import { closeProgramEditor, isProgramEditorOpen, openProgramEditor } from "../panels/programEditor";
+import { reloadMultiplierForTalents } from "../../program/helpers";
 import { closeStarter, openStarter, refreshStarterLocale } from "../panels/starter";
 import {
     closeWarpOverlay,
@@ -25,13 +30,14 @@ import {
 import { BarFill } from "../components/bar";
 import { syncReducedMotion } from "../components/alloyFly";
 import { rarityTextColor } from "../components/barrelCell";
+import { refitAllCellLabels } from "../components/cellLabel";
 import { LoadoutRows } from "../components/loadoutRows";
 import { setUiRenderContext } from "../components/renderContext";
 import { installKeywordPopover } from "../components/keywordText";
 import { createRewardPill } from "../components/rewardPill";
 import { ECONOMY, RARITIES, xpToNext, type CoreId } from "../../../../shared/src";
 import { EXPEDITION, parentZone } from "../../../../shared/src/catalog/expedition";
-import { drawDungeonMinimap } from "../../hud/dungeonMap";
+import { drawDungeonMinimap, pyramidExploration } from "../../hud/dungeonMap";
 import { canvasRecoveryCount, trackCanvas } from "../../render/canvasGuard";
 import {
     bountyBarState,
@@ -53,10 +59,11 @@ import {
     type LoadoutWeapon,
 } from "../../../../shared/src";
 import { ActiveLoadoutSync } from "../../hangar/activeLoadout";
-import { HangarOverlay } from "../../hangar/hangarOverlay";
-import type { LoadoutStore } from "../../hangar/store";
+import { HangarOverlay, type HangarReturnState } from "../../hangar/hangarOverlay";
+import { loadoutToPreviewBuild, type LoadoutStore } from "../../hangar/store";
 import { AbilityHud } from "../../hud/abilityHud";
 import { DashHud } from "../../hud/dashHud";
+import { ProgramHud } from "../../hud/programHud";
 import { DamageMeterPanel } from "../../hud/damageMeterPanel";
 import { EffectsBar } from "../../hud/effectsBar";
 import { RoomChat } from "../../hud/roomChat";
@@ -90,7 +97,7 @@ import { TankSpriteCache, type TankPreviewSource } from "../../render/geometry";
 import type { WorldRenderer } from "../../render/world";
 import { el, formatDuration, formatNumber, formatScoreShort, noFocus, setShown, setStyle, setText, shade, toggleClass } from "./dom";
 import { ArenaPanels } from "./panels";
-import { type Convars, PHRASES_KEY, TOGGLES, formatKeyCode, loadPrefs } from "./settings";
+import { type Convars, PHRASES_KEY, TOGGLES, formatKeyCode, loadPrefs, savePrefs } from "./settings";
 import { TankCanvas } from "./tankCanvas";
 
 type Screen = "lobby" | "game" | "death" | "wait";
@@ -155,6 +162,7 @@ export class ArenaHud {
     private readonly player: HTMLElement;
     private readonly abilityHud: AbilityHud;
     private readonly dashHud: DashHud;
+    private programHud: ProgramHud | null = null;
     private readonly effectsBar: EffectsBar;
     private readonly sandboxAnchor = document.createComment("sandbox-ui");
     private sandboxToolbar: SandboxToolbarApi | null = null;
@@ -226,6 +234,13 @@ export class ArenaHud {
     private lastPerfCompact = false;
     private lastPerfMode = -1;
     private lastPerfRec = 0;
+    private lastPerfH = 0;
+    private lastPerfClear = 0;
+    private lastPerfLift = 0;
+    private lastPerfShrinkAt = 0;
+    private lastPerfLayoutKey = "";
+    private lastTuningClear = 0;
+    private lastTuningMeasureMs = 0;
     private lastMinimapAt = -Infinity;
     private lastMinimapHardKey = "";
     private lastMinimapSoftKey = "";
@@ -258,10 +273,21 @@ export class ArenaHud {
     private bountyTipTier = 0;
     private bountyTipKey = "";
     private wasAlive = false;
+    private wasConnected = false;
+    private wasCrossing = false;
+    private hasSeenSandboxMode = false;
+    private lastOverlayGamemode = "";
+    private navGen = 0;
     private lastSpawnAtMs = 0;
     private lastPlayerKey = 0;
     private lastDpr = 1;
     private sawTouch = false;
+    private lastMapPointerTouch = false;
+    private trAnchorRight = 16;
+    private trAnchorTop = 16;
+    private lastMorphSlotW = -1;
+    private lastMorphSlotH = -1;
+    private lastMapTierAttr = "";
     private readonly activeLoadout: ActiveLoadoutSync;
     private adoptedUnit: CoreUnit | null = null;
 
@@ -378,7 +404,10 @@ export class ArenaHud {
         );
         applyPrefs();
 
-        setDefaultWarpHangarBridge((coreId, tab) => this.openHangar(undefined, coreId, tab));
+        setDefaultWarpHangarBridge((coreId, tab) => {
+            ++this.navGen;
+            this.openHangar(undefined, coreId, tab);
+        });
 
         this.home = new HomePage(net, loadouts, renderer, {
             openHangar: () => this.openHangar(),
@@ -387,6 +416,7 @@ export class ArenaHud {
                     openStarter();
                     return;
                 }
+                ++this.navGen;
                 closePanel();
                 openWarpOverlay({ banner });
             },
@@ -397,19 +427,35 @@ export class ArenaHud {
             isSettingsOpen: () => this.panels.isOpen,
             openPanel: (id) => this.openPanel(id),
             isBusy: () => this.isAnyFullscreenOverlayOpen() || this.isConsoleOpen(),
-            closeOverlays: () => {
-                closePanel();
-                closeStarter();
-                closeWarpOverlay();
-                this.hangar.closeNow();
-            },
+            closeOverlays: () => this.dismissAllOverlays(),
         });
         onOverlayChange(() => this.syncOverlays());
         // Without waiting for the next frame, which can take a while on a slow device
         onFieldGearChange(() => this.syncCoveredHud());
 
+        const jumpFromHangar = (openTarget: (onReturn: () => void) => void) => {
+            const hangarSnap = this.hangar.captureReturnState();
+            const underlyingPanel = captureOpenPanelState();
+            const hadFieldGear = isFieldGearOpen();
+            const gen = ++this.navGen;
+            this.hangar.closeNow(true);
+            if (underlyingPanel) closePanel();
+            if (hadFieldGear) closeFieldGear();
+            const returnToHangar = () => {
+                if (this.navGen !== gen) return;
+                if (underlyingPanel) {
+                    this.openPanel(underlyingPanel.id, underlyingPanel.tab, undefined, underlyingPanel.state);
+                } else if (hadFieldGear && this.screen === "game" && this.net.state.zone) {
+                    fieldGear(this.net);
+                }
+                this.openHangar(undefined, undefined, undefined, Boolean(underlyingPanel || hadFieldGear), hangarSnap);
+            };
+            openTarget(returnToHangar);
+        };
+
         this.hangar = new HangarOverlay(this.loadouts, this.sprites, this.palette, {
             isConsoleOpen: this.isConsoleOpen,
+            isDashKey: (code) => code === this.prefs.dashKey,
             skillKey: () => formatKeyCode(this.prefs.abilityKey),
             isLive: () =>
                 Boolean(this.net.state.zone) ||
@@ -426,24 +472,44 @@ export class ArenaHud {
             },
             onUnitChange: () => this.net.refreshGear(),
             onOpenChange: () => this.syncOverlays(),
-            onOpenShop: () => {
-                this.hangar.closeNow();
-                this.openPanel("shop");
-            },
-            onOpenWarp: (coreId) => {
-                this.hangar.closeNow();
-                if (coreId) openWarpForCore(coreId);
-                else openWarpOverlay();
-            },
+            onOpenShop: () => jumpFromHangar((onReturn) => this.openPanel("shop", undefined, onReturn)),
+            onOpenEtch: (tab) => jumpFromHangar((onReturn) => this.openPanel("etch", tab, onReturn)),
+            onOpenWarp: (coreId) =>
+                jumpFromHangar((onReturn) => {
+                    if (coreId) openWarpForCore(coreId, onReturn);
+                    else openWarpOverlay({ onUserClose: onReturn });
+                }),
         });
 
-        onEditWeapons(() => this.openHangar());
+        onEditWeapons(() => this.openHangar(undefined, undefined, undefined, true));
 
         // Top right
         const mapCanvas = trackCanvas(el("canvas", "", { "aria-hidden": "true" }));
         this.mapCtx = mapCanvas.getContext("2d")!;
         this.mapBox = el("div", "ah-map", {}, [mapCanvas]);
         noFocus(this.mapBox);
+        this.mapBox.addEventListener("pointerdown", (e) => {
+            this.lastMapPointerTouch = e.pointerType === "touch";
+        });
+        this.mapBox.addEventListener("pointerenter", (e) => {
+            if (e.pointerType === "touch") return;
+            if (
+                this.screen !== "game" ||
+                isSpiralRoom(this.net.state) ||
+                this.isAnyFullscreenOverlayOpen() ||
+                this.spiral.isModalBlocking ||
+                this.panels.isOpen ||
+                this.chat.isOpen ||
+                this.isConsoleOpen()
+            ) {
+                return;
+            }
+            this.expedition.setMinimapHovered(true);
+        });
+        this.mapBox.addEventListener("pointerleave", (e) => {
+            if (e.pointerType === "touch") return;
+            this.expedition.setMinimapHovered(false);
+        });
         this.mapBox.addEventListener("click", () => {
             if (
                 this.screen !== "game" ||
@@ -457,7 +523,7 @@ export class ArenaHud {
             ) {
                 return;
             }
-            this.expedition.toggleMap();
+            this.expedition.onMinimapClick(this.lastMapPointerTouch || this.touchQuery.matches);
         });
         this.players = el("div", "ah-players ol");
         this.boardHeadEl = el("div", "ah-board-head ol", {}, [t("hud.scoreboard")]);
@@ -478,7 +544,11 @@ export class ArenaHud {
                 }
             }
         );
-        this.chat = new RoomChat(this.net, () => this.input?.resetHeld());
+        this.chat = new RoomChat(this.net, {
+            resetHeld: () => this.input?.resetHeld(),
+            playerName: () => this.home.playerName,
+            answerSquadInvite: (accept) => this.invites.answerCurrent(accept, true),
+        });
         this.syncPhrasesKey();
         this.expedition = new ExpeditionHud(
             this.net,
@@ -493,18 +563,18 @@ export class ArenaHud {
             () => this.prefs.mapKey,
             () => this.measureTopCenterClearance(),
             () => this.spiral.openFromMap(),
-            () => this.panels.close()
+            () => this.panels.close(),
+            this.prefs.minimapTier,
+            (tier) => {
+                this.prefs.minimapTier = tier;
+                savePrefs(this.prefs);
+            }
         );
         this.spiral = new SpiralHud(this.net, {
             playerName: () => this.home.playerName,
             activeLoadoutId: () => this.loadouts.getSelectedId() ?? "",
-            closeGamePanels: () => {
-                this.expedition.closePanels();
-                closePanel();
-                closeStarter();
-                this.hangar.closeNow();
-                this.panels.close();
-            },
+            previewTank: () => loadoutToPreviewBuild(this.loadouts.getSelectedLoadout() ?? this.loadouts.getSpawnLoadout(), -901),
+            closeGamePanels: () => this.dismissAllOverlays(),
             isInputBlocked: () =>
                 this.chat.isOpen ||
                 this.isConsoleOpen() ||
@@ -654,6 +724,7 @@ export class ArenaHud {
                     return;
                 }
                 const leavingZone = resolveZoneId(this.net.state.serverGamemode);
+                this.dismissAllOverlays();
                 this.expedition.beforeLeaving();
                 if (leavingZone && parentZone(leavingZone)) {
                     this.home.noteLeftInsideZone(leavingZone);
@@ -664,7 +735,7 @@ export class ArenaHud {
         this.root.append(this.frostVignette, this.blindVignette, this.blindBanner, this.lockBanner, this.scrim, this.wait, this.tr, this.toasts,
             this.sandboxAnchor, this.player, this.dashHud.touchBtn,
             this.home.root, this.death, this.chat.root,
-            this.panels.menu, this.panels.modal, this.hangar.root, this.vitals.row, this.vitals.root, this.expedition.root,
+            this.panels.menu, this.panels.modal, this.vitals.row, this.vitals.root, this.expedition.root,
             this.perf, this.bountyTip, this.expedition.mapOverlay.root, this.invites.root, this.spiral.root, ...this.home.layers, this.travel.root, this.spiral.veil);
         stage.append(this.root);
 
@@ -789,22 +860,23 @@ export class ArenaHud {
 
     /** Hides every HUD part that an open in-game panel or Spiral modal would cut through or cover. */
     private syncCoveredHud(force = false): void {
+        const fullMapOpen = this.expedition.isMapOpen && (this.compact || this.touchQuery.matches || this.viewW <= 760);
         const open =
-            (this.screen === "game" && (this.expedition.isPanelOpen || this.expedition.isMapOpen || this.panels.isOpen || this.hangar.isOpen)) ||
+            (this.screen === "game" && (this.expedition.isPanelOpen || fullMapOpen || this.panels.isOpen || this.hangar.isOpen)) ||
             ((this.screen === "game" || this.screen === "wait") && this.spiral.isModalBlocking);
         if (!open && !this.hudCovered) {
             this.lastCoveredSig = "";
             return;
         }
         const sig = open
-            ? `${openPanelId() ?? ""}|${this.expedition.isPanelOpen ? 1 : 0}${this.expedition.isMapOpen ? 1 : 0}${this.panels.isOpen ? 1 : 0}${this.hangar.isOpen ? 1 : 0}${this.spiral.isModalBlocking ? 1 : 0}|${this.viewW}x${this.viewH}|${this.mapBox.hidden ? 0 : 1}${this.players.hidden ? 0 : 1}${this.board.hidden ? 0 : 1}${this.expedition.bossBar.hidden ? 0 : 1}${this.expedition.bossBanner.hidden ? 0 : 1}${this.expedition.story.strip.hidden ? 0 : 1}${this.spiral.topBar.hidden ? 0 : 1}`
+            ? `${openPanelId() ?? ""}|${this.expedition.isPanelOpen ? 1 : 0}${fullMapOpen ? 1 : 0}${this.panels.isOpen ? 1 : 0}${this.hangar.isOpen ? 1 : 0}${this.spiral.isModalBlocking ? 1 : 0}|${this.viewW}x${this.viewH}|${this.mapBox.hidden ? 0 : 1}${this.players.hidden ? 0 : 1}${this.board.hidden ? 0 : 1}${this.expedition.bossBar.hidden ? 0 : 1}${this.expedition.bossBanner.hidden ? 0 : 1}${this.expedition.story.strip.hidden ? 0 : 1}${this.spiral.topBar.hidden ? 0 : 1}`
             : "";
         if (!force && open === this.hudCovered && sig === this.lastCoveredSig) return;
         this.lastCoveredSig = sig;
         this.hudCovered = open;
         const panel = open
             ? this.root.querySelector<HTMLElement>(
-                  ".hg-overlay.is-on > .hg-shell, .pn-host:not(.is-closing) > .pn, .fg-host:not(.is-closing) > .ap, .zone-stat-panel.is-open, .ah-modal.is-on, .zm-wrap:not([hidden]) .zm-panel, .sp-overlay:not([hidden]) > .sp-modal"
+                  ".hg-overlay.is-on > .hg-shell, .pn-host:not(.is-closing) > .pn, .fg-host:not(.is-closing) > .ap, .zone-stat-panel.is-open, .ah-modal.is-on, .sp-dock.is-on, .sp-overlay:not([hidden]) > .sp-modal"
               )
             : null;
         const cover = panel && panel.offsetWidth > 0 ? this.settledPanelRect(panel) : null;
@@ -813,6 +885,7 @@ export class ArenaHud {
             ...this.chat.parts,
             ...this.vitals.parts,
             this.player,
+            ...(this.programHud ? [this.programHud.root] : []),
             this.perf,
             this.mapBox,
             this.expedition.title,
@@ -989,6 +1062,7 @@ export class ArenaHud {
         this.hangar.applyLocale();
         this.abilityHud.applyLocale();
         this.dashHud.applyLocale();
+        this.programHud?.applyLocale();
         this.effectsBar.applyLocale();
         this.sandboxToolbar?.applyLocale();
         this.tuningPanel?.applyLocale();
@@ -1082,7 +1156,7 @@ export class ArenaHud {
             (this.screen !== "game" ? this.panels.isOpen : this.panels.isListeningRebind) ||
             this.spiral.isModalBlocking ||
             this.expedition.isTreeCovering ||
-            (this.expedition.isMapOpen && this.touchQuery.matches)
+            (this.expedition.isMapOpen && (this.compact || this.touchQuery.matches || this.viewW <= 760))
         );
     }
 
@@ -1095,45 +1169,132 @@ export class ArenaHud {
         }
     }
 
-    /** Bag, crafting, bestiary or shop: beside the buttons in a zone, in the middle of the home page. */
-    private openPanel(id: PanelId, tab?: BookTab): void {
+    /** Bag, crafting, programmable barrels, bestiary or shop: beside the buttons in a zone, in the middle of the home page. */
+    private openPanel(
+        id: PanelId,
+        tab?: BookTab | ForgeTab | EtchTab,
+        onUserClose?: () => void,
+        restoreState?: unknown
+    ): void {
         const live = this.screen === "game";
+        if (!onUserClose) ++this.navGen;
         this.panels.close();
+        if (live) this.expedition.closeMap();
         openPanel(id, {
             live,
             zone: live ? resolveZoneId(this.net.state.serverGamemode) : null,
             tab,
+            onUserClose,
+            restoreState,
             playerName: () => this.home.playerName,
             submit: async (action, body) => {
                 const result = await submit(action, body);
                 if (this.net.state.zone) this.net.refreshGear();
                 return result;
             },
-            openHangar: (kind, rarity) => this.openHangar({ kind, rarity }),
+            openHangar: (kind, rarity, instanceId) => this.openHangar({ kind, rarity, instanceId }, undefined, undefined, true),
+            openProgramEditor: (barrelId) => {
+                const sel = this.loadouts.getSelectedLoadout();
+                const reloadMultiplier = reloadMultiplierForTalents(sel?.talents);
+                const ownedBarrel = account?.etched?.find((b) => b.id === barrelId);
+                let tankPreview: import("../panels/programEditor").ProgramTankPreview | undefined;
+                if (sel) {
+                    const existingIdx = sel.weapons.findIndex((w) => w.instanceId === barrelId);
+                    if (existingIdx >= 0) {
+                        tankPreview = {
+                            coreId: sel.core,
+                            weapons: sel.weapons,
+                            highlightIndex: existingIdx,
+                            palette: this.palette,
+                            dpr: this.lastDpr,
+                        };
+                    } else if (ownedBarrel) {
+                        const previewWeapons = [
+                            ...sel.weapons.filter((w) => w.mount !== 0),
+                            {
+                                kind: "etched" as const,
+                                rarity: 0 as const,
+                                mount: 0,
+                                aim: 0,
+                                instanceId: barrelId,
+                                etched: {
+                                    quality: ownedBarrel.quality,
+                                    stats: ownedBarrel.stats,
+                                    program: ownedBarrel.program,
+                                },
+                            },
+                        ];
+                        tankPreview = {
+                            coreId: sel.core,
+                            weapons: previewWeapons,
+                            highlightIndex: previewWeapons.length - 1,
+                            palette: this.palette,
+                            dpr: this.lastDpr,
+                        };
+                    }
+                }
+                openProgramEditor({
+                    mode: "owned",
+                    barrelId,
+                    reloadMultiplier,
+                    tankPreview,
+                    onSaved: () => {
+                        this.loadouts.syncMode(this.loadouts.owned);
+                        if (this.net.state.zone) this.net.refreshGear();
+                    },
+                    onOpenInscribe: () => this.openPanel("etch", "inscribe", onUserClose),
+                });
+            },
         });
+    }
+
+    /** Closes every overlay and clears any pending return-to-origin navigation (death, zone change, sandbox switch, disconnect). */
+    private dismissAllOverlays(): void {
+        ++this.navGen;
+        this.hangar.closeNow(true, true);
+        closeProgramEditor();
+        closeWarpOverlay();
+        closeStarter();
+        closePanel();
+        closeFieldGear();
+        this.expedition.closePanels();
+        this.panels.close();
+        closeAllOverlays();
     }
 
     /** `barrel`: the one to look at in the weapon tab. */
     public openHangar(
-        barrel?: Pick<LoadoutWeapon, "kind" | "rarity">,
+        barrel?: Pick<LoadoutWeapon, "kind" | "rarity" | "instanceId">,
         focusCore?: CoreId,
-        initialTab?: "weapons" | "core" | "stats" | "temper"
+        initialTab?: "weapons" | "core" | "stats" | "temper",
+        preserveOrigin = false,
+        restoreState?: HangarReturnState
     ): void {
+        const isToggleRequest = !barrel && !focusCore && !initialTab && !preserveOrigin && !restoreState;
+        if (this.hangar.isOpen) {
+            if (isToggleRequest && this.hangar.isTopmost()) {
+                this.hangar.requestClose();
+            }
+            return;
+        }
         const { zone, serverGamemode } = this.net.state;
         const canOpen =
             this.screen === "lobby" || (this.screen === "game" && !isSpiralRoom(this.net.state) && (serverGamemode === "sandbox" || Boolean(zone)));
-        if (!canOpen || this.hangar.isOpen) return;
+        if (!canOpen) return;
         // There is nothing to edit without a core
         if (this.screen === "lobby" && this.home.needsStarter) {
             openStarter();
             return;
         }
-        this.expedition.closePanels();
+        if (!preserveOrigin) {
+            ++this.navGen;
+            this.expedition.closePanels();
+            closePanel();
+        }
         this.panels.close();
-        closePanel();
         this.adoptZoneUnit();
         this.loadouts.syncMode(this.net.currentGamemode !== "sandbox");
-        this.hangar.open(this.lastDpr, barrel, focusCore, initialTab);
+        this.hangar.open(this.lastDpr, barrel, focusCore, initialTab, restoreState);
         // Barrels picked up since the last read appear as soon as the answer is there
         if (this.loadouts.owned) refreshAccount().catch(() => {});
     }
@@ -1148,11 +1309,8 @@ export class ArenaHud {
 
     public sandbox(room: string): void {
         if (!account) return;
+        this.dismissAllOverlays();
         this.expedition.beforeLeaving();
-        this.panels.close();
-        closePanel();
-        closeStarter();
-        this.hangar.closeNow();
         if (room === "leave") this.home.connect(this.net.homeGamemode);
         else this.home.connect("sandbox", room);
     }
@@ -1233,6 +1391,10 @@ export class ArenaHud {
     private measureTopRight(): void {
         const visible = !this.mapBox.hidden || !this.board.hidden || !this.players.hidden;
         this.topRightBottom = visible ? this.tr.offsetTop + this.tr.offsetHeight : 0;
+        if (this.programHud) {
+            const top = this.tr.offsetHeight > 0 ? this.tr.offsetTop + this.tr.offsetHeight : this.topRightBottom;
+            setStyle(this.programHud.root, "--program-top", `${top}px`);
+        }
         if (!this.mapBox.hidden && this.mapBox.offsetWidth > 0 && this.mapBox.offsetHeight > 0) {
             const left = this.tr.offsetLeft + this.mapBox.offsetLeft;
             let bottom = this.tr.offsetTop + this.mapBox.offsetTop + this.mapBox.offsetHeight;
@@ -1240,6 +1402,8 @@ export class ArenaHud {
                 if (!line.hidden && line.offsetHeight > 0) bottom = Math.max(bottom, this.tr.offsetTop + line.offsetTop + line.offsetHeight);
             }
             this.renderer.setLeaderArrowAvoidTopRight(left, bottom);
+            const rightClear = Math.max(120, Math.ceil((this.viewW || window.innerWidth) - left + 12));
+            setStyle(this.root, "--tr-map-clear", `${rightClear}px`);
             const stackBottom =
                 !this.board.hidden && this.board.offsetHeight > 0
                     ? Math.max(bottom, this.tr.offsetTop + this.board.offsetTop + this.board.offsetHeight)
@@ -1247,6 +1411,8 @@ export class ArenaHud {
             setStyle(this.root, "--map-bottom", `${stackBottom}px`);
         } else {
             this.renderer.setLeaderArrowAvoidTopRight(0, 0);
+            setStyle(this.root, "--tr-map-clear", "120px");
+            setStyle(this.root, "--map-bottom", `${this.tr.offsetTop + 16}px`);
         }
     }
 
@@ -1266,14 +1432,14 @@ export class ArenaHud {
 
     private setScreen(screen: Screen): void {
         if (screen === this.screen) return;
+        const prev = this.screen;
         this.screen = screen;
         this.root.dataset.screen = screen;
         if (
-            screen !== "lobby" &&
-            !(screen === "game" && this.net.state.serverGamemode === "sandbox") &&
-            this.hangar.isOpen
+            prev !== "" &&
+            (screen === "death" || screen === "wait" || prev === "game" || (prev === "lobby" && screen === "game"))
         ) {
-            this.hangar.closeNow();
+            this.dismissAllOverlays();
         }
         toggleClass(this.scrim, "is-on", screen !== "lobby" && MENU_SCREENS.has(screen));
         this.home.setShown(screen === "lobby");
@@ -1288,10 +1454,15 @@ export class ArenaHud {
         this.viewH = viewH;
         const base = Math.max(viewW / 1920, viewH / 1080);
         const u = Math.max(this.touchQuery.matches ? .7 : .62, Math.min(1.5, base)) * this.prefs.scale;
+        const prevUnitPx = this.unitPx;
         this.unitPx = 18 * u;
         setStyle(this.root, "--u", u.toFixed(4));
+        if (Math.abs(this.unitPx - prevUnitPx) > 0.05) refitAllCellLabels();
         this.compact = viewW <= 560 || viewH <= 520;
         if (this.root.hasAttribute("data-compact") !== this.compact) this.root.toggleAttribute("data-compact", this.compact);
+        const trStyle = getComputedStyle(this.tr);
+        this.trAnchorRight = Math.max(6, Math.round(parseFloat(trStyle.right) || (this.compact ? 8 : 16)));
+        this.trAnchorTop = Math.max(6, Math.round(parseFloat(trStyle.top) || (this.compact ? 8 : 16)));
         if (this.tuningPanel?.isOpen) this.fitSandboxTuning();
         this.measureVitalsDock(true);
         this.measureTopRight();
@@ -1313,7 +1484,22 @@ export class ArenaHud {
         const alive = state.isAlive();
         const aliveChanged = alive !== this.wasAlive;
         if (alive && !this.wasAlive) this.lastSpawnAtMs = now;
+        const justDied = this.wasAlive && !alive;
         this.wasAlive = alive;
+        const connected = this.net.status === "connected" && state.accepted;
+        const justDisconnected = this.wasConnected && this.net.status !== "connected";
+        if (connected) this.wasConnected = true;
+        else if (this.net.status !== "connected") this.wasConnected = false;
+        const crossing = Boolean(state.crossing?.active || this.travel.active);
+        const justCrossed = crossing && !this.wasCrossing;
+        this.wasCrossing = crossing;
+        const curMode = state.serverGamemode;
+        const zoneChanged = Boolean(this.lastOverlayGamemode && curMode && curMode !== this.lastOverlayGamemode);
+        if (curMode) this.lastOverlayGamemode = curMode;
+        // The home page connects again and changes zones under its windows
+        if (justDied || (this.screen !== "lobby" && (justDisconnected || justCrossed || zoneChanged))) {
+            this.dismissAllOverlays();
+        }
         const hangarOpen = this.hangar.isOpen;
         const runBgHud = !hangarOpen || aliveChanged || dpr !== this.lastDpr || now - this.lastCoveredHudTickAt >= 250;
         if (runBgHud) this.lastCoveredHudTickAt = now;
@@ -1365,7 +1551,7 @@ export class ArenaHud {
 
         state.pruneNotifications(now);
 
-        if (lobby) this.home.update(ctx, viewW, viewH, this.unitPx, dpr, now, this.isAnyFullscreenOverlayOpen());
+        if (lobby) this.home.update(ctx, viewW, viewH, this.unitPx, dpr, now, this.isAnyFullscreenOverlayOpen(), this.hangar.isOpen || isProgramEditorOpen());
         const freezeDetail = alive ? state.selfEffects.find((e) => e.effectId === "freeze") : undefined;
         const frostPts = freezeDetail ? (freezeDetail.frozen ? 100 : Math.max(0, Math.min(100, freezeDetail.stacks))) : 0;
         const frostFrozen = Boolean(freezeDetail?.frozen);
@@ -1392,6 +1578,10 @@ export class ArenaHud {
         toggleClass(this.lockBanner, "is-on", lockedOnSelf);
         toggleClass(this.lockBanner, "is-below-blind", blinded && lockedOnSelf);
         const isSandbox = state.serverGamemode === "sandbox";
+        if (this.hasSeenSandboxMode && isSandbox !== this.wasSandboxMode) {
+            this.dismissAllOverlays();
+        }
+        this.hasSeenSandboxMode = true;
         if (isSandbox) {
             const enteringSandbox = !this.wasSandboxMode;
             if (!this.ensureSandboxUiMounted()) {
@@ -1414,7 +1604,7 @@ export class ArenaHud {
             this.prefs.chat &&
             !lobby &&
             !this.isAnyFullscreenOverlayOpen();
-        this.chat.update(chatAllowed, now, this.touchQuery.matches);
+        this.chat.update(chatAllowed, now, this.touchQuery.matches, lobby);
         this.renderer.config.chatBubbles = !this.chat.root.hidden && this.prefs.chatBubbles;
         this.abilityHud.update(state, alive, now);
         const touchDashAllowed =
@@ -1425,9 +1615,24 @@ export class ArenaHud {
             !this.expedition.isPanelOpen &&
             !this.expedition.isMapOpen;
         this.dashHud.update(state.dash, alive, touchDashAllowed, now);
+        if (state.programHud && alive) {
+            if (!this.programHud) {
+                this.programHud = new ProgramHud(() => this.syncCoveredHud(true));
+                const top = this.tr.offsetHeight > 0 ? this.tr.offsetTop + this.tr.offsetHeight : this.topRightBottom;
+                setStyle(this.programHud.root, "--program-top", `${top}px`);
+                this.player.after(this.programHud.root);
+                this.stage.classList.add("has-program-hud");
+            }
+            this.programHud.update(state.programHud, now);
+        } else if (this.programHud) {
+            this.programHud.remove();
+            this.programHud = null;
+            this.stage.classList.remove("has-program-hud");
+            this.syncCoveredHud(true);
+        }
         this.effectsBar.update(state, alive, now);
         this.updatePlayer(state, alive, dtSec, now);
-        this.updateTopRight(state, alive, deathScreen, dpr, now);
+        this.updateTopRight(state, alive, deathScreen, dpr, now, dtSec);
         this.updateRewards(state);
         this.updateToasts(state, alive, now);
         this.updateDeath(state, deathScreen, now, dpr);
@@ -1687,86 +1892,170 @@ export class ArenaHud {
         }
     }
 
-    private updateTopRight(state: WorldState, alive: boolean, deathScreen: boolean, dpr: number, now: number): void {
+    private updateTopRight(state: WorldState, alive: boolean, deathScreen: boolean, dpr: number, now: number, dtSec: number): void {
         const arena = state.arena;
         const config = this.renderer.config;
         const spiralRoom = isSpiralRoom(state);
+        const zoneId = !spiralRoom ? resolveZoneId(state.serverGamemode) : null;
+        const threeTier = this.expedition.isThreeTierActive;
+        const fullScreenLarge = this.compact || this.touchQuery.matches || this.viewW <= 760;
         const mapOn = config.showMinimap && !!arena;
-        const box = mapOn && (alive || deathScreen || spiralRoom || config.minimapViewport);
+        const cornerAria = this.touchQuery.matches
+            ? t("map.title")
+            : `${t("map.title")} [${formatKeyCode(this.prefs.mapKey, "M")}]`;
+        const legacySize = Math.round((this.compact ? 5.5 : 9.4) * this.unitPx);
+        const showMorphMap =
+            mapOn &&
+            alive &&
+            !spiralRoom &&
+            Boolean(zoneId) &&
+            !this.isAnyFullscreenOverlayOpen();
+
+        const slot = this.expedition.mapOverlay.stepAndRender(state, dpr, dtSec, {
+            threeTierActive: threeTier,
+            targetTier: threeTier ? this.expedition.effectiveMapTier : this.expedition.isMapOpen ? "large" : "small",
+            fullScreenLarge,
+            viewW: this.viewW || window.innerWidth,
+            viewH: this.viewH || window.innerHeight,
+            unitPx: this.unitPx,
+            compact: this.compact,
+            isTouch: this.touchQuery.matches || this.sawTouch,
+            cornerRight: this.trAnchorRight,
+            cornerTop: this.trAnchorTop,
+            legacyCornerSize: legacySize,
+            placeCaption: this.expedition.title.textContent || "",
+            cornerAriaLabel: cornerAria,
+            showMap: showMorphMap,
+            reducedMotion: this.reducedMotion,
+        });
+
+        const nextTierAttr = threeTier ? this.expedition.effectiveMapTier : "";
+        let changed = false;
+        if (nextTierAttr !== this.lastMapTierAttr) {
+            this.lastMapTierAttr = nextTierAttr;
+            if (nextTierAttr) this.root.dataset.mapTier = nextTierAttr;
+            else delete this.root.dataset.mapTier;
+            changed = true;
+        }
+
+        // In three-tier mode the unified morphing map owns the corner box and its centered caption;
+        // .ah-map acts purely as a transparent spacer in .ah-tr so adjacent HUD yields smoothly every frame.
         const playerCount = state.globalPlayerCount;
         const rows =
             this.showScoreboard && arena && (arena.arenaFlags & ArenaFlags.hiddenScores) === 0
                 ? Math.min(10, arena.scoreboardAmount)
                 : 0;
-        let changed = false;
-        if (this.mapBox.hidden === box) { this.mapBox.hidden = !box; changed = true; }
         const showPlayers = mapOn && playerCount > 0 && !this.screen.startsWith("lobby");
         if (this.players.hidden === showPlayers) { this.players.hidden = !showPlayers; changed = true; }
         if (this.board.hidden === rows > 0) { this.board.hidden = rows <= 0; changed = true; }
         if (showPlayers) setText(this.players, playerCount === 1 ? t("hud.playerCountOne") : t("hud.playerCount", { count: playerCount }));
-        const zoneId = !spiralRoom ? resolveZoneId(state.serverGamemode) : null;
-        const isZoneMap = Boolean(zoneId);
-        const square = isZoneMap && arena !== null && arena.rightX - arena.leftX === arena.bottomY - arena.topY;
-        toggleClass(this.mapBox, "is-zone-map", isZoneMap && !square);
-        this.syncMinimapAction();
-        if (box) {
-            const isDungeon = Boolean(zoneId && parentZone(zoneId));
-            let mapMode = 3;
-            let mapW = 0;
-            let mapH = 0;
-            if (isDungeon) {
-                mapMode = 1;
-                mapW = mapH = Math.round((this.compact ? 5.5 : 9.4) * this.unitPx);
-            } else if (isZoneMap && !square) {
-                mapMode = 2;
-                mapW = Math.round((this.compact ? 9.2 : 13.4) * this.unitPx);
-                mapH = Math.round(mapW * 0.42);
-            } else {
-                mapMode = 3;
-                mapW = mapH = Math.round((this.compact ? (isZoneMap ? 5.5 : 7) : 9.4) * this.unitPx);
+
+        if (slot.ownsCorner) {
+            if (!this.expedition.title.hidden) {
+                this.expedition.title.hidden = true;
+                changed = true;
             }
-            const blinded = (state.selfEffectMask & EFFECT_BIT_BY_ID.blind) !== 0 ? 1 : 0;
-            const rec = canvasRecoveryCount();
-            const hardKey = `${mapMode}:${state.serverGamemode}:${mapW}x${mapH}:${dpr}:${blinded}:${rec}:${this.palette.version}:${getLocale()}:${isZhLocaleReady() ? 1 : 0}`;
-            const hardChanged = hardKey !== this.lastMinimapHardKey;
-            if (hardChanged || now - this.lastMinimapAt >= 40) {
-                const player = state.getPlayer();
-                const aw = arena ? Math.max(1, arena.rightX - arena.leftX) : 1;
-                const ah = arena ? Math.max(1, arena.bottomY - arena.topY) : 1;
-                const qx = player && arena ? Math.round(((player.worldX - arena.leftX) / aw) * mapW * 4) : -1;
-                const qy = player && arena ? Math.round(((player.worldY - arena.topY) / ah) * mapH * 4) : -1;
-                const qa = player ? Math.round(player.worldAngle * 45) : 0;
-                const vpKey = config.minimapViewport && arena
-                    ? `${Math.round(((this.renderer.camX - arena.leftX) / aw) * mapW * 2)},${Math.round(((this.renderer.camY - arena.topY) / ah) * mapH * 2)},${Math.round(this.renderer.scale * 1000)}`
-                    : "";
-                const mates = state.squad?.markers;
-                let mateKey = "";
-                if (mates && mates.length > 0) {
-                    for (let i = 0; i < mates.length; i++) {
-                        const m = mates[i];
-                        mateKey += `${m.id}:${Math.round(m.x * 0.1)},${Math.round(m.y * 0.1)},${m.beacon?.ready ?? -1};`;
-                    }
-                }
-                const dynTick = !isZoneMap && !spiralRoom ? state.tick : 0;
-                const softKey = `${qx},${qy},${qa}|${vpKey}|${state.zone?.checkpoint ?? -1}:${state.zone?.open?.length ?? 0}|${state.story?.steps ?? 0}:${state.superMarkers.size}|${mateKey}|${dynTick}`;
-                if (hardChanged || softKey !== this.lastMinimapSoftKey || isDungeon || spiralRoom) {
-                    this.lastMinimapHardKey = hardKey;
-                    this.lastMinimapSoftKey = softKey;
-                    this.lastMinimapAt = now;
-                    if (isDungeon && zoneId) {
-                        drawDungeonMinimap(this.mapCtx, state, zoneId, mapW, dpr);
-                    } else if (mapMode === 2) {
-                        this.renderer.drawMinimapView(this.mapCtx, state, mapW, dpr, this.palette.background, mapH);
-                    } else {
-                        this.renderer.drawMinimapView(this.mapCtx, state, mapW, dpr, this.palette.background);
-                    }
-                } else {
-                    this.lastMinimapAt = now;
-                }
+            toggleClass(this.mapBox, "is-morph-slot", true);
+            toggleClass(this.mapBox, "is-zone-map", false);
+            const hideSlot = slot.slotWidth <= 0 || slot.slotHeight <= 0;
+            if (this.mapBox.hidden !== hideSlot) {
+                this.mapBox.hidden = hideSlot;
+                changed = true;
             }
-        } else {
+            if (!hideSlot && (slot.slotWidth !== this.lastMorphSlotW || slot.slotHeight !== this.lastMorphSlotH)) {
+                this.lastMorphSlotW = slot.slotWidth;
+                this.lastMorphSlotH = slot.slotHeight;
+                setStyle(this.mapBox, "width", `${slot.slotWidth}px`);
+                setStyle(this.mapBox, "height", `${slot.slotHeight}px`);
+                changed = true;
+            }
+            if (this.mapCtx.canvas.width !== 0 || this.mapCtx.canvas.height !== 0) {
+                this.mapCtx.canvas.width = 0;
+                this.mapCtx.canvas.height = 0;
+            }
             this.lastMinimapHardKey = "";
             this.lastMinimapSoftKey = "";
+        } else {
+            if (this.mapBox.classList.contains("is-morph-slot")) {
+                toggleClass(this.mapBox, "is-morph-slot", false);
+                setStyle(this.mapBox, "width", "");
+                setStyle(this.mapBox, "height", "");
+                this.lastMorphSlotW = -1;
+                this.lastMorphSlotH = -1;
+                changed = true;
+            }
+            const showLegacyTitle = alive && !spiralRoom && Boolean(zoneId) && !slot.isLargeOrMorphing;
+            if (this.expedition.title.hidden === showLegacyTitle) {
+                this.expedition.title.hidden = !showLegacyTitle;
+                changed = true;
+            }
+            const box = mapOn && !slot.isLargeOrMorphing && (alive || deathScreen || spiralRoom || config.minimapViewport);
+            if (this.mapBox.hidden === box) { this.mapBox.hidden = !box; changed = true; }
+            const isZoneMap = Boolean(zoneId);
+            const square = isZoneMap && arena !== null && arena.rightX - arena.leftX === arena.bottomY - arena.topY;
+            toggleClass(this.mapBox, "is-zone-map", isZoneMap && !square);
+            this.syncMinimapAction();
+            if (box) {
+                const isDungeon = Boolean(zoneId && parentZone(zoneId));
+                let mapMode = 3;
+                let mapW = 0;
+                let mapH = 0;
+                if (isDungeon) {
+                    mapMode = 1;
+                    mapW = mapH = Math.round((this.compact ? 5.5 : 9.4) * this.unitPx);
+                } else if (isZoneMap && !square) {
+                    mapMode = 2;
+                    mapW = Math.round((this.compact ? 9.2 : 13.4) * this.unitPx);
+                    mapH = Math.round(mapW * 0.42);
+                } else {
+                    mapMode = 3;
+                    mapW = mapH = Math.round((this.compact ? (isZoneMap ? 5.5 : 7) : 9.4) * this.unitPx);
+                }
+                const blinded = (state.selfEffectMask & EFFECT_BIT_BY_ID.blind) !== 0 ? 1 : 0;
+                const rec = canvasRecoveryCount();
+                const hardKey = `${mapMode}:${state.serverGamemode}:${mapW}x${mapH}:${dpr}:${blinded}:${rec}:${this.palette.version}:${getLocale()}:${isZhLocaleReady() ? 1 : 0}`;
+                const hardChanged = hardKey !== this.lastMinimapHardKey;
+                if (hardChanged || now - this.lastMinimapAt >= 40) {
+                    const player = state.getPlayer();
+                    const aw = arena ? Math.max(1, arena.rightX - arena.leftX) : 1;
+                    const ah = arena ? Math.max(1, arena.bottomY - arena.topY) : 1;
+                    const qx = player && arena ? Math.round(((player.worldX - arena.leftX) / aw) * mapW * 4) : -1;
+                    const qy = player && arena ? Math.round(((player.worldY - arena.topY) / ah) * mapH * 4) : -1;
+                    const qa = player ? Math.round(player.worldAngle * 45) : 0;
+                    const vpKey = config.minimapViewport && arena
+                        ? `${Math.round(((this.renderer.camX - arena.leftX) / aw) * mapW * 2)},${Math.round(((this.renderer.camY - arena.topY) / ah) * mapH * 2)},${Math.round(this.renderer.scale * 1000)}`
+                        : "";
+                    const mates = state.squad?.markers;
+                    let mateKey = "";
+                    if (mates && mates.length > 0) {
+                        for (let i = 0; i < mates.length; i++) {
+                            const m = mates[i];
+                            mateKey += `${m.id}:${Math.round(m.x * 0.1)},${Math.round(m.y * 0.1)},${m.beacon?.ready ?? -1};`;
+                        }
+                    }
+                    const dynTick = !isZoneMap && !spiralRoom ? state.tick : 0;
+                    const pyrRev = zoneId === "pyramid" ? pyramidExploration.revision : 0;
+                    const softKey = `${qx},${qy},${qa}|${vpKey}|${state.zone?.checkpoint ?? -1}:${state.zone?.open?.length ?? 0}|${state.story?.steps ?? 0}:${state.superMarkers.size}|${mateKey}|${dynTick}|${state.eyeVersion}|${pyrRev}`;
+                    if (hardChanged || softKey !== this.lastMinimapSoftKey || spiralRoom) {
+                        this.lastMinimapHardKey = hardKey;
+                        this.lastMinimapSoftKey = softKey;
+                        this.lastMinimapAt = now;
+                        if (isDungeon && zoneId) {
+                            drawDungeonMinimap(this.mapCtx, state, zoneId, mapW, dpr);
+                        } else if (mapMode === 2) {
+                            this.renderer.drawMinimapView(this.mapCtx, state, mapW, dpr, this.palette.background, mapH);
+                        } else {
+                            this.renderer.drawMinimapView(this.mapCtx, state, mapW, dpr, this.palette.background);
+                        }
+                        if (hardChanged) changed = true;
+                    } else {
+                        this.lastMinimapAt = now;
+                    }
+                }
+            } else {
+                this.lastMinimapHardKey = "";
+                this.lastMinimapSoftKey = "";
+            }
         }
 
         if (rows > 0 && arena) {
@@ -2070,18 +2359,53 @@ export class ArenaHud {
     }
 
     private updatePerf(state: WorldState, viewW: number, now: number): void {
+        const tuningOpen = Boolean(this.tuningPanel?.isOpen) && this.screen === "game";
+        if (tuningOpen) {
+            if (this.lastTuningClear === 0 || now - this.lastTuningMeasureMs >= 250) {
+                this.lastTuningMeasureMs = now;
+                const hudRect = this.root.getBoundingClientRect();
+                const playerRect = this.player.getBoundingClientRect();
+                const clear = playerRect.height > 0 ? Math.max(0, Math.ceil(hudRect.bottom - playerRect.top) + 6) : 0;
+                if (clear !== this.lastTuningClear) {
+                    this.lastTuningClear = clear;
+                    setStyle(this.root, "--tuning-clear", `${clear}px`);
+                    this.syncCoveredHud(true);
+                }
+            }
+        } else if (this.lastTuningClear !== 0) {
+            this.lastTuningClear = 0;
+            this.lastTuningMeasureMs = 0;
+            setStyle(this.root, "--tuning-clear", "");
+            this.syncCoveredHud(true);
+        }
+
         const config = this.renderer.config;
         const on = this.screen !== "lobby" && (config.showFps || config.showPerf);
         setShown(this.perf, on);
         if (!on) {
             this.lastPerfMode = -1;
+            if (this.lastPerfH !== 0 || this.lastPerfClear !== 0 || this.lastPerfLift !== 0 || this.lastPerfLayoutKey !== "") {
+                this.lastPerfH = 0;
+                this.lastPerfClear = 0;
+                this.lastPerfLift = 0;
+                this.lastPerfShrinkAt = 0;
+                this.lastPerfLayoutKey = "";
+                this.stage.classList.remove("has-perf");
+                setStyle(this.stage, "--perf-h", "");
+                setStyle(this.stage, "--perf-clear", "");
+                setStyle(this.stage, "--perf-lift", "");
+                this.syncCoveredHud(true);
+            }
             return;
         }
         const compact = viewW < 960 || this.viewH <= 560;
         const p = this.renderer.perf;
         const mode = (p.softwareRenderer ? 4 : 0) | (config.showPerf ? 2 : 0) | (compact ? 1 : 0);
         const rec = canvasRecoveryCount();
+        const layoutKey = `${mode}|${this.viewW}x${this.viewH}|${this.unitPx.toFixed(2)}|${tuningOpen ? 1 : 0}|${this.programHud ? 1 : 0}|${this.dashHud.hudBtn.hidden ? 0 : 1}`;
+        const layoutChanged = layoutKey !== this.lastPerfLayoutKey;
         if (
+            !layoutChanged &&
             mode === this.lastPerfMode &&
             compact === this.lastPerfCompact &&
             rec === this.lastPerfRec &&
@@ -2105,5 +2429,40 @@ export class ArenaHud {
               : `${fps}${swFull} · ${this.net.pingMs} ms · draw ${p.renderMs.toFixed(1)} ms · spr ${p.spritesPerSec.toFixed(0)}/s · dec ${state.lastDecodeUs.toFixed(0)} µs · ent ${p.visibleEntities}/${p.totalEntities}${recFull}`;
         setText(this.perf, text);
         toggleClass(this.perf, "is-strip", compact);
+
+        const hudRect = this.root.getBoundingClientRect();
+        const perfRect = this.perf.getBoundingClientRect();
+        const perfH = perfRect.height > 0 ? Math.ceil(perfRect.height) : 0;
+        const bottomGap = tuningOpen ? 0 : Math.max(0, hudRect.bottom - perfRect.bottom);
+        const perfClear = tuningOpen || perfH === 0 ? 0 : Math.ceil(hudRect.bottom - perfRect.top) + 4;
+        const baseFloor = Math.max(Math.max(8, 12 * (this.unitPx / 18)), bottomGap);
+        const perfLift = tuningOpen || perfClear === 0 ? 0 : Math.max(0, Math.ceil(perfClear - baseFloor));
+
+        // Grow immediately to avoid overlap; hold height briefly before shrinking so wrap-edge digits do not jitter the mana HUD.
+        let apply = layoutChanged || perfH > this.lastPerfH || (perfH === this.lastPerfH && (perfClear !== this.lastPerfClear || perfLift !== this.lastPerfLift));
+        if (apply) {
+            this.lastPerfShrinkAt = 0;
+        } else if (perfH < this.lastPerfH) {
+            if (this.lastPerfShrinkAt === 0) {
+                this.lastPerfShrinkAt = now;
+            } else if (now - this.lastPerfShrinkAt >= 3000) {
+                this.lastPerfShrinkAt = 0;
+                apply = true;
+            }
+        }
+        this.lastPerfLayoutKey = layoutKey;
+        if (apply) {
+            const changed = perfH !== this.lastPerfH || perfClear !== this.lastPerfClear || perfLift !== this.lastPerfLift || !this.stage.classList.contains("has-perf");
+            this.lastPerfH = perfH;
+            this.lastPerfClear = perfClear;
+            this.lastPerfLift = perfLift;
+            if (changed) {
+                this.stage.classList.add("has-perf");
+                setStyle(this.stage, "--perf-h", perfH > 0 ? `${perfH}px` : "");
+                setStyle(this.stage, "--perf-clear", perfClear > 0 ? `${perfClear}px` : "");
+                setStyle(this.stage, "--perf-lift", perfLift > 0 ? `${perfLift}px` : "");
+                this.syncCoveredHud(true);
+            }
+        }
     }
 }

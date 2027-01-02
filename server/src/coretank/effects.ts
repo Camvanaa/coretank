@@ -253,12 +253,16 @@ const EMPTY_POISON_EVENTS: PoisonTickEvent[] = [];
  * (stacking rules, caps, immunity windows, poison ticking, freeze accumulation/decay, and wire sync state).
  */
 export class EffectSet {
-    constructor(private readonly target?: Pick<LivingEntity, "isPveDefenseTarget" | "getEffectiveDefensePoints">) {}
+    constructor(private target?: Pick<LivingEntity, "isPveDefenseTarget" | "getEffectiveDefensePoints">) {}
+
+    public transferTo(body: LivingEntity) { this.target = body; }
 
     private stealthUntil = 0;
     private stealthPermanent = false;
     private invisibilityUntil = 0;
     private phaseUntil = 0;
+    private phasedOutUntil = 0;
+    public phasedOut(tick: number) { return this.phasedOutUntil > tick; }
     private shieldbreakerUntil = 0;
     private empUntil = 0;
 
@@ -347,7 +351,7 @@ export class EffectSet {
     /** Contacts run before the normal effect tick. Talent refunds may also shorten the interval. */
     public expirePhase(nowTick: number, limit = Infinity) {
         if (!this.phaseUntil) return;
-        const end = Math.min(this.phaseUntil, limit);
+        const end = Math.max(this.phasedOutUntil, Math.min(this.phaseUntil, limit));
         if (end === this.phaseUntil && nowTick < end) return;
         this.phaseUntil = end > nowTick ? end : 0;
         this.detailVersion++;
@@ -529,6 +533,7 @@ export class EffectSet {
             }
             case "phase": {
                 const durTicks = rawDurationSec * EFFECT_TICKS_PER_SEC;
+                if (options.sourceKey === "phase-out") this.phasedOutUntil = nowTick + durTicks;
                 this.phaseUntil = Math.max(this.phaseUntil, nowTick + durTicks);
                 this.clearDebuffsInternal();
                 this.hooks.onPhaseEntered?.(nowTick);
@@ -755,6 +760,10 @@ export class EffectSet {
         }
         if (this.invisibilityUntil > 0 && nowTick >= this.invisibilityUntil) {
             this.invisibilityUntil = 0;
+            changed = true;
+        }
+        if (this.phasedOutUntil > 0 && nowTick >= this.phasedOutUntil) {
+            this.phasedOutUntil = 0;
             changed = true;
         }
         if (this.phaseUntil > 0 && nowTick >= this.phaseUntil) {
@@ -1036,7 +1045,7 @@ export class EffectSet {
         this.cosmeticMask = 0;
         this.cosmeticMaskUntil = 0;
         this.invisibilityUntil = 0;
-        this.phaseUntil = 0;
+        this.phaseUntil = this.phasedOutUntil = 0;
         this.shieldbreakerUntil = 0;
         this.hunterStacks = 0;
         if (!keepFrenzy) this.frenzyStacks = this.frenzyUntil = 0;
@@ -1343,6 +1352,12 @@ export class EffectSet {
         this.recomputeSummary(tick);
     }
 
+    private polymorphed = false;
+    public setPolymorphed(on: boolean, nowTick: number) {
+        this.polymorphed = on;
+        this.recomputeSummary(nowTick);
+    }
+
     private pacified = false;
     public setPacified(on: boolean, nowTick: number): void {
         if (on === this.pacified) return;
@@ -1443,7 +1458,7 @@ export class EffectSet {
             rustPenalty,
             regenMul,
             canMove: !isLockedDown && !isLevitating,
-            canFire: !isLevitating && !this.pacified,
+            canFire: !isLevitating && !this.pacified && !this.phasedOut(nowTick) && !this.polymorphed,
             canUseActiveSkill: !isLevitating && !isEmp && !this.pacified && !this.silenceEntries?.length,
             isPacified: this.pacified,
             canTriggerPassives: !isEmp,

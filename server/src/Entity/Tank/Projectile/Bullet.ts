@@ -20,7 +20,7 @@ import { basePenetration, fullHits } from "../../../../../shared/src/loadout/sta
 import { weaponAffinity } from "../../../../../shared/src/catalog/affinities";
 import type { Rarity } from "../../../../../shared/src/catalog/rarity";
 import { expedition, pvp } from "../../../../../shared/src/catalog/multipliers";
-import { computeSettledDamage, type DamageSettlementResult } from "../../../coretank/damage";
+import { computeSettledDamage, type DamageSettlementResult, type HitKind } from "../../../coretank/damage";
 import {
     computeHitReactionSplits,
     elementalVulnerabilityFactor,
@@ -42,6 +42,8 @@ import { EntityTags, HealthFlags, PositionFlags, PhysicsFlags, Stat, StyleFlags 
 import type { projectileId, TankDefinition } from "../../../Const/TankDefinitions";
 import { BarrelBase } from "../TankBody";
 import { Entity, EntityStateFlags } from "../../../Native/Entity";
+import type { FlyingShotRuntime } from "../../../coretank/program/flying";
+import type { Origin } from "../../../coretank/program/types";
 
 /** The shots of mounted barrels that a Crystal Cluster breaks up: whatever only flies and hits. */
 const REFRACTED: ReadonlySet<projectileId> = new Set<projectileId>(["bullet", "ricochet", "snowball", "rocket"]);
@@ -125,8 +127,16 @@ export default class Bullet extends LivingEntity {
     private elemPrevX = 0;
     private elemPrevY = 0;
     private elemPrevTick = -1;
+    /** Program shot runtime attached only to programmable-barrel projectiles (null for normal bullets). */
+    public program: FlyingShotRuntime | null = null;
+    /** Fast gate checked in tick() so plain bullets and effectless program shots skip program tick hooks. */
+    public hasProgramTick = false;
+    /** Set when a checkpoint dome stops this projectile so payloads and blasts do not cross the dome boundary. */
+    public domeStopped = false;
+    /** True when constructed at an explicit origin (e.g. a payload release), skipping tank-to-muzzle checks. */
+    protected readonly customOrigin: boolean;
 
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, origin?: Origin) {
         super(barrel.game);
 
         this.tank = tank;
@@ -141,7 +151,10 @@ export default class Bullet extends LivingEntity {
             this.meterShotId = 0;
         }
         const rootTank = tank.rootParent as { entityTags?: number; loadout?: { weapons?: { kind: string }[] } | null };
-        if (this.weaponIndex >= 0 && rootTank && ((rootTank.entityTags ?? 0) & EntityTags.isTank) !== 0 && rootTank.loadout?.weapons?.[this.weaponIndex]) {
+        const defWeaponId = barrel.definition.bullet.weaponId;
+        if (defWeaponId) {
+            this.weaponId = defWeaponId;
+        } else if (this.weaponIndex >= 0 && rootTank && ((rootTank.entityTags ?? 0) & EntityTags.isTank) !== 0 && rootTank.loadout?.weapons?.[this.weaponIndex]) {
             this.weaponId = rootTank.loadout.weapons[this.weaponIndex].kind;
         } else if (tank instanceof Bullet) {
             this.weaponId = tank.weaponId;
@@ -161,6 +174,9 @@ export default class Bullet extends LivingEntity {
         this.movementAngle = shootAngle;
         this.barrelEntity = barrel;
         this.spawnTick = barrel.game.tick;
+        if (barrel.emitterKey !== undefined || (tank instanceof Bullet && tank.isProgramShot)) {
+            this.game.entities.markProgramShot(this);
+        }
 
         this.relationsData.values.owner = tank;
 
@@ -214,16 +230,127 @@ export default class Bullet extends LivingEntity {
 		
         this.lifeLength = bulletDefinition.lifeLength * 75;
 
-        const {x, y} = tank.getWorldPosition();
-        const barrelAngle = tank.getWorldAngle() + barrel.definition.angle;
-        const muzzleAlong = barrel.physicsData.values.size + (barrel.definition.distance || 0) * scaleFactor;
-        const muzzlePerp = barrel.definition.offset * scaleFactor;
+        this.customOrigin = origin !== undefined;
+        if (origin) {
+            this.positionData.values.x = origin.x;
+            this.positionData.values.y = origin.y;
+        } else {
+            const {x, y} = tank.getWorldPosition();
+            const barrelAngle = tank.getWorldAngle() + barrel.definition.angle;
+            const muzzleAlong = barrel.physicsData.values.size + (barrel.definition.distance || 0) * scaleFactor;
+            const muzzlePerp = barrel.definition.offset * scaleFactor;
 
-        this.positionData.values.x = x + Math.cos(barrelAngle) * muzzleAlong - Math.sin(barrelAngle) * muzzlePerp;
-        this.positionData.values.y = y + Math.sin(barrelAngle) * muzzleAlong + Math.cos(barrelAngle) * muzzlePerp;
+            this.positionData.values.x = x + Math.cos(barrelAngle) * muzzleAlong - Math.sin(barrelAngle) * muzzlePerp;
+            this.positionData.values.y = y + Math.sin(barrelAngle) * muzzleAlong + Math.cos(barrelAngle) * muzzlePerp;
+        }
         this.positionData.values.angle = shootAngle;
         this.prevX = this.positionData.values.x;
         this.prevY = this.positionData.values.y;
+    }
+
+    public getMovementAngle(): number {
+        return this.movementAngle;
+    }
+
+    public setMovementAngle(angle: number): void {
+        this.movementAngle = angle;
+        this.positionData.angle = angle;
+    }
+
+    public getBaseAccel(): number {
+        return this.baseAccel;
+    }
+
+    public getBaseSpeed(): number {
+        return this.baseSpeed;
+    }
+
+    /** Transfer the remaining neutral-body damage, even if the two shots have different penetration. */
+    public absorbDamage(threat: number) {
+        const hp = this.healthData.values.health;
+        if (hp > 0) this.damagePerTick += threat * SHIELD_REFERENCE_BODY_DAMAGE / hp;
+    }
+
+    public canBeAbsorbed() {
+        if (this.program) return this.program.shape === "flight" || this.program.shape === "lob";
+        const type = this.barrelEntity.definition.bullet.type;
+        return type !== "trap" && type !== "mine" && type !== "anchor" && type !== "blade" && type !== "wind";
+    }
+
+    /** Only guided shots wrap their movement. Keep the native kick, thrust and friction independent of the path. */
+    public guideFlight(steer: (speed: number) => void): void {
+        const move = this.applyPhysics;
+        this.applyPhysics = () => {
+            const speed = this.velocity.magnitude;
+            if (!speed || this.deletionAnimation) return move.call(this);
+            steer(speed);
+            if (!this.hash || this.deletionAnimation) return;
+            move.call(this);
+            if (!this.hash || this.deletionAnimation) return;
+            if (this.velocity.x || this.velocity.y) this.velocity.magnitude = speed * .9;
+            else this.setVelocity(this.movementAngle, speed * .9);
+        };
+    }
+
+    /** Ranged shots must keep spending their normal range even when their carrier sets their position. */
+    public declare orbiting?: "copy" | "secondary";
+
+    public leaveOrbit(): void {
+        this.orbiting = undefined;
+        this.setVelocity(this.movementAngle, this.game.tick === this.spawnTick ? 0 : this.baseAccel);
+    }
+
+    public getLifeLength(): number {
+        return this.lifeLength;
+    }
+
+    public setLifeLength(ticks: number): void {
+        this.lifeLength = ticks;
+    }
+
+    /** Scale the non-accel launch kick part of baseSpeed when a ShotGroup speed multiplier is not 1. */
+    public applyProgramSpeed(speedMul: number): void {
+        if (speedMul === 1) return;
+        const kick = this.baseSpeed - this.baseAccel;
+        if (kick !== 0) this.baseSpeed = Math.max(0, this.baseAccel + kick * speedMul);
+    }
+
+    /** Apply ShotGroup lifetime addition (server ticks) or override. Overridden by range-based shots. */
+    public applyProgramLifetime(addTicks: number, setTicks: number | null): void {
+        if (this.lifeLength === Infinity) return;
+        if (setTicks !== null) this.lifeLength = Math.max(1, setTicks);
+        else if (addTicks !== 0) this.lifeLength = Math.max(1, this.lifeLength + addTicks);
+    }
+
+    public attachProgram(shot: FlyingShotRuntime): void {
+        this.program = shot;
+        if (shot.bounces > 0) this.elasticity = 1;
+        shot.syncTickFlag();
+    }
+
+    public tryProgramBounce(nx: number, ny: number): boolean {
+        return this.program !== null && this.program.onWallContact(nx, ny);
+    }
+
+    public notifyProgramBounce(nx: number, ny: number): void {
+        this.program?.onNativeBounce(nx, ny);
+    }
+
+    public override onSolidWallContact(wallTeam: Entity | null, nx = 0, ny = 0): void {
+        if (this.program !== null && this.relationsData.values.team !== wallTeam && this.program.onWallContact(nx, ny)) {
+            return;
+        }
+        super.onSolidWallContact(wallTeam, nx, ny);
+    }
+
+    public override destroy(animate = true): void {
+        if (this.program !== null) this.program.onEnd();
+        super.destroy(animate);
+    }
+
+    public override delete(): void {
+        if (this.program !== null) this.program.onEnd();
+        super.delete();
     }
 
     /** Extends LivingEntity.onKill - passes kill to the owner. */
@@ -280,22 +407,31 @@ export default class Bullet extends LivingEntity {
         return true;
     }
 
+    protected refractedPiece(angle: number): Bullet | null {
+        const Kind = this.constructor as new (barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) => Bullet;
+        return new Kind(this.barrelEntity, this.tank, this.tankDefinition, angle);
+    }
+
     public override refract(angle: number, share: number): Bullet[] {
         this.refraction = "done";
-        const { barrelEntity, tank, tankDefinition, movementAngle, velocity: { x: vx, y: vy } } = this, { x, y } = this.positionData.values;
+        const { tank, movementAngle, velocity: { x: vx, y: vy } } = this, { x, y } = this.positionData.values;
         // Without its tank there is nothing to make more shots from
         if (!Entity.exists(tank) || !Entity.exists(tank.rootParent)) return [];
         this.weaken(share);
-        const Kind = this.constructor as new (barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) => this;
-        return [-angle, angle].map(off => {
-            const piece = new Kind(barrelEntity, tank, tankDefinition, movementAngle + off), cos = Math.cos(off), sin = Math.sin(off);
+        const pieces: Bullet[] = [];
+        for (const off of [-angle, angle]) {
+            const piece = this.refractedPiece(movementAngle + off);
+            if (!piece) continue;
+            const cos = Math.cos(off), sin = Math.sin(off);
             piece.inherit(this);
             piece.refraction = "done";
             piece.positionData.values.x = x;
             piece.positionData.values.y = y;
             piece.velocity.set({ x: vx * cos - vy * sin, y: vx * sin + vy * cos });
-            return piece;
-        });
+            this.program?.guideFragment?.(piece);
+            pieces.push(piece);
+        }
+        return pieces;
     }
 
     public override isProjectile(): boolean {
@@ -361,10 +497,24 @@ export default class Bullet extends LivingEntity {
 
     public override getBonusCritChance(target?: LivingEntity): number {
         const root = this.tank?.rootParent;
-        return LivingEntity.isLive(root) && root.hash !== 0 ? root.getBonusCritChance(target) : 0;
+        let bonus = LivingEntity.isLive(root) && root.hash !== 0 ? root.getBonusCritChance(target) : 0;
+        if (this.program !== null) bonus += this.program.bonusCritPct(target) / 100;
+        return bonus;
     }
 
-    public override onCollisionHit(victim: LivingEntity, _damageDealt: number, postAttackDamage: number): void {
+    public override allowsOvercrit(): boolean {
+        return this.program !== null;
+    }
+
+    public override onCollisionHit(victim: LivingEntity, damageDealt: number, postAttackDamage: number): void {
+        if (
+            this.program !== null &&
+            !victim.isShield() &&
+            (!victim.isProjectile() || victim.isDrone()) &&
+            (!this.relationsData.values.team || victim.relationsData.values.team !== this.relationsData.values.team)
+        ) {
+            this.program.onHit(victim, damageDealt);
+        }
         if (this.freezePerHit <= 0 && this.poisonDamageRatio <= 0) return;
         // Frost & Venom status effects apply strictly to opposing player tanks & Sandbox TargetDummies (never decoys, deployables, drones, shields, or shapes)
         if (!victim.isTankLikeTarget()) return;
@@ -435,7 +585,15 @@ export default class Bullet extends LivingEntity {
     }
 
     /** All the damage that a shot of this strength would do by touch, or a share of it, at once. Returns how much, if any. */
-    protected strike(target: LivingEntity, share = 1, strength = this.healthData.values.health, fromAbove = false): DamageSettlementResult | null {
+    protected strike(
+        target: LivingEntity,
+        share = 1,
+        strength = this.healthData.values.health,
+        fromAbove = false,
+        kind: HitKind = "projectile",
+        /** A hit in several parts tells its program once, at the end. */
+        tellProgram = true,
+    ): DamageSettlementResult | null {
         if (target.hash === 0 || target.deletionAnimation || target.healthData.values.health <= 0.0001) return null;
         let rawDamage = this.strikeDamage(target, share, strength);
         if (rawDamage <= 0) return null;
@@ -481,8 +639,9 @@ export default class Bullet extends LivingEntity {
             ? playerElementResistanceFactor(this, target, damageElement, null)
             : 1;
         const directRes = bDef.quakeround ? Math.max(1, rawDirectRes) : rawDirectRes;
+        const vuln = elementalVulnerabilityFactor(target, damageElement, kind);
         const directElemMul = !blockedByFront && settled.finalDamage > 0
-            ? playerElementDamageFactor(this, target, damageElement) * elementalVulnerabilityFactor(target, damageElement)
+            ? playerElementDamageFactor(this, target, damageElement) * vuln
             : 1;
         const directScale = critMul * directRes * directElemMul;
         const directFinal = settled.finalDamage * directScale;
@@ -493,7 +652,7 @@ export default class Bullet extends LivingEntity {
         if (elemHit && elemHit.additiveRaw > 0 && !attacker?.isPhased && !state?.isPhased) {
             const rawAddRes = playerElementResistanceFactor(this, target, damageElement, elemHit.additiveReaction);
             const addRes = bDef.quakeround ? Math.max(1, rawAddRes) : rawAddRes;
-            const addPre = elemHit.additiveRaw * target.damageReduction * settled.vulnMul * addRes * elementalVulnerabilityFactor(target, damageElement);
+            const addPre = elemHit.additiveRaw * target.damageReduction * settled.vulnMul * addRes * vuln;
             const addPostDp = addPre * settled.dpMul;
             addFinal = addPostDp * settled.ffMul;
             finalDamage += addFinal;
@@ -519,6 +678,9 @@ export default class Bullet extends LivingEntity {
             reactionSplits: computeHitReactionSplits(elemHit, directFinal, addFinal),
         });
         if (elemHit) settleElementEvents(this.game, target, elemHit, this.game.tick);
+        if (tellProgram && this.program !== null && !blockedByFront && !target.isShield() && (!target.isProjectile() || target.isDrone())) {
+            this.program.onHit(target, finalDamage);
+        }
         return finalDamage === settled.finalDamage
             ? settled
             : { ...settled, finalDamage, preMitigationDamage, forcefieldAbsorbed };
@@ -531,6 +693,7 @@ export default class Bullet extends LivingEntity {
 
     /** Polymorphic fast-path physics for projectiles (avoids 15-class megamorphic LivingEntity.applyPhysics IC). */
     public override applyPhysics() {
+        if (this.orbiting) this.setVelocity(0, 0);
         this.prevX = this.positionData.values.x;
         this.prevY = this.positionData.values.y;
         if (this.coreTriggerElement !== null) {
@@ -581,6 +744,11 @@ export default class Bullet extends LivingEntity {
     public tick(tick: number) {
         super.tick(tick);
 
+        if (this.hasProgramTick && this.program !== null) {
+            this.program.onTick(tick);
+            if (!this.hash || this.deletionAnimation) return;
+        }
+
         if (
             this.coreTriggerElement !== null &&
             this.elemPrevTick === tick &&
@@ -618,7 +786,7 @@ export default class Bullet extends LivingEntity {
         }
 
         const elapsed = tick - this.spawnTick;
-        if (this.windRange === undefined ? elapsed >= this.lifeLength : this.windRange <= 1e-6 || elapsed >= this.lifeLength * 2 + 1) this.destroy(true);
+        if (this.orbiting !== "secondary" && (this.windRange === undefined ? elapsed >= this.lifeLength : this.windRange <= 1e-6 || elapsed >= this.lifeLength * 2 + 1)) this.destroy(true);
         // TODO(ABC):
         // This code will be reimplemented in the update that allows for easy camera entity switches
         if ((this.relationsData.values.team?.entityState || 0) & EntityStateFlags.needsDelete) this.relationsData.values.team = null

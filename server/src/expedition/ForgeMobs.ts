@@ -65,7 +65,7 @@ export class SlagLadle extends RestingMob {
         if (this.followUp) {
             if (tick<this.retry) return this.halt();
             const range = this.attackRange(rules.droplet.range);
-            const target = this.canTrigger && this.nearest(range,this.zone.targets.filter(t=>this.visible(t,range) && !this.zone.domeGrid.between(at(this),at(t))));
+            const target = this.canTrigger && this.nearest(range,this.foes.filter(t=>this.visible(t,range) && !this.zone.domeGrid.between(at(this),at(t))));
             this.followUp = false;
             if (target && this.moves) {
                 if (this.moves.event(target)) return;
@@ -157,7 +157,7 @@ export class HeatSink extends ForgeMob {
         super.tick(tick);
         if (!alive(this) || this.jammed || this.staggered || this.returning || this.skill?.active || this.inFormation || this.orders) return;
         const p = at(this), size = this.physicsData.values.size;
-        for (const tank of this.zone.targets) {
+        for (const tank of this.foes) {
             const pull = sinkPull(tank.positionData.x-p.x,tank.positionData.y-p.y,size);
             if (pull && !tank.isPhased() && this.clearPath(p,at(tank))) this.zone.push(tank,pull);
         }

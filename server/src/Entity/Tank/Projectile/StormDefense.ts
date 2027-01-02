@@ -24,7 +24,7 @@ export class Sonic extends StormShot {
             if (!canHitInArea(this, u)) return false;
             const dx = u.positionData.x - x, dy = u.positionData.y - y;
             const ahead = dx * c + dy * s, side = Math.abs(dy * c - dx * s);
-            if (side * edgeX > ahead * edgeY) {
+            if (half < Math.PI && side * edgeX > ahead * edgeY) {
                 const d = Math.max(0, Math.min(reach, ahead * edgeX + side * edgeY));
                 if ((ahead - d * edgeX) ** 2 + (side - d * edgeY) ** 2 > u.physicsData.size ** 2) return false;
             }
@@ -46,13 +46,14 @@ export class Sonic extends StormShot {
                 else if (unit.fieldPull(this.owner, 0)) unit.applyExternalKnockback(push * Math.cos(normal), push * Math.sin(normal));
             }
         }
+        const endLen = reach * freeWay(this.game, x, y, x + reach * c, y + reach * s);
+        this.program?.setInstantEndpoint(x + endLen * c, y + endLen * s);
         this.game.emitVisualEvent({ kind: VisualEventKind.Sonic, x, y, to: { x: x + reach * c, y: y + reach * s },
             radius: reach, color: 0xffd36e, durationMs: 240 });
         this.destroy(false);
     }
 }
 
-const tunnels = new WeakMap<ObjectEntity, Wind>();
 const pushed = new WeakMap<LivingEntity, number>();
 const BEAT = 5;
 
@@ -67,9 +68,8 @@ export class Wind extends StormShot {
         if (grid?.at(x, y, half)) return this.destroy(false);
         const length = this.length(reach);
         if (length < 1) return this.destroy(false);
-        tunnels.get(this.barrelEntity)?.destroy(false);
         if (!this.place("wind", length, width)) return this.destroy(false);
-        tunnels.set(this.barrelEntity, this);
+        this.program?.setInstantEndpoint(x + this.c * length, y + this.s * length);
         this.game.entities.weaponAreas.add(this);
     }
 
@@ -94,6 +94,11 @@ export class Wind extends StormShot {
         const length = this.game.entities.hasSolidWalls ? this.length(this.physicsData.size) : this.physicsData.size;
         if (length < 1) return this.destroy(false);
         this.physicsData.size = length;
+        this.program?.setInstantEndpoint(x + c * length, y + s * length);
+        if (this.hasProgramTick && this.program) {
+            this.program.onTick(tick);
+            if (!this.hash || this.deletionAnimation) return;
+        }
         const dx = c * length / 2, dy = s * length / 2;
         const units = livingInBox(game, x + dx, y + dy, Math.abs(dx) + Math.abs(s) * half, Math.abs(dy) + Math.abs(c) * half, u => {
             if (u === this || u.isShield() || u.isDrone() || u instanceof Trap || !u.physicsData.sides || u.isPhased()) return false;
@@ -125,7 +130,6 @@ export class Wind extends StormShot {
     }
 
     public override delete() {
-        if (tunnels.get(this.barrelEntity) === this) tunnels.delete(this.barrelEntity);
         this.game.entities.weaponAreas.delete(this);
         super.delete();
     }

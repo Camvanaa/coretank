@@ -1,0 +1,22 @@
+/** Fills the registries of effects, special projectiles, acts and passives. The server imports it once, after the entities. */
+import "./acts/convert";
+import "./acts/tank";
+import "./effects/allegiance";
+import "./effects/bounces";
+import "./effects/copies";
+import "./effects/light";
+import "./effects/motion";
+import "./effects/necromancy";
+import "./effects/secondaries";
+import "./effects/status";
+import "./effects/trails";
+import "./passives/ghost";
+import "./passives/guard";
+import "./special/fields";
+import "./special/heal";
+import "./special/large";
+import "./special/morph";
+import "./special/placement";
+import "./special/summons";
+import "./special/travel";
+import "./special/weather";

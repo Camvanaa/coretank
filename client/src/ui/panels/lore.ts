@@ -1,14 +1,27 @@
 import type { Account } from "../../../../shared/src/account";
-import { CHAPTERS, TEXT_COLLECTION_POINTS, TEXT_POINTS, type Chapter, type TextLook } from "../../../../shared/src/catalog/story";
+import type { BossKind } from "../../../../shared/src/catalog/expedition";
+import {
+    BOSS_CHAPTER_FINALE,
+    BOSS_CHAPTER_ID,
+    CHAPTERS,
+    REGION_BOSSES,
+    TEXT_COLLECTION_POINTS,
+    TEXT_POINTS,
+    type Chapter,
+    type ChapterId,
+    type TextLook,
+} from "../../../../shared/src/catalog/story";
 import type { ZoneId } from "../../../../shared/src/layeredMap";
 import type { SquadZone } from "../../../../shared/src/squad";
-import { chapterOpen, textId, zoneOpen, type StoryProgress } from "../../../../shared/src/story";
+import { chapterOpen, currentStep, readingOptions, textId, zoneOpen, type StoryProgress } from "../../../../shared/src/story";
 import { account as currentAccount } from "../../account";
 import {
+    beatenBosses,
     clearTrackedText,
     formatChapterRequirement,
     formatChapterTitle,
     formatPointsBadge,
+    formatRegionBossName,
     formatStepTask,
     getStoryRevision,
     getTrackedText,
@@ -23,7 +36,7 @@ import { SILHOUETTES } from "../arena/icons";
 import { icon } from "../home/parts";
 import { Panel, type PanelHost } from "./frame";
 
-const CHAPTER_LIST = Object.entries(CHAPTERS) as [ZoneId, Chapter][];
+const CHAPTER_LIST = Object.entries(CHAPTERS) as [ChapterId, Chapter][];
 const TEXT_ZONE_LIST = Object.entries(TEXT_POINTS) as [ZoneId, readonly NonNullable<(typeof TEXT_POINTS)[ZoneId]>[number][]][];
 
 const LOOK_ICONS: Readonly<Record<TextLook, string>> = {
@@ -43,7 +56,7 @@ export class LorePanel extends Panel {
     private drawnLore: string | undefined;
     private storyRev = -1;
     private lastAccount: Account | undefined;
-    private readonly expandedChapters = new Set<ZoneId>();
+    private readonly expandedChapters = new Set<ChapterId>();
     private readonly expandedTextZones = new Set<ZoneId>();
     private readonly manualCollapsedTextZones = new Set<ZoneId>();
     private textZonesInit = false;
@@ -52,7 +65,14 @@ export class LorePanel extends Panel {
 
     public constructor(host: PanelHost, private readonly zone: SquadZone | null) {
         super("lore", host, "panel.lore");
-        if (zone && (zone in CHAPTERS)) this.expandedChapters.add(zone as ZoneId);
+        if (zone && (zone in CHAPTERS)) {
+            const steps = mergedStoryProgress(currentAccount?.story)?.steps;
+            if (steps && !currentStep(zone as ZoneId, steps) && currentStep(BOSS_CHAPTER_ID, steps)) {
+                this.expandedChapters.add(BOSS_CHAPTER_ID);
+            } else {
+                this.expandedChapters.add(zone as ChapterId);
+            }
+        }
         this.body.append(this.lore);
     }
 
@@ -128,15 +148,17 @@ export class LorePanel extends Panel {
 
     private renderLore(acct: Account, story: StoryProgress): void {
         const readSet = new Set(story.texts);
+        const beaten = beatenBosses();
         const tracked = getTrackedText();
         const orderedZones = this.orderedTextZones();
         this.syncDefaultTextZones(story, readSet, tracked, orderedZones);
 
-        const cpKey = CHAPTER_LIST.map(([z]) => (this.checkpointDone(acct, z) ? "1" : "0")).join("");
+        const cpKey = CHAPTER_LIST.map(([id]) => (id !== BOSS_CHAPTER_ID && this.checkpointDone(acct, id) ? "1" : "0")).join("");
         const key = [
             getLocale(),
             cpKey,
-            CHAPTER_LIST.map(([z]) => `${story.steps[z] ?? 0}:${story.kills[z] ?? 0}`).join(","),
+            CHAPTER_LIST.map(([id]) => `${story.steps[id] ?? 0}:${story.kills[id] ?? 0}`).join(","),
+            [...beaten].sort().join(","),
             story.texts.length,
             tracked?.place.id ?? "",
             [...this.expandedChapters].sort().join(","),
@@ -151,8 +173,8 @@ export class LorePanel extends Panel {
 
         nodes.push(el("div", "pn-section ol-thin", {}, [t("book.loreChapters")]));
         const chaptersWrap = el("div", "pn-lore-chapters");
-        for (const [zone, chapter] of CHAPTER_LIST) {
-            chaptersWrap.append(this.buildChapterCard(acct, story, zone, chapter));
+        for (const [chapterId, chapter] of CHAPTER_LIST) {
+            chaptersWrap.append(this.buildChapterCard(acct, story, chapterId, chapter, readSet, beaten));
         }
         nodes.push(chaptersWrap);
 
@@ -198,25 +220,39 @@ export class LorePanel extends Panel {
         ]);
     }
 
-    private buildChapterCard(acct: Account, story: StoryProgress, zone: ZoneId, chapter: Chapter): HTMLElement {
+    private buildChapterCard(
+        acct: Account,
+        story: StoryProgress,
+        chapterId: ChapterId,
+        chapter: Chapter,
+        readSet: ReadonlySet<string>,
+        beaten: ReadonlySet<BossKind>
+    ): HTMLElement {
+        const isBossChapter = chapterId === BOSS_CHAPTER_ID;
         const total = chapter.steps.length;
-        const done = Math.min(total, story.steps[zone] ?? 0);
-        const open = chapterOpen(zone, story.steps);
+        const done = Math.min(total, story.steps[chapterId] ?? 0);
+        const open = chapterOpen(chapterId, story.steps);
         const completed = done >= total;
-        const expanded = open && this.expandedChapters.has(zone);
+        const expanded = open && this.expandedChapters.has(chapterId);
         const curStep = open && !completed ? chapter.steps[done] : undefined;
-        const kills = story.kills[zone] ?? 0;
-        const cpDone = this.checkpointDone(acct, zone);
+        const kills = story.kills[chapterId] ?? 0;
+        const cpDone = isBossChapter ? false : this.checkpointDone(acct, chapterId);
+        const curReadDone = !isBossChapter && curStep?.read
+            ? readingOptions(curStep.read).some((n) => readSet.has(textId(chapterId, n)))
+            : false;
 
+        const zoneLabel = isBossChapter ? t("book.loreAllZones") : t(`mode.${chapterId}` as MessageKey);
         const titleLine = el("div", "pn-lore-ch-top", {}, [
             el("span", "pn-lore-ch-title ol-thin", {}, [formatChapterTitle(chapter)]),
-            el("span", "pn-lore-ch-zone ol-thin", {}, [t(`mode.${zone}` as MessageKey)]),
+            el("span", "pn-lore-ch-zone ol-thin", {}, [zoneLabel]),
         ]);
         const subText = !open
             ? formatChapterRequirement(chapter)
             : completed
               ? t("book.loreDone")
-              : formatStepTask(curStep!, kills, cpDone);
+              : isBossChapter
+                ? t("book.loreBossSub")
+                : formatStepTask(curStep!, kills, cpDone, curReadDone);
         const subLine = el("div", `pn-lore-ch-sub${open ? "" : " is-locked"}`, {}, [subText]);
 
         const rightChildren: HTMLElement[] = [];
@@ -249,52 +285,94 @@ export class LorePanel extends Panel {
         noFocus(headBtn);
         if (open) {
             headBtn.addEventListener("click", () => {
-                if (this.expandedChapters.has(zone)) this.expandedChapters.delete(zone);
-                else this.expandedChapters.add(zone);
+                if (this.expandedChapters.has(chapterId)) this.expandedChapters.delete(chapterId);
+                else this.expandedChapters.add(chapterId);
                 this.renderLore(acct, mergedStoryProgress(acct.story) ?? EMPTY_STORY);
             });
         }
 
-        const isCurrentZone = open && !completed && zone === this.zone;
+        const isCurrentZone = open && !completed && (
+            isBossChapter
+                ? Boolean(this.zone && (this.zone in CHAPTERS) && !currentStep(this.zone as ZoneId, story.steps))
+                : chapterId === this.zone
+        );
         const card = el(
             "div",
             `pn-lore-ch${!open ? " is-locked" : completed ? " is-done" : " is-open"}${isCurrentZone ? " is-current" : ""}${expanded ? " is-expanded" : ""}`,
-            { "data-chapter": zone },
+            { "data-chapter": chapterId },
             [headBtn]
         );
 
         if (expanded) {
             const body = el("div", "pn-lore-ch-body");
-            chapter.steps.forEach((step, idx) => {
-                const state = idx < done ? "done" : idx === done ? "current" : "future";
-                const mark = state === "done" ? "✓" : state === "current" ? "▸" : "·";
-                const label = state === "future"
-                    ? t("book.loreStepNum", { n: idx + 1 })
-                    : state === "current"
-                      ? formatStepTask(step, kills, cpDone)
-                      : localizeText(step.task);
-
-                const rowHead = el("div", "pn-lore-step-head", {}, [
-                    el("span", `pn-lore-step-mark is-${state} ol-thin`, { "aria-hidden": "true" }, [mark]),
-                    el("span", "pn-lore-step-task", {}, [label]),
-                ]);
-                if (step.points) {
-                    rowHead.append(
-                        el("span", `pn-lore-pts ol-thin${state === "done" ? " is-earned" : ""}`, {}, [formatPointsBadge(step.points)])
+            if (isBossChapter) {
+                if (chapter.steps[0]?.start) {
+                    body.append(el("p", "pn-lore-quote", {}, [localizeText(chapter.steps[0].start)]));
+                }
+                for (const target of REGION_BOSSES) {
+                    const isBeaten = completed || target.kinds.some((k) => beaten.has(k));
+                    const state = isBeaten ? "done" : "current";
+                    const mark = isBeaten ? "✓" : "▸";
+                    const label = `${t(`mode.${target.zone}` as MessageKey)} · ${formatRegionBossName(target.kinds)}`;
+                    const statusBadge = el(
+                        "span",
+                        `pn-lore-badge${isBeaten ? " is-done" : ""} ol-thin`,
+                        {},
+                        [t(isBeaten ? "book.loreBossBeaten" : "book.loreBossPending")]
+                    );
+                    const rowHead = el("div", "pn-lore-step-head", {}, [
+                        el("span", `pn-lore-step-mark is-${state} ol-thin`, { "aria-hidden": "true" }, [mark]),
+                        el("span", "pn-lore-step-task", {}, [label]),
+                        statusBadge,
+                    ]);
+                    const stepEl = el("div", `pn-lore-step is-${state}`, {}, [rowHead]);
+                    if (isBeaten) {
+                        stepEl.append(el("p", "pn-lore-quote", {}, [localizeText(target.end)]));
+                    }
+                    body.append(stepEl);
+                }
+                if (completed) {
+                    body.append(
+                        el("div", "pn-lore-step is-done", {}, [
+                            el("p", "pn-lore-quote", {}, [localizeText(BOSS_CHAPTER_FINALE)]),
+                        ])
                     );
                 }
+            } else {
+                chapter.steps.forEach((step, idx) => {
+                    const state = idx < done ? "done" : idx === done ? "current" : "future";
+                    const mark = state === "done" ? "✓" : state === "current" ? "▸" : "·";
+                    const stepReadDone = step.read
+                        ? readingOptions(step.read).some((n) => readSet.has(textId(chapterId, n)))
+                        : false;
+                    const label = state === "future"
+                        ? t("book.loreStepNum", { n: idx + 1 })
+                        : state === "current"
+                          ? formatStepTask(step, kills, cpDone, stepReadDone)
+                          : localizeText(step.task);
 
-                const stepEl = el("div", `pn-lore-step is-${state}`, {}, [rowHead]);
-                if (state === "done" || state === "current") {
-                    if (step.start) {
-                        stepEl.append(el("p", "pn-lore-quote", {}, [localizeText(step.start)]));
+                    const rowHead = el("div", "pn-lore-step-head", {}, [
+                        el("span", `pn-lore-step-mark is-${state} ol-thin`, { "aria-hidden": "true" }, [mark]),
+                        el("span", "pn-lore-step-task", {}, [label]),
+                    ]);
+                    if (step.points) {
+                        rowHead.append(
+                            el("span", `pn-lore-pts ol-thin${state === "done" ? " is-earned" : ""}`, {}, [formatPointsBadge(step.points)])
+                        );
                     }
-                    if (state === "done" && step.end) {
-                        stepEl.append(el("p", "pn-lore-quote", {}, [localizeText(step.end)]));
+
+                    const stepEl = el("div", `pn-lore-step is-${state}`, {}, [rowHead]);
+                    if (state === "done" || state === "current") {
+                        if (step.start) {
+                            stepEl.append(el("p", "pn-lore-quote", {}, [localizeText(step.start)]));
+                        }
+                        if (state === "done" && step.end) {
+                            stepEl.append(el("p", "pn-lore-quote", {}, [localizeText(step.end)]));
+                        }
                     }
-                }
-                body.append(stepEl);
-            });
+                    body.append(stepEl);
+                });
+            }
             card.append(body);
         }
 

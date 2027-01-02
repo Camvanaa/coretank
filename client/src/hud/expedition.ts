@@ -17,18 +17,20 @@ import type { DiepNetClient } from "../net/client";
 import { isSpiralRoom, type HealthRemainder } from "../protocol/state";
 import { onCanvasRecover } from "../render/canvasGuard";
 import { COVER_COLORS, GROUND } from "../render/groundLooks";
-import { shareParts } from "../render/health";
+import { fullHealth, shareParts } from "../render/health";
 import { discoverShortcut } from "../render/shortcutMemory";
 import { resolveZoneId, type ZoneId } from "../render/zoneTheme";
 import { closeButton, el, isTouch, noFocus, setShown, setStyle, setText, shade, toggleClass, withIcon } from "../ui/arena/dom";
 import { ICONS, SILHOUETTES } from "../ui/arena/icons";
-import { ZONE_KEYS, formatKeyCode } from "../ui/arena/settings";
+import { ZONE_KEYS, formatKeyCode, type MinimapTier } from "../ui/arena/settings";
 import { HealthFill } from "../ui/components/bar";
 import { rarityTextColor } from "../ui/components/barrelCell";
 import { TalentTree } from "../ui/components/talentTree";
 import { getUiRenderContext } from "../ui/components/renderContext";
 import { button, icon } from "../ui/home/parts";
 import { closePanel, openPanelId, type PanelId as AccountPanelId } from "../ui/panels";
+import type { WorldMapViewMode } from "../render/worldMap";
+import { isSoloZone } from "./colosseum";
 import { DungeonIntroTip, PyramidMazeTimer } from "./dungeonHud";
 import { pyramidExploration, safeBiomeMapColor } from "./dungeonMap";
 import { closeFieldGear, fieldGear, isFieldGearOpen, tickFieldGear } from "./fieldGear";
@@ -43,7 +45,7 @@ const PLACE_COOLDOWN_MS = 12_000;
 const PLACE_SHOW_MS = 2600;
 const PLACE_FADE_MS = 380;
 
-type PanelId = keyof typeof ZONE_KEYS;
+type PanelId = keyof typeof ZONE_KEYS | "etch";
 type ZoneBarEntry = ZoneBar & { remainder?: HealthRemainder };
 
 class ZoneBarCard {
@@ -63,6 +65,7 @@ class ZoneBarCard {
         this.track,
         this.stake,
     ]);
+    private readonly parts = fullHealth();
     private rendered?: ZoneBarEntry;
     private renderedStake?: ZoneStake;
 
@@ -84,7 +87,7 @@ class ZoneBarCard {
             toggleClass(this.stake, "is-met", dealt >= need);
         }
         const { color } = RARITIES[bar.rarity] ?? RARITIES[0];
-        const parts = shareParts(bar.max > 0 ? bar.hp / bar.max : 0, bar.remainder, now);
+        const parts = shareParts(bar.max > 0 ? bar.hp / bar.max : 0, bar.remainder, now, this.parts);
         this.fill.set(parts, color);
         if (this.rendered === bar) return;
         this.rendered = bar;
@@ -112,11 +115,12 @@ class ZoneBarCard {
     }
 }
 
-/** The column at the bottom left, from top to bottom (after florr: Bag, Talents, Craft, plus Field Loadouts). */
+/** The column at the bottom left, from top to bottom (after florr: Bag, Talents, Craft, Programmable Barrels, plus Field Loadouts). */
 const PANELS: readonly { id: PanelId; className: string; svg: string; label: MessageKey }[] = [
     { id: "bag", className: "zone-bag-open", svg: SILHOUETTES.bag, label: "inventory.title" },
     { id: "stats", className: "zone-stat-toggle", svg: SILHOUETTES.talents, label: "zone.statsTitle" },
     { id: "craft", className: "zone-craft-open", svg: SILHOUETTES.craft, label: "panel.craft" },
+    { id: "etch", className: "zone-etch-open", svg: SILHOUETTES.etch, label: "etch.title" },
     { id: "gear", className: "zone-gear-open", svg: SILHOUETTES.wrench, label: "gear.title" },
 ];
 
@@ -188,6 +192,13 @@ export class ExpeditionHud {
     /** Set between leaving the zone and the answer from the home page connection. */
     private leaving = false;
     private wasVisible = false;
+    private lastTitleZoneId: ZoneId | null = null;
+    private lastTitleArea: unknown = undefined;
+    private lastTitleShortcut = false;
+    private cornerTier: MinimapTier;
+    private hoverExpanded = false;
+    private altHeld = false;
+    private openedViaTouchCycle = false;
 
     constructor(
         private readonly net: DiepNetClient,
@@ -198,15 +209,24 @@ export class ExpeditionHud {
         private readonly getMapKey: () => string,
         private readonly getTopClearance: () => number,
         onSpiralDock?: () => void,
-        private readonly onDockOpen?: () => void
+        private readonly onDockOpen?: () => void,
+        initialTier: MinimapTier = "small",
+        private readonly onSaveTier?: (tier: MinimapTier) => void
     ) {
+        this.cornerTier = initialTier;
         this.mapOverlay = new ZoneMapOverlay(
             () => this.closeMap(),
             (zone, checkpoint) => {
                 this.net.travelTo(zone, checkpoint);
                 this.closeMap();
             },
-            onSpiralDock
+            onSpiralDock,
+            (hovered) => {
+                if (!this.blocked()) this.setMinimapHovered(hovered);
+            },
+            (touch) => {
+                if (!this.blocked()) this.onMinimapClick(touch);
+            }
         );
         this.story = new StoryHud(
             () => this.openLore(),
@@ -242,6 +262,11 @@ export class ExpeditionHud {
         ];
 
         window.addEventListener("keydown", (e) => this.onKeyDown(e));
+        window.addEventListener("keyup", (e) => this.onKeyUp(e), true);
+        window.addEventListener("blur", () => this.clearTransientMapState());
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) this.clearTransientMapState();
+        });
         // The open tree has the arrow keys; WASD still drives
         const treeKey = (e: KeyboardEvent) => {
             if (!this.statsOpen || this.root.hidden || this.blocked() || e.target instanceof HTMLInputElement) return;
@@ -256,40 +281,119 @@ export class ExpeditionHud {
         });
     }
 
+    private clearTransientMapState(): void {
+        this.hoverExpanded = false;
+        if (this.altHeld) {
+            this.altHeld = false;
+            this.mapOverlay.setTempDifficulty(false);
+        }
+    }
+
+    private isAltCode(code: string): boolean {
+        return code === "AltLeft" || code === "AltRight";
+    }
+
+    private isEditableTarget(target: EventTarget | null): boolean {
+        return (
+            target instanceof HTMLInputElement ||
+            target instanceof HTMLTextAreaElement ||
+            target instanceof HTMLSelectElement ||
+            Boolean(target instanceof HTMLElement && target.isContentEditable)
+        );
+    }
+
+    private onKeyUp(e: KeyboardEvent): void {
+        if (!this.altHeld || !this.isAltCode(e.code)) return;
+        e.preventDefault();
+        this.altHeld = false;
+        this.mapOverlay.setTempDifficulty(false);
+    }
+
     private onKeyDown(e: KeyboardEvent): void {
         if (
             this.root.hidden ||
             isSpiralRoom(this.net.state) ||
             this.blocked() ||
             e.defaultPrevented ||
-            e.repeat ||
-            e.ctrlKey ||
-            e.altKey ||
-            e.metaKey ||
-            e.target instanceof HTMLInputElement
+            e.isComposing ||
+            e.keyCode === 229 ||
+            this.isEditableTarget(e.target)
         ) {
             return;
         }
+        // Hold Alt to temporarily preview difficulty colours on Small, Medium, and Large maps.
+        if (this.isAltCode(e.code) && !e.ctrlKey && !e.metaKey && !this.isBound(e.code)) {
+            if (this.isThreeTierActive || this.mapOverlay.isOpen) {
+                e.preventDefault();
+                if (!this.altHeld) {
+                    this.altHeld = true;
+                    this.mapOverlay.setTempDifficulty(true);
+                }
+            }
+            return;
+        }
+        if (e.repeat || e.ctrlKey || e.metaKey) return;
         if (this.mapOverlay.isOpen && (e.key === "Escape" || e.code === "Escape")) {
             e.preventDefault();
             e.stopImmediatePropagation();
             this.closeMap();
             return;
         }
+        // Allow cycling map tiers even while Alt is held for live difficulty comparison.
         if (e.code === this.getMapKey()) {
             e.preventDefault();
-            this.toggleMap();
+            this.cycleMapKey();
             return;
         }
+        if (e.altKey) return;
         if (e.code === ZONE_KEYS.book && !this.isBound(e.code)) {
             e.preventDefault();
             this.toggleTopAccountPanel("book");
             return;
         }
-        const panel = PANELS.find(({ id }) => ZONE_KEYS[id] === e.code);
+        const panel = PANELS.find(({ id }) => id in ZONE_KEYS && ZONE_KEYS[id as keyof typeof ZONE_KEYS] === e.code);
         if (panel && !this.isBound(e.code)) {
             e.preventDefault();
             this.toggle(panel.id);
+        }
+    }
+
+    /** True in co-op surface regions and dungeons (`anthill`, `pyramid`); false in Colosseum, Spiral, Sandbox, and PvP. */
+    public get isThreeTierActive(): boolean {
+        if (this.root.hidden || isSpiralRoom(this.net.state) || !this.net.state.isAlive()) return false;
+        const zoneId = resolveZoneId(this.net.state.serverGamemode);
+        return Boolean(zoneId && !isSoloZone(zoneId));
+    }
+
+    public get savedCornerTier(): MinimapTier {
+        return this.cornerTier;
+    }
+
+    public get effectiveCornerTier(): MinimapTier {
+        return this.cornerTier === "medium" || this.hoverExpanded ? "medium" : "small";
+    }
+
+    public get effectiveMapTier(): "small" | "medium" | "large" {
+        if (this.mapOverlay.isOpen) return "large";
+        return this.effectiveCornerTier;
+    }
+
+    public get cornerViewMode(): WorldMapViewMode {
+        return this.altHeld ? "difficulty" : "biome";
+    }
+
+    public get isAltDifficultyHeld(): boolean {
+        return this.altHeld;
+    }
+
+    /** Temporarily expands Small minimap to Medium while hovered with a fine pointer; collapses on leave. */
+    public setMinimapHovered(hovered: boolean): void {
+        if (!hovered) {
+            this.hoverExpanded = false;
+            return;
+        }
+        if (this.isThreeTierActive && !this.mapOverlay.isOpen && this.cornerTier === "small") {
+            this.hoverExpanded = true;
         }
     }
 
@@ -302,21 +406,79 @@ export class ExpeditionHud {
         return this.mapOverlay.isOpen;
     }
 
-    public closeMap(): void {
-        this.mapOverlay.setOpen(false);
+    private setSavedCornerTier(tier: MinimapTier): void {
+        if (this.cornerTier === tier) return;
+        this.cornerTier = tier;
+        this.onSaveTier?.(tier);
     }
 
-    public toggleMap(): void {
-        if (this.root.hidden || isSpiralRoom(this.net.state) || !this.net.state.isAlive() || !resolveZoneId(this.net.state.serverGamemode)) return;
-        if (this.mapOverlay.isOpen) {
-            this.mapOverlay.setOpen(false);
-            return;
-        }
+    private openLargeMap(fromTouchCycle: boolean): void {
         this.closePanels();
+        this.openedViaTouchCycle = fromTouchCycle;
+        this.hoverExpanded = false;
         this.onDockOpen?.();
         this.placeBanner.hidden = true;
         this.placeBanner.classList.remove("is-fading");
+        this.mapOverlay.setTempDifficulty(this.altHeld);
         this.mapOverlay.setOpen(true);
+    }
+
+    public closeMap(forceTier?: MinimapTier): void {
+        const wasTouchCycle = this.openedViaTouchCycle;
+        this.openedViaTouchCycle = false;
+        this.hoverExpanded = false;
+        if (!this.mapOverlay.isOpen) return;
+        this.mapOverlay.setOpen(false);
+        if (forceTier) {
+            this.setSavedCornerTier(forceTier);
+        } else if (wasTouchCycle) {
+            // Touch has no M key: closing Large via × completes Small -> Medium -> Large -> Small.
+            this.setSavedCornerTier("small");
+        }
+    }
+
+    /** Map key (default M): cycles Small -> Medium -> Large -> Small in three-tier zones; toggles Large in Colosseum. */
+    public cycleMapKey(): void {
+        if (this.root.hidden || isSpiralRoom(this.net.state) || !this.net.state.isAlive() || !resolveZoneId(this.net.state.serverGamemode)) return;
+        if (!this.isThreeTierActive) {
+            if (this.mapOverlay.isOpen) this.closeMap();
+            else this.openLargeMap(false);
+            return;
+        }
+        if (this.mapOverlay.isOpen) {
+            this.closeMap("small");
+            return;
+        }
+        if (this.cornerTier === "small") {
+            this.hoverExpanded = false;
+            this.setSavedCornerTier("medium");
+            return;
+        }
+        this.openLargeMap(false);
+    }
+
+    /** Clicking/tapping the top-right minimap: touch cycles Small -> Medium -> Large; desktop opens Large directly. */
+    public onMinimapClick(touch: boolean): void {
+        if (this.root.hidden || isSpiralRoom(this.net.state) || !this.net.state.isAlive() || !resolveZoneId(this.net.state.serverGamemode)) return;
+        if (!this.isThreeTierActive) {
+            if (this.mapOverlay.isOpen) this.closeMap();
+            else this.openLargeMap(false);
+            return;
+        }
+        if (touch) {
+            if (this.cornerTier === "small") {
+                this.hoverExpanded = false;
+                this.setSavedCornerTier("medium");
+            } else {
+                this.openLargeMap(true);
+            }
+            return;
+        }
+        this.openLargeMap(false);
+    }
+
+    public toggleMap(): void {
+        this.cycleMapKey();
     }
 
     public openMapAt(zone: ZoneId, x: number, y: number): void {
@@ -325,6 +487,7 @@ export class ExpeditionHud {
         this.onDockOpen?.();
         this.placeBanner.hidden = true;
         this.placeBanner.classList.remove("is-fading");
+        this.mapOverlay.setTempDifficulty(this.altHeld);
         this.mapOverlay.openOn(zone, x, y);
     }
 
@@ -364,6 +527,8 @@ export class ExpeditionHud {
         closePanel();
         closeFieldGear();
         this.statsOpen = false;
+        this.hoverExpanded = false;
+        this.openedViaTouchCycle = false;
         this.mapOverlay.setOpen(false);
         this.syncPanels();
     }
@@ -422,7 +587,7 @@ export class ExpeditionHud {
         const { collected } = this.net.state.groundDrops;
         if (collected === this.bagCollected || now < this.nextBagRead) return;
         this.bagCollected = collected;
-        if (this.shownPanel !== "bag" && this.shownPanel !== "craft") return;
+        if (this.shownPanel !== "bag" && this.shownPanel !== "craft" && this.shownPanel !== "etch") return;
         this.nextBagRead = now + 1000;
         refreshAccount().catch(() => {});
     }
@@ -431,8 +596,8 @@ export class ExpeditionHud {
     public syncButtons(): void {
         for (const { id, label } of PANELS) {
             const { btn, key } = this.buttons.get(id)!;
-            const code = ZONE_KEYS[id];
-            const name = this.isBound(code) ? "" : formatKeyCode(code);
+            const code = id in ZONE_KEYS ? ZONE_KEYS[id as keyof typeof ZONE_KEYS] : "";
+            const name = code && !this.isBound(code) ? formatKeyCode(code) : "";
             setText(key, name);
             setShown(key, Boolean(name));
             btn.title = name ? `${t(label)} (${name})` : t(label);
@@ -451,6 +616,8 @@ export class ExpeditionHud {
         for (const card of this.barCards) card.invalidate();
         this.barHeightKey = "";
         this.squad = undefined;
+        this.lastTitleZoneId = null;
+        this.lastTitleArea = undefined;
     }
 
     private resetPlaceBanner(): void {
@@ -796,6 +963,7 @@ export class ExpeditionHud {
             this.wasVisible = visible;
             // The death screen needs the room, and after the respawn nothing should cover the game
             if (!visible) {
+                this.clearTransientMapState();
                 this.closePanels();
                 this.resetPlaceBanner();
             } else if (!account?.bestiary) refreshAccount().catch(() => {});
@@ -861,14 +1029,16 @@ export class ExpeditionHud {
         const py = player?.worldY ?? 0;
 
         // Evaluate Boss and Super bar proximity / visibility every frame
-        const visibleBars = selectVisibleZoneBars(bars, {
-            playerX: px,
-            playerY: py,
-            inBossArena: false,
-            entities: this.net.state.entityList,
-            superMarkers: this.net.state.superMarkers,
-            isBossRelevant: (b) => this.isBossRelevantToPlayer(b, px, py),
-        });
+        const visibleBars = bars.length > 0
+            ? selectVisibleZoneBars(bars, {
+                playerX: px,
+                playerY: py,
+                inBossArena: false,
+                entities: this.net.state.entityList,
+                superMarkers: this.net.state.superMarkers,
+                isBossRelevant: (b) => this.isBossRelevantToPlayer(b, px, py),
+            })
+            : [];
         for (let i = 0; i < this.barCards.length; i++) {
             const bar = visibleBars[i];
             if (bar) this.barCards[i].render(bar, zoneStakes.find((s) => s.kind === bar.kind), now);
@@ -877,7 +1047,7 @@ export class ExpeditionHud {
         setShown(this.bossBar, visibleBars.length > 0);
         this.syncBossClasses(visibleBars);
 
-        const map = zoneMap(zoneId), zone = t(`mode.${zoneId}` as MessageKey);
+        const map = zoneMap(zoneId);
         if (zoneId === "pyramid" && player) {
             pyramidExploration.visitWorld(layoutOf("pyramid"), px, py);
         }
@@ -885,8 +1055,19 @@ export class ExpeditionHud {
         // At a slanted edge the tank may stand in a cell that counts as wall: the last place stays
         const area = cell?.area, isShortcut = cell?.tile === "=";
         if (isShortcut) discoverShortcut(zoneId);
-        if (area) setText(this.title, t("zone.place", { zone, place: isShortcut ? t("zone.shortcut") : localizeText(area.name ?? BIOMES[area.biome]) }));
-        else if (!this.title.textContent) setText(this.title, zone);
+        if (zoneId !== this.lastTitleZoneId || (area && (area !== this.lastTitleArea || isShortcut !== this.lastTitleShortcut)) || !this.title.textContent) {
+            const zone = t(`mode.${zoneId}` as MessageKey);
+            if (area) {
+                setText(this.title, t("zone.place", { zone, place: isShortcut ? t("zone.shortcut") : localizeText(area.name ?? BIOMES[area.biome]) }));
+                this.lastTitleArea = area;
+                this.lastTitleShortcut = isShortcut;
+            } else {
+                setText(this.title, zone);
+                this.lastTitleArea = undefined;
+                this.lastTitleShortcut = false;
+            }
+            this.lastTitleZoneId = zoneId;
+        }
         const { areas, boss: arena } = map.map;
         const safe = isShortcut ? "shortcut" : player && map.domeAt(px, py)?.kind === "gate" ? "gate" : undefined;
         const viewportHeight = viewH || (typeof window !== "undefined" ? window.innerHeight : 0);
@@ -898,8 +1079,6 @@ export class ExpeditionHud {
         });
         this.updatePlaceBanner(zoneId, area, safe, area !== undefined && area === areas[arena.area], now, reducedMotion);
         this.story.update(this.net.state, zoneId, visible, this.mapOverlay.isOpen, now, () => this.measureStoryClearance(now));
-
-        if (this.mapOverlay.isOpen) this.mapOverlay.render(this.net.state, dpr);
 
         const build = this.build();
         if (state === this.previous && build === this.previousBuild) return;

@@ -278,7 +278,7 @@ export const MaulerKit: CoreKit = {
                     attackerPhased: owner.isPhased(),
                     attackerShieldbreaker: false,
                     targetVulnerability: target.effects.summary.vulnerability,
-                    extraVulnerability: target.getFieldExtraVuln(tick),
+                    extraVulnerability: target.getFieldExtraVuln(tick) + (target.programCurses?.bonus("explosion") ?? 0),
                     targetDefensePoints: target.getEffectiveDefensePoints(),
                     targetForcefieldReduction: target.getForcefieldReduction(),
                     targetPhased: target.isPhased(),

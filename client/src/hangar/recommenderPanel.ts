@@ -30,6 +30,7 @@ import { closeButton, el, noFocus, setText, shade, toggleClass } from "../ui/are
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { rarityTextColor } from "../ui/components/barrelCell";
 import { formatGroupedInt } from "../ui/components/xpBar";
+import type { Overlay, OverlayOptions } from "../ui/overlay";
 import {
     RECOMMEND_BOSS_TARGETS,
     computeRecommendFpBounds,
@@ -65,6 +66,7 @@ export interface RecommenderContext {
 export interface RecommenderPanelCallbacks {
     readonly getContext: () => RecommenderContext;
     readonly onApply: (build: RecommendedBuild, source: RecommendSource, withTalents: boolean) => void;
+    readonly openOverlay?: (options: OverlayOptions) => Overlay;
 }
 
 export interface HangarRecommenderPanelApi {
@@ -110,6 +112,7 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
         callbacks: RecommenderPanelCallbacks
     ) {
         let isOpenState = false;
+        let activeOverlay: Overlay | null = null;
         let source: RecommendSource = "owned";
         let bpR: Rarity = 5;
         let std = false;
@@ -136,9 +139,9 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
         const ban = new Set<WeaponId>();
         const previewCanvases: TankCanvas[] = [];
 
-        const titleEl = el("strong", "hg-rec-title ol-thin", {}, [t("hangar.rTtl")]);
+        const titleEl = el("h2", "pn-title hg-rec-title ol", {}, [t("hangar.rTtl")]);
         const coreMetaEl = el("span", "hg-rec-core-meta ol-thin");
-        const closeBtn = closeButton("hg-rec-close", () => close());
+        const closeBtn = closeButton("pn-close hg-rec-close", () => close());
         closeBtn.setAttribute("aria-label", t("hangar.closePanel"));
         closeBtn.title = t("hangar.closePanel");
 
@@ -163,10 +166,7 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
         });
         const filterBarEl = el("div", "hg-rec-filter-bar", {}, [filterSummaryEl, filterToggleBtn]);
 
-        const head = el("div", "hg-rec-head", {}, [
-            el("div", "hg-rec-head-left", {}, [titleEl, coreMetaEl]),
-            closeBtn,
-        ]);
+        const head = el("header", "pn-head hg-rec-head", {}, [titleEl, closeBtn]);
         const filtersEl = el("div", "hg-rec-filters ct-scroll");
         const resultsEl = el("div", "hg-rec-results ct-scroll");
         const rulesGrid = el("div", "hg-rec-drawer-grid ct-scroll");
@@ -174,11 +174,13 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
         // Rules replace the results area, leaving desktop filters above them accessible.
         const outputEl = el("div", "hg-rec-output", {}, [resultsEl, rulesPopEl]);
         const bodyWrapEl = el("div", "hg-rec-body", {}, [filtersEl, outputEl]);
+        const mainWrapEl = el("div", "hg-rec-main", {}, [filterBarEl, bodyWrapEl]);
+        const footEl = el("footer", "hg-rec-foot", {}, [coreMetaEl]);
         const cardEl = el(
             "div",
             "hg-rec-card ct-window ct-win-l",
             { role: "dialog", "aria-modal": "true", "aria-label": t("hangar.rTtl") },
-            [head, filterBarEl, bodyWrapEl]
+            [head, mainWrapEl, footEl]
         );
         const rootEl = el("div", "hg-rec-backdrop", { hidden: true }, [cardEl]);
 
@@ -460,7 +462,7 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
                 );
                 const applyBothBtn = el(
                     "button",
-                    "ab ab-blue hg-btn-sm hg-rec-apply",
+                    "ab ab-green hg-btn-sm hg-rec-apply",
                     {
                         type: "button",
                         disabled: talentLocked,
@@ -966,6 +968,33 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
             filterScroll = 0;
             isOpenState = true;
             rootEl.hidden = false;
+            rootEl.classList.remove("is-closing");
+            if (callbacks.openOverlay && !activeOverlay) {
+                activeOverlay = callbacks.openOverlay({
+                    root: rootEl,
+                    docked: false,
+                    coversBelow: true,
+                    exitMs: 120,
+                    onBeforeRemove: () => {
+                        rootEl.classList.remove("is-open");
+                        rootEl.classList.add("is-closing");
+                    },
+                    onEscape: () => dismissPopup(),
+                    onClose: () => {
+                        cancelRefreshRaf();
+                        activeOverlay = null;
+                        targetDdOpen = false;
+                        rulesOpen = false;
+                        filtersDrawerOpen = false;
+                        isOpenState = false;
+                        rootEl.classList.remove("is-open");
+                    },
+                });
+                void rootEl.offsetWidth;
+                rootEl.classList.add("is-open");
+            } else {
+                rootEl.classList.add("is-open");
+            }
             render();
             resultsEl.scrollTop = 0;
             rulesGrid.scrollTop = 0;
@@ -974,10 +1003,15 @@ export class HangarRecommenderPanel implements HangarRecommenderPanelApi {
         const close = (): void => {
             cancelRefreshRaf();
             if (!isOpenState) return;
+            if (activeOverlay) {
+                activeOverlay.close();
+                return;
+            }
             targetDdOpen = false;
             rulesOpen = false;
             filtersDrawerOpen = false;
             isOpenState = false;
+            rootEl.classList.remove("is-open");
             rootEl.hidden = true;
         };
 

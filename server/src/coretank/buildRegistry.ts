@@ -215,7 +215,7 @@ export function collectActiveBuildIds(game: GameServer): Set<number> {
  *   repeat weaponCount:
  *     stringNT kind
  *     u8       rarity
- *     u8       flags  (bit 0 = hasMount, bit 1 = hasAim)
+ *     u8       flags  (bit 0 = hasMount, bit 1 = hasAim, bits 2..7 = etchCode)
  *     [vi mount if bit 0]
  *     [vi aim   if bit 1]
  */
@@ -229,7 +229,7 @@ export function encodeBuildInfoPacket(record: BuildInfoRecord): Uint8Array {
         w.stringNT(weapon.kind);
         w.u8(weapon.rarity);
         const flags = (weapon.mount !== undefined ? 1 : 0) | (weapon.aim !== undefined ? 2 : 0);
-        w.u8(flags);
+        w.u8(flags | ((weapon.etchCode ?? 0) << 2));
         if (weapon.mount !== undefined) w.vi(weapon.mount);
         if (weapon.aim !== undefined) w.vi(weapon.aim);
     }

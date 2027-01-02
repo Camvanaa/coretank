@@ -32,9 +32,11 @@
 #arena-hud .hm-corner.is-settings { --c: var(--ct-panel-settings); --d: var(--ct-panel-settings-bd); }
 #arena-hud .hm-corner.is-account { --c: var(--ct-panel-account); --d: var(--ct-panel-account-bd); }
 #arena-hud .hm-corner.is-changelog { --c: var(--ct-panel-changelog); --d: var(--ct-panel-changelog-bd); }
+#arena-hud .hm-corner.is-qq { --c: var(--ct-panel-qq); --d: var(--ct-panel-qq-bd); }
 #arena-hud .hm-corner.is-lore { --c: var(--ct-panel-lore); --d: var(--ct-panel-lore-bd); }
 #arena-hud .hm-corner.is-bag { --c: var(--ct-panel-bag); --d: var(--ct-panel-bag-bd); }
 #arena-hud .hm-corner.is-craft { --c: var(--ct-panel-craft); --d: var(--ct-panel-craft-bd); }
+#arena-hud .hm-corner.is-etch { --c: var(--ct-panel-etch); --d: var(--ct-panel-etch-bd); }
 #arena-hud .hm-corner.is-hangar,
 #arena-hud .hm-corner.is-gear { --c: var(--ct-panel-gear); --d: var(--ct-panel-gear-bd); }
 #arena-hud .hm-corner.is-stats { --c: var(--ct-panel-talent); --d: var(--ct-panel-talent-bd); }
@@ -105,7 +107,7 @@
     pointer-events: auto;
 }
 /* Behind a full-screen overlay; a question leaves the page in sight */
-#arena-hud:has(> .starter-overlay, > .hg-overlay.is-on) .ah-lobby { visibility: hidden; transition: none; }
+#arena-hud:has(> .starter-overlay, > .hg-overlay.is-on, > .pr-overlay.is-open, > .hg-rec-backdrop.is-open) .ah-lobby { visibility: hidden; transition: none; }
 #game-stage:has(> #arena-hud[data-screen="lobby"]) > #console-toggle,
 #arena-hud[data-screen="lobby"] :is(.ah-top-row, .ah-board) { visibility: hidden; }
 /* Reserve the vertical space shared by the zone row and the open squad. */
@@ -574,47 +576,96 @@
 #arena-hud .hm-zone-btn.is-on { border-color: #ffffff; }
 #arena-hud .hm-zone-btn:focus-visible { outline: .16em solid #ffffff; outline-offset: .12em; }
 
-/* Home world map start-checkpoint picker modal (shares L-tier .ct-win-l size with ZoneMapOverlay) */
+/* Start point: the world map as a scene, its sea over the whole page (docs/plan/43-ui-style.md) */
 #arena-hud .hm-map-overlay {
+    position: absolute;
+    inset: 0;
     z-index: var(--z-map, 34);
-    background: var(--ct-scrim);
+    overflow: hidden;
+    background: #2d4a66;
+    color: var(--ct-text-white);
     pointer-events: auto;
+    user-select: none;
+    -webkit-user-select: none;
+    opacity: 0;
+    transition: opacity var(--ct-dur-fast) var(--ct-ease);
 }
-#arena-hud .hm-map-panel {
-    max-width: calc(100vw - 24px);
-    max-height: calc(100vh - 24px);
+#arena-hud .hm-map-overlay.is-on { opacity: 1; }
+#arena-hud .hm-map-stage { position: absolute; inset: 0; }
+#arena-hud .hm-map-stage .wm-frame { border: 0; border-radius: 0; }
+#arena-hud .hm-map-stage .zm-canvas { border-radius: 0; }
+#arena-hud :is(.hm-map-top, .hm-map-foot) {
+    position: absolute;
+    left: max(14px, env(safe-area-inset-left));
+    right: max(14px, env(safe-area-inset-right));
+    display: flex;
+    align-items: center;
+    pointer-events: none;
 }
-@media (max-width: 680px), (max-height: 520px) {
-    #arena-hud .hm-map-overlay {
-        padding: 0;
-        background: #3d4653;
-    }
-    #arena-hud .hm-map-panel {
-        width: 100%;
-        height: 100%;
-        max-width: none;
-        max-height: none;
-        padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
-        border: 0;
-        border-radius: 0;
-        gap: 8px;
-    }
-    #arena-hud .hm-map-panel .zm-stage {
-        width: 100%;
-        height: 100%;
-        min-height: 0;
-        aspect-ratio: auto;
-    }
-    #arena-hud .hm-map-panel .zm-btn { height: 34px; padding: 0 10px; font-size: 13px; }
-    #arena-hud .hm-map-panel .zm-close { width: var(--ct-close-size); height: var(--ct-close-size); padding: 5px; }
+#arena-hud .hm-map-top { top: max(12px, env(safe-area-inset-top)); gap: 10px; }
+#arena-hud .hm-map-title {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-size: max(18px, 1.15em);
+    line-height: 1.1;
+    white-space: nowrap;
+}
+#arena-hud :is(.hm-map-back, .hm-map-diff) {
+    --c: var(--ct-panel-settings);
+    --d: var(--ct-panel-settings-bd);
+    flex: none;
+    height: 38px;
+    min-height: 38px;
+    border-radius: var(--ct-radius-md);
+}
+#arena-hud .hm-map-back { width: 38px; padding: 7px; }
+#arena-hud .hm-map-back svg { width: 100%; height: 100%; }
+#arena-hud .hm-map-diff { padding: 0 14px; font-size: 14px; }
+#arena-hud .hm-map-diff.is-active { --c: var(--ct-panel-gear); --d: var(--ct-panel-gear-bd); }
+#arena-hud .hm-map-foot {
+    bottom: max(14px, env(safe-area-inset-bottom));
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 7px;
+}
+#arena-hud .hm-map-here {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 100%;
+    height: 36px;
+    padding: 0 15px 0 12px;
+    border: 2px solid var(--ct-border-dark);
+    border-radius: var(--ct-radius-pill);
+    background: var(--ct-surface-dark);
+    font-size: 14px;
+    line-height: 1;
+    white-space: nowrap;
+}
+#arena-hud .hm-map-here-dot {
+    flex: none;
+    width: 13px;
+    height: 13px;
+    border: 2.5px solid #ffffff;
+    border-radius: 50%;
+    background: var(--ct-green);
+}
+#arena-hud .hm-map-here-label { color: var(--ct-text-sub); font-size: 12px; }
+#arena-hud .hm-map-here-name { overflow: hidden; text-overflow: ellipsis; }
+#arena-hud .hm-map-hint { font-size: 12.5px; line-height: 1.2; color: #dbe6f2; text-align: center; }
+@media (pointer: coarse) {
+    #arena-hud :is(.hm-map-back, .hm-map-diff) { height: 42px; min-height: 42px; }
+    #arena-hud .hm-map-back { width: 42px; }
 }
 @media (max-height: 520px) {
-    #arena-hud .hm-map-panel { padding: 6px 10px; gap: 6px; }
-    #arena-hud .hm-map-panel .zm-title { font-size: 16px; }
-    #arena-hud .hm-map-panel .zm-btn { height: 30px; padding: 0 10px; font-size: 12.5px; }
-    #arena-hud .hm-map-panel .zm-close { width: var(--ct-close-size); height: var(--ct-close-size); padding: 5px; }
-    #arena-hud .hm-map-panel .zm-legend { height: 32px; gap: 10px; padding: 0 8px; }
+    #arena-hud .hm-map-here { height: 32px; }
 }
+@media (max-width: 680px) {
+    #arena-hud .hm-map-foot { align-items: center; }
+}
+@media (prefers-reduced-motion: reduce) { #arena-hud .hm-map-overlay { transition: none; } }
+html[data-motion="off"] #arena-hud .hm-map-overlay { transition: none; }
 /* The own tank: level and barrels. Without a starter core, the button for one has the same height */
 #arena-hud .hm-deck {
     width: 100%;
@@ -826,19 +877,69 @@
     padding: 16px;
     background: var(--ct-scrim);
     pointer-events: auto;
+    opacity: 0;
+    transition: opacity var(--ct-dur-mid) var(--ct-ease);
+}
+#arena-hud .ct-dialog.is-open { opacity: 1; }
+#arena-hud .ct-dialog.is-closing {
+    opacity: 0;
+    pointer-events: none;
+    transition-duration: var(--ct-dur-fast);
 }
 #arena-hud .ct-dialog-card {
     --c: var(--ct-surface-panel);
     --d: var(--ct-border-panel);
-    width: min(440px, 100%);
+    width: min(460px, 100%);
     padding: 18px 20px 20px;
     border: var(--ct-bw-lg) solid var(--d);
     border-radius: var(--ct-radius-lg);
+    opacity: 0;
+    transform: scale(.97);
+    transition: opacity var(--ct-dur-panel) var(--ct-ease), transform var(--ct-dur-panel) var(--ct-ease);
 }
-#arena-hud .ct-dialog-card h2 { margin: 0 0 8px; font-size: 20px; line-height: 1.2; }
-#arena-hud .ct-dialog-card p { margin: 0 0 18px; font-size: 14px; font-weight: 700; line-height: 1.5; text-wrap: pretty; }
-#arena-hud .ct-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
-#arena-hud .ct-dialog-actions .ab { min-height: 36px; padding: 0 16px; font-size: 14px; }
+#arena-hud .ct-dialog.is-open > .ct-dialog-card {
+    opacity: 1;
+    transform: none;
+}
+#arena-hud .ct-dialog.is-closing > .ct-dialog-card {
+    opacity: 0;
+    transform: scale(.97);
+    transition-duration: var(--ct-dur-fast);
+}
+html[data-motion="off"] #arena-hud :is(.ct-dialog, .ct-dialog-card) { transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+    #arena-hud :is(.ct-dialog, .ct-dialog-card) { transition: none !important; }
+}
+#arena-hud .ct-dialog-card h2 { margin: 0 0 8px; font-size: var(--ct-fs-xl); line-height: 1.2; }
+#arena-hud .ct-dialog-card p { margin: 0 0 14px; font-size: var(--ct-fs-sm); font-weight: 700; line-height: 1.5; text-wrap: pretty; }
+#arena-hud .ct-dialog-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: min(46vh, 260px);
+    overflow-y: auto;
+    margin: -4px 0 14px;
+    padding: 8px 10px;
+    border: var(--ct-bw-sm) solid var(--ct-border-dark);
+    border-radius: var(--ct-radius-md);
+    background: var(--ct-surface-dark);
+    font-size: var(--ct-fs-xs);
+    line-height: 1.4;
+}
+#arena-hud .ct-dialog-body::-webkit-scrollbar { width: 7px; }
+#arena-hud .ct-dialog-body::-webkit-scrollbar-thumb { border-radius: var(--ct-radius-pill); background: var(--ct-scroll-thumb); }
+#arena-hud .ct-dialog-card .ct-dialog-reason {
+    margin: -4px 0 14px;
+    padding: 6px 10px;
+    border: var(--ct-bw-sm) solid var(--ct-danger-bd);
+    border-radius: var(--ct-radius-sm);
+    background: color-mix(in srgb, var(--ct-danger) 30%, var(--ct-surface-dark));
+    color: #ffd4d4;
+    font-size: var(--ct-fs-xs);
+    line-height: 1.35;
+}
+#arena-hud .ct-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+#arena-hud .ct-dialog-actions .ab { min-height: var(--ct-h-md); padding: 0 14px; font-size: var(--ct-fs-sm); }
 
 /* The squad's common start, and what has happened in it */
 #arena-hud .hm-count {

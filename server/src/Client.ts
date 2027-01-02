@@ -60,6 +60,11 @@ const STAT_XOR = config.magicNum % StatCount;
 const CHEAT_FLAGS = InputFlags.levelup | InputFlags.godmode | InputFlags.switchtank | InputFlags.suicide;
 /** Cached ping packet */
 const PING_PACKET = new Uint8Array([ClientBound.Ping]);
+const EMPTY_U8 = new Uint8Array(0);
+/** S->C batched frame header (coretank/21): 0x26 followed by repeated (vu len, payload). */
+const CLIENT_BOUND_BATCH = 0x26;
+/** Flush a batch before a single WS frame could approach uWS 64 KiB maxBackpressure. */
+const BATCH_FLUSH_THRESHOLD = 48 * 1024;
 
 /** Used to write data in Writer class form to the socket. */
 class WSWriterStream extends Writer {
@@ -145,10 +150,17 @@ export default class Client {
     public login = 0;
     /** The first Input on a reserved connection aims relative to the arriving tank. */
     public passageInput = false;
+    private batchDepth = 0;
+    private batchBuf: Uint8Array = new Uint8Array(2048);
+    private batchPos = 0;
+    private batchCount = 0;
+    private batchFirstStart = 0;
+    private readonly writerStream = new WSWriterStream(this);
+    private readonly reader = new Reader(EMPTY_U8);
 
-    /** Returns a new writer stream connected to the socket. */
+    /** Returns the reusable writer stream connected to the socket. */
     public write() {
-        return new WSWriterStream(this);
+        return this.writerStream.reset();
     }
 
     public constructor(ws: WebSocket<ClientWrapper>, game: GameServer, public readonly accounts?: AccountStore) {
@@ -160,12 +172,14 @@ export default class Client {
 
     /** Accepts the client and creates a camera for it. */
     public acceptClient() {
-        this.write().u8(ClientBound.ServerInfo).stringNT(this.game.gamemode).stringNT(this.game.roomId || config.host).stringNT(this.game.layout).send();
-        this.write().u8(ClientBound.PlayerCount).vu(GameServer.globalPlayerCount).send();
-        this.write().u8(ClientBound.Accept).vi(this.accessLevel).send();
-        this.camera = new ClientCamera(this.game, this);
-        this.game.arena.onClientAccepted(this);
-        this.game.syncBuildsToClient(this);
+        this.cork(() => {
+            this.write().u8(ClientBound.ServerInfo).stringNT(this.game.gamemode).stringNT(this.game.roomId || config.host).stringNT(this.game.layout).send();
+            this.write().u8(ClientBound.PlayerCount).vu(GameServer.globalPlayerCount).send();
+            this.write().u8(ClientBound.Accept).vi(this.accessLevel).send();
+            this.camera = new ClientCamera(this.game, this);
+            this.game.arena.onClientAccepted(this);
+            this.game.syncBuildsToClient(this);
+        });
     }
 
     /** Completes handshake for a socket whose Init (0x00) was already authenticated by RoomRouter. */
@@ -184,24 +198,96 @@ export default class Client {
         else fn();
     }
 
-    /** True when queued WebSocket bytes have reached `limitBytes` (towards uWS 64 KiB `maxBackpressure`). */
+    /** Begins per-tick S->C packet batching; nested calls are ref-counted and flushed at depth 0. */
+    public beginBatch(): void {
+        if (this.batchDepth === 0) {
+            this.batchPos = 1;
+            this.batchBuf[0] = CLIENT_BOUND_BATCH;
+            this.batchCount = 0;
+            this.batchFirstStart = 0;
+        }
+        this.batchDepth++;
+    }
+
+    /** Ends per-tick S->C packet batching and flushes any queued packets as one WebSocket message. */
+    public endBatch(): void {
+        if (this.batchDepth === 0) return;
+        this.batchDepth--;
+        if (this.batchDepth === 0) this.flushBatch();
+    }
+
+    private flushBatch(): void {
+        const count = this.batchCount;
+        const pos = this.batchPos;
+        const firstStart = this.batchFirstStart;
+        this.batchCount = 0;
+        this.batchPos = 0;
+        this.batchFirstStart = 0;
+        if (count === 0 || !this.ws || this.terminated) return;
+        const payload = count === 1 ? this.batchBuf.subarray(firstStart, pos) : this.batchBuf.subarray(0, pos);
+        this.sendRaw(payload);
+    }
+
+    /** True when queued WebSocket bytes (plus any in-flight batch) have reached `limitBytes`. */
     public isBackpressured(limitBytes = 49152): boolean {
-        return (this.ws?.getBufferedAmount?.() ?? 0) >= limitBytes;
+        const queued = this.batchCount > 0 ? this.batchPos : 0;
+        return ((this.ws?.getBufferedAmount?.() ?? 0) + queued) >= limitBytes;
+    }
+
+    private sendRaw(data: Uint8Array): void {
+        const ws = this.ws;
+        if (!ws) return;
+        // 0 means queued successfully. A dropped packet breaks the delta chain;
+        // reconnect with a new camera instead of sending any more differences.
+        // With DEDICATED_COMPRESSOR_16KB, keep tiny pings/empty ticks uncompressed while letting real packets share the sliding window.
+        if (ws.send(data, true, data.byteLength >= 24) === 2 && this.ws === ws) ws.close();
     }
 
     /** Sends data to client. */
     public send(data: Uint8Array) {
         const ws = this.ws;
         if (!ws) throw new Error("Can't write to a closed websocket - shouldn't be referencing a closed client");
-        // 0 means queued successfully. A dropped packet breaks the delta chain;
-        // reconnect with a new camera instead of sending any more differences.
-        // Skip SHARED_COMPRESSOR deflate below 512 B where zlib header/CPU cost outweighs tiny byte savings.
-        if (ws.send(data, true, data.byteLength >= 512) === 2 && this.ws === ws) ws.close();
+        if (this.batchDepth > 0) {
+            const len = data.byteLength;
+            if (len === 0) return;
+            if (this.batchCount > 0 && this.batchPos + 5 + len > BATCH_FLUSH_THRESHOLD) {
+                this.flushBatch();
+                if (!this.ws || this.terminated) return;
+                this.batchPos = 1;
+                this.batchBuf[0] = CLIENT_BOUND_BATCH;
+            }
+            const needed = this.batchPos + 5 + len;
+            if (needed > this.batchBuf.length) {
+                let nextLen = this.batchBuf.length;
+                while (nextLen < needed) nextLen *= 2;
+                const grown = new Uint8Array(nextLen);
+                grown.set(this.batchBuf.subarray(0, this.batchPos), 0);
+                this.batchBuf = grown;
+            }
+            const buf = this.batchBuf;
+            let at = this.batchPos;
+            let v = len >>> 0;
+            do {
+                let part = v & 0x7f;
+                v >>>= 7;
+                if (v !== 0) part |= 0x80;
+                buf[at++] = part;
+            } while (v !== 0);
+            if (this.batchCount === 0) this.batchFirstStart = at;
+            buf.set(data, at);
+            this.batchPos = at + len;
+            this.batchCount++;
+            return;
+        }
+        this.sendRaw(data);
     }
 
     /** Handles close event. */
     public onClose(code: number, message: ArrayBuffer) {
         this.ws = null;
+        this.batchDepth = 0;
+        this.batchCount = 0;
+        this.batchPos = 0;
 
         this.terminate();
     }
@@ -209,6 +295,10 @@ export default class Client {
     /** Terminates the connection and related things. */
     public terminate() {
         // if there's still a ws connected, close it - onclose handler will then terminate for us
+        if (this.terminated) return;
+        // What this tick has queued for the client goes out before the socket closes.
+        this.batchDepth = 0;
+        this.flushBatch();
         if (this.terminated) return;
         if (this.ws) return this.ws.close();
 
@@ -245,11 +335,16 @@ export default class Client {
             this.handleAck(raw);
             return;
         }
+        if (raw[0] === 0x00 && raw.byteLength === 1) return this.terminate(); // We do not host ping servers.
+        const header = raw[0];
+        if (header === ServerBound.Ping) {
+            this.lastPingTick = this.game.tick;
+            this.send(PING_PACKET);
+            return;
+        }
         const data = raw.slice();
-        if (data[0] === 0x00 && data.byteLength === 1) return this.terminate(); // We do not host ping servers.
-        const header = data[0];
         if (header === ServerBound.PassageCommit) {
-            const reader = new Reader(data);
+            const reader = this.reader.reset(data);
             reader.at = 1;
             return this.game.arena.commitPassage(this, reader.stringNT());
         }
@@ -258,62 +353,57 @@ export default class Client {
             if (data.byteLength !== 3 || !to || EXPEDITION.solo.includes(to) || parentZone(to) || this.game.gamemode === `expedition/${to}`) return;
         }
         const player = this.camera?.cameraData.values.player;
-        if (header !== ServerBound.Ping && TankBody.isTank(player) && player.inTransit) return;
+        if (TankBody.isTank(player) && player.inTransit) return;
         if (header === ServerBound.BeaconRespawn) {
             // Exactly one canonical vu for a camera id, no trailing or truncated bytes.
             if (data.length < 2 || data.length > 4 || !data[data.length - 1]) return;
-            const reader = new Reader(data);
+            const reader = this.reader.reset(data);
             reader.at = 1;
             if (reader.vu() > 0xffff || reader.at !== data.length) return;
         }
         // A mate and a checkpoint are two choices for the same respawn. Last packet wins.
         if (header === ServerBound.Travel) this.incomingCache[ServerBound.BeaconRespawn] = [];
         if (header === ServerBound.BeaconRespawn) this.incomingCache[ServerBound.Travel] = [];
-        if (header === ServerBound.Ping) {
-            this.lastPingTick = this.game.tick;
-            this.send(PING_PACKET);
-        } else {
-            if (header === ServerBound.Input) {
-                // Track rising/falling ability edges and latest autoTurretOff level across EVERY
-                // Input packet in the tick so short F taps are never dropped and R toggles apply immediately.
-                const r = new Reader(data);
-                r.at = 1;
-                const flags = r.vu();
-                this.inputs.recordAbilityFlag((flags & InputFlags.ability) !== 0);
-                // Keep the cursor and direction from the press, even when a different packet supplies WASD.
-                if (this.inputs.recordDashFlag(!!(flags & InputFlags.dash)) && !this.inputs.dashPress && !this.inputs.isPossessing) {
-                    const x = r.vf(), y = r.vf();
-                    const move = flags & InputFlags.gamepad && r.at < data.length ? r.vf() : movementAngle(flags);
-                    if (r.at <= data.length && Number.isFinite(x) && Number.isFinite(y) && (move === undefined || Number.isFinite(move))) {
-                        this.inputs.dashPress = { x, y, move };
-                    }
+        if (header === ServerBound.Input) {
+            // Track rising/falling ability edges and latest autoTurretOff level across EVERY
+            // Input packet in the tick so short F taps are never dropped and R toggles apply immediately.
+            const r = this.reader.reset(data);
+            r.at = 1;
+            const flags = r.vu();
+            this.inputs.recordAbilityFlag((flags & InputFlags.ability) !== 0);
+            // Keep the cursor and direction from the press, even when a different packet supplies WASD.
+            if (this.inputs.recordDashFlag(!!(flags & InputFlags.dash)) && !this.inputs.dashPress && !this.inputs.isPossessing) {
+                const x = r.vf(), y = r.vf();
+                const move = flags & InputFlags.gamepad && r.at < data.length ? r.vf() : movementAngle(flags);
+                if (r.at <= data.length && Number.isFinite(x) && Number.isFinite(y) && (move === undefined || Number.isFinite(move))) {
+                    this.inputs.dashPress = { x, y, move };
                 }
-                this.inputs.recordAutoTurretOff((flags & InputFlags.autoTurretOff) !== 0);
-                this.hideAllyShots = (flags & InputFlags.hideAllyShots) !== 0;
-                if (!this.incomingCache[header]) this.incomingCache[header] = [];
-                if (this.incomingCache[header].length) {
-                    this.inputs.cachedFlags |= flags & 0b110111100001; // WASD, gamepad, level-state autoTurretOff, and edge-tracked ability are not OR-latched.
-                    return;
-                }
-                this.incomingCache[header][0] = data;
-                return;
             }
-            if(!this.incomingCache[header]) this.incomingCache[header] = [];
+            this.inputs.recordAutoTurretOff((flags & InputFlags.autoTurretOff) !== 0);
+            this.hideAllyShots = (flags & InputFlags.hideAllyShots) !== 0;
+            if (!this.incomingCache[header]) this.incomingCache[header] = [];
             if (this.incomingCache[header].length) {
-                if (header === ServerBound.SetLoadout || header === ServerBound.Travel || header === ServerBound.BeaconRespawn) {
-                    // Latest selection within the same tick wins.
-                    this.incomingCache[header][0] = data;
-                } else if (header === ServerBound.TCPInit || header === ServerBound.Chat || header === ServerBound.Spiral) {
-                    // Separate bounded queues: each packet counts toward its own rate limit.
-                    const limit = header === ServerBound.TCPInit && this.game.gamemode === "sandbox"
-                        ? TUNE_RATE + SANDBOX_CMD_RATE_LIMIT_PER_SEC
-                        : header === ServerBound.Spiral ? 4 : 16;
-                    if (this.incomingCache[header].length < limit) this.incomingCache[header].push(data);
-                }
+                this.inputs.cachedFlags |= flags & 0b110111100001; // WASD, gamepad, level-state autoTurretOff, and edge-tracked ability are not OR-latched.
                 return;
             }
             this.incomingCache[header][0] = data;
+            return;
         }
+        if (!this.incomingCache[header]) this.incomingCache[header] = [];
+        if (this.incomingCache[header].length) {
+            if (header === ServerBound.SetLoadout || header === ServerBound.Travel || header === ServerBound.BeaconRespawn) {
+                // Latest selection within the same tick wins.
+                this.incomingCache[header][0] = data;
+            } else if (header === ServerBound.TCPInit || header === ServerBound.Chat || header === ServerBound.Spiral) {
+                // Separate bounded queues: each packet counts toward its own rate limit.
+                const limit = header === ServerBound.TCPInit && this.game.gamemode === "sandbox"
+                    ? TUNE_RATE + SANDBOX_CMD_RATE_LIMIT_PER_SEC
+                    : header === ServerBound.Spiral ? 4 : 16;
+                if (this.incomingCache[header].length < limit) this.incomingCache[header].push(data);
+            }
+            return;
+        }
+        this.incomingCache[header][0] = data;
     }
 
     /** Validates and processes ServerBound.Ack without entering incomingCache or rate limits. */
@@ -340,7 +430,7 @@ export default class Client {
     private handleIncoming(header: number, data: Uint8Array): void {
         if (this.terminated) return;
 
-        const r = new Reader(data);
+        const r = this.reader.reset(data);
         r.at = 1;
 
         const camera = this.camera;
@@ -594,8 +684,17 @@ export default class Client {
             case ServerBound.SquadInvite:
                 this.game.arena.inviteToSquad(this, r.vu());
                 return;
+            case ServerBound.SquadInviteByName: {
+                if (data.byteLength < 3 || data.byteLength > 68 || data[data.byteLength - 1] !== 0) return;
+                this.game.arena.inviteToSquadByName(this, r.string(data.byteLength - r.at - 1));
+                return;
+            }
             case ServerBound.SquadAnswer:
                 this.game.arena.answerSquadInvite(this, r.vu(), r.u8() === 1);
+                return;
+            case ServerBound.ChatPeers:
+                if (data.byteLength !== 1) return;
+                this.game.chat.sendPeers(this);
                 return;
             case ServerBound.Spiral: {
                 if (data.byteLength < 2 || data.byteLength > 514 || data[data.byteLength - 1] !== 0) return;
@@ -704,7 +803,7 @@ export default class Client {
         try {
             const reward = this.accounts.pvpReward(this.accountId,event);
             if (!reward) return 0;
-            if (!this.terminated) this.send(new Writer().u8(ClientBound.PvpReward).stringNT(JSON.stringify(reward)).write());
+            if (!this.terminated) this.write().u8(ClientBound.PvpReward).stringNT(JSON.stringify(reward)).send();
             return reward.amount;
         } catch (error) {
             console.warn("Failed to credit PvP reward",error);

@@ -1,4 +1,4 @@
-import type { BarrelStack, WeaponInstance } from "../account";
+import type { BarrelStack, OwnedEtchedBarrel, WeaponInstance } from "../account";
 import { WEAPON_BY_ID, type Rarity, type WeaponId } from "../catalog/weapons";
 import type { LoadoutWeapon } from "./schema";
 
@@ -55,6 +55,7 @@ export function refillWeapons(weapons: LoadoutWeapon[], before: Stock, after: St
     const available = barrelCounts(after);
     const gaps: number[] = [];
     weapons.forEach(({ kind, rarity }, i) => {
+        if (kind === "etched") return;
         const old = previous.get(kind);
         const left = available.get(kind);
         const had = old && old[rarity] > 0;
@@ -89,6 +90,7 @@ export function matchOwnedWeapons(
     requested: readonly LoadoutWeapon[],
     barrels: Stock,
     instances: readonly WeaponInstance[] = [],
+    etched: readonly OwnedEtchedBarrel[] = [],
 ): MatchOwnedWeaponsResult {
     const stock = barrelCounts(barrels);
     const availableByKind = new Map<WeaponId, WeaponInstance[]>();
@@ -97,6 +99,8 @@ export function matchOwnedWeapons(
         if (list) list.push(inst);
         else availableByKind.set(inst.kind, [inst]);
     }
+    const availableEtched = new Map<string, OwnedEtchedBarrel>();
+    for (const barrel of etched) availableEtched.set(barrel.id, barrel);
 
     const slots: (LoadoutWeapon | undefined)[] = new Array(requested.length);
     const validIndices: number[] = [];
@@ -104,7 +108,7 @@ export function matchOwnedWeapons(
     let downgradedCount = 0;
     let unknownCount = 0;
 
-    // Pass 1: exact (kind, rarity) or case-instance matches first so downgrades never steal exact inventory.
+    // Pass 1: exact (kind, rarity), case-instance, or etched-instance matches first so downgrades never steal exact inventory.
     for (let i = 0; i < requested.length; i++) {
         const w = requested[i];
         if (
@@ -117,6 +121,23 @@ export function matchOwnedWeapons(
             continue;
         }
         validIndices.push(i);
+        if (w.kind === "etched") {
+            const owned = w.instanceId ? availableEtched.get(w.instanceId) : undefined;
+            if (owned) {
+                availableEtched.delete(owned.id);
+                const out: LoadoutWeapon = {
+                    kind: "etched",
+                    rarity: 0,
+                    instanceId: owned.id,
+                    etched: { quality: owned.quality, stats: owned.stats, program: owned.program },
+                };
+                if (w.mount !== undefined) out.mount = w.mount;
+                if (w.aim !== undefined) out.aim = w.aim;
+                slots[i] = out;
+                exactCount++;
+            }
+            continue;
+        }
         if (WEAPON_BY_ID[w.kind]?.exclusive === "case") {
             const list = availableByKind.get(w.kind);
             if (list && list.length > 0) {
@@ -141,7 +162,7 @@ export function matchOwnedWeapons(
     for (const i of validIndices) {
         if (slots[i] !== undefined) continue;
         const w = requested[i];
-        const counts = stock.get(w.kind);
+        const counts = w.kind === "etched" ? undefined : stock.get(w.kind);
         let matchedRarity = -1;
         if (counts) {
             for (let r = w.rarity - 1; r >= 0; r--) {

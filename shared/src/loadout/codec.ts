@@ -2,6 +2,7 @@ import { sha256Hex } from "../catalog/hash";
 import type { CoreId } from "../catalog/cores";
 import { talentsFromStats } from "../catalog/talentTree";
 import { WEAPONS, type WeaponId, type Rarity } from "../catalog/weapons";
+import type { CircuitVariant, EtchQuality, EtchedBarrel, EtchedStats, ProgramEntry } from "../program/types";
 import { normalizeUnsignedAngleDeg } from "./geometry";
 import {
     LOADOUT_SCHEMA_VERSION,
@@ -100,6 +101,107 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
     return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+function parseProgramEntry(raw: unknown): ProgramEntry {
+    if (!isPlainObject(raw)) throw new CodecError("INVALID_LOADOUT_SHAPE");
+    const hasCircuit = "circuit" in raw && raw.circuit !== undefined;
+    const hasBarrel = "barrel" in raw && raw.barrel !== undefined;
+    if (hasCircuit === hasBarrel) throw new CodecError("INVALID_LOADOUT_SHAPE");
+    if (hasCircuit) {
+        if ("rarity" in raw || "variant" in raw || "instance" in raw || "wear" in raw) {
+            throw new CodecError("INVALID_LOADOUT_SHAPE");
+        }
+        if (typeof raw.circuit !== "string") throw new CodecError("INVALID_LOADOUT_SHAPE");
+        return { circuit: raw.circuit };
+    }
+    if (typeof raw.barrel !== "string" || typeof raw.rarity !== "number" || !Number.isFinite(raw.rarity)) {
+        throw new CodecError("INVALID_LOADOUT_SHAPE");
+    }
+    if (raw.variant !== undefined && typeof raw.variant !== "string") throw new CodecError("INVALID_LOADOUT_SHAPE");
+    if (raw.instance !== undefined && typeof raw.instance !== "string") throw new CodecError("INVALID_LOADOUT_SHAPE");
+    if (raw.wear !== undefined && (typeof raw.wear !== "number" || !Number.isFinite(raw.wear))) {
+        throw new CodecError("INVALID_LOADOUT_SHAPE");
+    }
+    return {
+        barrel: raw.barrel as WeaponId,
+        rarity: raw.rarity as Rarity,
+        ...(raw.variant !== undefined ? { variant: raw.variant as CircuitVariant } : {}),
+        ...(raw.instance !== undefined ? { instance: raw.instance } : {}),
+        ...(raw.wear !== undefined ? { wear: raw.wear } : {}),
+    };
+}
+
+function parseEtchedBarrel(raw: unknown): EtchedBarrel {
+    if (!isPlainObject(raw)) throw new CodecError("INVALID_LOADOUT_SHAPE");
+    if (typeof raw.quality !== "number" || !Number.isFinite(raw.quality)) {
+        throw new CodecError("INVALID_LOADOUT_SHAPE");
+    }
+    if (!isPlainObject(raw.stats) || !Array.isArray(raw.program)) {
+        throw new CodecError("INVALID_LOADOUT_SHAPE");
+    }
+    const s = raw.stats;
+    if (
+        typeof s.capacity !== "number" || !Number.isFinite(s.capacity) ||
+        typeof s.shuffle !== "boolean" ||
+        typeof s.casts !== "number" || !Number.isFinite(s.casts) ||
+        typeof s.delay !== "number" || !Number.isFinite(s.delay) ||
+        typeof s.recharge !== "number" || !Number.isFinite(s.recharge) ||
+        typeof s.manaMax !== "number" || !Number.isFinite(s.manaMax) ||
+        typeof s.manaRegen !== "number" || !Number.isFinite(s.manaRegen) ||
+        typeof s.spread !== "number" || !Number.isFinite(s.spread) ||
+        typeof s.speed !== "number" || !Number.isFinite(s.speed) ||
+        (s.always !== undefined && typeof s.always !== "string")
+    ) {
+        throw new CodecError("INVALID_LOADOUT_SHAPE");
+    }
+    const stats: EtchedStats = {
+        capacity: s.capacity,
+        shuffle: s.shuffle,
+        casts: s.casts,
+        delay: s.delay,
+        recharge: s.recharge,
+        manaMax: s.manaMax,
+        manaRegen: s.manaRegen,
+        spread: s.spread,
+        speed: s.speed,
+        ...(s.always !== undefined ? { always: s.always } : {}),
+    };
+    return {
+        quality: raw.quality as EtchQuality,
+        stats,
+        program: raw.program.map(parseProgramEntry),
+    };
+}
+
+function cloneEtchedBarrel(barrel: EtchedBarrel): EtchedBarrel {
+    const s = barrel.stats;
+    return {
+        quality: barrel.quality,
+        stats: {
+            capacity: s.capacity,
+            shuffle: s.shuffle,
+            casts: s.casts,
+            delay: s.delay,
+            recharge: s.recharge,
+            manaMax: s.manaMax,
+            manaRegen: s.manaRegen,
+            spread: s.spread,
+            speed: s.speed,
+            ...(s.always !== undefined ? { always: s.always } : {}),
+        },
+        program: barrel.program.map((entry): ProgramEntry =>
+            "circuit" in entry
+                ? { circuit: entry.circuit }
+                : {
+                    barrel: entry.barrel,
+                    rarity: entry.rarity,
+                    ...(entry.variant !== undefined ? { variant: entry.variant } : {}),
+                    ...(entry.instance !== undefined ? { instance: entry.instance } : {}),
+                    ...(entry.wear !== undefined ? { wear: entry.wear } : {}),
+                },
+        ),
+    };
+}
+
 // Frozen nearest-FV migration. Balance changes must never reinterpret a v1 save. Later weapons are not in any.
 const legacyRarities: Readonly<Partial<Record<WeaponId, readonly Rarity[]>>> = {
     cannon: [1, 3, 5, 6, 7],
@@ -158,6 +260,7 @@ function parseCompactObject(raw: unknown, legacy = false): CompactLoadout {
         if (item.wear !== undefined && (typeof item.wear !== "number" || !Number.isFinite(item.wear))) {
             throw new CodecError("INVALID_LOADOUT_SHAPE");
         }
+        const etched = item.etched !== undefined ? parseEtchedBarrel(item.etched) : undefined;
         const weapon: LoadoutWeapon = {
             kind: item.kind as WeaponId,
             rarity: legacy ? legacyRarities[item.kind as WeaponId]?.[(item.tier as number) - 1] ?? -1 as Rarity
@@ -168,6 +271,7 @@ function parseCompactObject(raw: unknown, legacy = false): CompactLoadout {
         if (item.delay !== undefined && item.delay !== 0) weapon.delay = item.delay;
         if (item.instanceId) weapon.instanceId = item.instanceId;
         if (item.wear !== undefined) weapon.wear = item.wear;
+        if (etched !== undefined) weapon.etched = etched;
         weapons.push(weapon);
     }
 
@@ -186,6 +290,11 @@ function toCompactPayload(loadout: CompactLoadout | Loadout): CompactLoadout {
             const item: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
             if (w.mount !== undefined) item.mount = w.mount;
             if (w.aim !== undefined) item.aim = w.aim;
+            if (w.kind === "etched") {
+                if (w.instanceId) item.instanceId = w.instanceId;
+                else if (w.etched !== undefined) item.etched = cloneEtchedBarrel(w.etched);
+                return item;
+            }
             if (w.delay !== undefined && w.delay !== 0) item.delay = w.delay;
             if (w.instanceId) item.instanceId = w.instanceId;
             if (w.wear !== undefined) item.wear = w.wear;
@@ -414,15 +523,21 @@ export function encodeShareCode(weapons: readonly LoadoutWeapon[]): string {
     if (!Array.isArray(weapons)) {
         throw new CodecError("INVALID_LOADOUT_SHAPE");
     }
-    if (weapons.length > MAX_SHARE_WEAPONS) {
-        throw new CodecError("WIRE_SIZE_EXCEEDED", { bytes: weapons.length, max: MAX_SHARE_WEAPONS });
-    }
-    const writer = new BitWriter();
-    writer.write(weapons.length, 5);
+    // Share codes omit programmable barrels because they are unique per-account instances.
+    const shareable: LoadoutWeapon[] = [];
     for (const w of weapons) {
         if (!w || typeof w !== "object" || Array.isArray(w) || typeof w.kind !== "string" || w.kind.length === 0) {
             throw new CodecError("INVALID_LOADOUT_SHAPE");
         }
+        if (w.kind === "etched") continue;
+        shareable.push(w);
+    }
+    if (shareable.length > MAX_SHARE_WEAPONS) {
+        throw new CodecError("WIRE_SIZE_EXCEEDED", { bytes: shareable.length, max: MAX_SHARE_WEAPONS });
+    }
+    const writer = new BitWriter();
+    writer.write(shareable.length, 5);
+    for (const w of shareable) {
         if (!Number.isInteger(w.rarity) || w.rarity < 0 || w.rarity > 7) {
             throw new CodecError("INVALID_LOADOUT_SHAPE");
         }
@@ -466,9 +581,9 @@ export function encodeShareCode(weapons: readonly LoadoutWeapon[]): string {
         }
     }
 
-    if (weapons.some((w) => (w.delay ?? 0) > 0)) {
+    if (shareable.some((w) => (w.delay ?? 0) > 0)) {
         writer.write(1, 1);
-        for (const w of weapons) {
+        for (const w of shareable) {
             const d = w.delay ?? 0;
             if (d > 0) {
                 writer.write(1, 1);

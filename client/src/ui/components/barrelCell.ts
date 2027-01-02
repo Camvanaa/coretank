@@ -2,14 +2,18 @@ import {
     RARITIES,
     WEAPONS,
     WEAPON_BY_ID,
+    etchedLookCode,
     wearTierOf,
     wearVisualCode,
-    type LoadoutWeapon,
+    type BuildInfoWeapon,
+    type EtchedBarrel,
+    type EtchQuality,
     type Rarity,
     type WeaponId,
 } from "../../../../shared/src";
 import { createCellElementBadge } from "../../elements/ui";
-import { formatBarrelName, formatCount, getCatalogLocale, localizeText } from "../../i18n";
+import { formatBarrelName, formatCount, localizeText } from "../../i18n";
+import { ETCH_QUALITY_COLOR } from "../../program/helpers";
 import { ColorId } from "../../protocol/constants";
 import {
     bakeSurface,
@@ -29,6 +33,8 @@ import {
     type PreviewPart,
 } from "../../render/geometry";
 import { el, noFocus, shade } from "../arena/dom";
+import { attachCellLabel, syncCellLabelNow, type CellLabelLines } from "./cellLabel";
+import { weaponCellName } from "./cellNames";
 import { drawWhenSeen } from "./pictures";
 import { getUiRenderContext } from "./renderContext";
 
@@ -66,16 +72,17 @@ export function rarityTextColor(rarity: Rarity): string {
     return RARITIES[rarity]?.color ?? "#ffffff";
 }
 
-function weaponIconParts(kind: WeaponId, rarity: Rarity, wear?: number): PreviewPart[] {
+function weaponIconParts(kind: WeaponId, rarity: Rarity, wear?: number, etchCode = 0): PreviewPart[] {
     const def = WEAPON_BY_ID[kind];
     if (!def) return [];
-    const sampleWeapon: LoadoutWeapon =
+    const sampleWeapon: BuildInfoWeapon =
         def.mountType === "body"
             ? { kind, rarity }
             : def.mountType === "turret"
               ? { kind, rarity, mount: 0 }
-              : { kind, rarity, mount: 0, aim: 0, ...(wear !== undefined ? { wear } : {}) };
-    const idx = WEAPONS.findIndex((w) => w.id === kind);
+              : { kind, rarity, mount: 0, aim: 0, etchCode, ...(wear !== undefined ? { wear } : {}) };
+    const rawIdx = WEAPONS.findIndex((w) => w.id === kind);
+    const idx = rawIdx >= 0 ? rawIdx : WEAPONS.length;
     const wearCode = wearVisualCode(wear);
     const all = previewParts(
         { buildId: -8000 - idx * 10 - rarity - wearCode * 1000, core: "tick", weapons: [sampleWeapon] },
@@ -143,17 +150,24 @@ function getCommonBarrelSpan(): number {
     return cachedCommonBarrelSpan;
 }
 
+export type IconLabelLines = CellLabelLines;
+
+function resolveLabelLines(named: boolean | IconLabelLines): IconLabelLines {
+    return typeof named === "number" ? named : named ? 1 : 0;
+}
+
 /** Standalone module pictures in a 40-unit cell. Neither has a tank attachment. */
 function drawModule(
     ctx: CanvasRenderingContext2D,
     kind: "magnet" | "nanobots" | keyof typeof PIT_MODULES,
     size: number,
     palette: ColorPalette,
-    named = false
+    named: boolean | IconLabelLines = false
 ): void {
+    const lines = resolveLabelLines(named);
     if (kind !== "magnet" && kind !== "nanobots") {
-        ctx.translate(size / 2, size * (named ? 0.365 : 0.5));
-        const s = size * (named ? 0.34 : 0.44);
+        ctx.translate(size / 2, size * (lines === 2 ? 0.28 : lines === 1 ? 0.365 : 0.5));
+        const s = size * (lines === 2 ? 0.27 : lines === 1 ? 0.34 : 0.44);
         ctx.scale(s, s);
         return drawMobBody(ctx, PIT_MODULES[kind](), .09, {
             fill: c => palette.ofHex(c).fill,
@@ -161,8 +175,9 @@ function drawModule(
         });
     }
     ctx.scale(size / 40, size / 40);
-    ctx.translate(20, named ? 14.4 : 18.2);
-    if (named) ctx.scale(0.8, 0.8);
+    ctx.translate(20, lines === 2 ? 11.4 : lines === 1 ? 14.4 : 18.2);
+    if (lines === 2) ctx.scale(0.65, 0.65);
+    else if (lines === 1) ctx.scale(0.8, 0.8);
     ctx.lineJoin = "round";
     ctx.lineWidth = 2.4;
     if (kind === "magnet") {
@@ -215,13 +230,15 @@ function renderWeaponSprite(
     palette: ColorPalette,
     sizePx: number,
     dpr: number,
-    named = false,
-    wear?: number
+    named: boolean | IconLabelLines = false,
+    wear?: number,
+    etchCode = 0
 ): CachedSurface {
     syncCaches(palette);
+    const lines = resolveLabelLines(named);
     const bw = Math.max(1, Math.round(sizePx * dpr));
     const wearCode = wearVisualCode(wear);
-    const cacheKey = `${kind}:${rarity}:${bw}:${named ? 1 : 0}:${wearCode}`;
+    const cacheKey = `${kind}:${rarity}:${bw}:${lines}:${etchCode || wearCode}`;
     const cached = weaponSpriteCache.get(cacheKey);
     if (cached) return cached;
     if (weaponSpriteCache.size >= 640) {
@@ -231,12 +248,12 @@ function renderWeaponSprite(
 
     if (kind === "magnet" || kind === "nanobots" || kind === "wardrum" || kind === "crest" || kind === "fang") {
         const surface = bakeSurface(bw, bw, true, (ctx) => {
-            drawModule(ctx, kind, bw, palette, named);
+            drawModule(ctx, kind, bw, palette, lines);
         });
         weaponSpriteCache.set(cacheKey, surface);
         return surface;
     }
-    const parts = weaponIconParts(kind, rarity, wear);
+    const parts = weaponIconParts(kind, rarity, wear, etchCode);
     if (!parts.length) return bakeSurface(bw, bw, true, () => {});
 
     const isBody = WEAPON_BY_ID[kind]?.mountType === "body", isPlate = WEAPON_BY_ID[kind]?.plate !== undefined;
@@ -249,7 +266,7 @@ function renderWeaponSprite(
     const referenceSpan = isBody || isPlate
         ? bodySpan
         : Math.max(bodySpan * 1.06, Math.pow(bodySpan, 0.52) * Math.pow(commonSpan, 0.48));
-    const fill = named ? 0.69 : TARGET_FILL;
+    const fill = lines === 2 ? 0.56 : lines === 1 ? 0.69 : TARGET_FILL;
     const scale = (bw * fill) / referenceSpan;
     const minWorldBorder = (bw * 0.038) / Math.max(1e-4, scale);
 
@@ -257,7 +274,7 @@ function renderWeaponSprite(
     const midY = (bounds.minY + bounds.maxY) * 0.5;
     // Named cells reserve a clean bottom band for 1–2 line weapon names while keeping icons clear of corner badges.
     const centerX = bw * 0.5;
-    const centerY = bw * (named ? 0.405 : 0.485);
+    const centerY = bw * (lines === 2 ? 0.305 : lines === 1 ? 0.405 : 0.485);
 
     const surface = bakeSurface(bw, bw, true, (ctx) => {
         ctx.lineCap = "round";
@@ -306,17 +323,18 @@ export function drawWeaponIcon(
     rarity: Rarity,
     sizePx = 76,
     dpr = window.devicePixelRatio || 1,
-    named = false,
-    wear?: number
+    named: boolean | IconLabelLines = false,
+    wear?: number,
+    etchCode = 0
 ): void {
     const { palette } = getUiRenderContext();
-    const sprite = renderWeaponSprite(kind, rarity, palette, sizePx, dpr, named, wear);
+    const sprite = renderWeaponSprite(kind, rarity, palette, sizePx, dpr, named, wear, etchCode);
     if (canvas.width !== sprite.width) canvas.width = sprite.width;
     if (canvas.height !== sprite.height) canvas.height = sprite.height;
     const ctx = canvas.getContext("2d")!;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(sprite, 0, 0);
-    watchDomCanvas(canvas, (c) => drawWeaponIcon(c, kind, rarity, sizePx, dpr, named, wear));
+    watchDomCanvas(canvas, (c) => drawWeaponIcon(c, kind, rarity, sizePx, dpr, named, wear, etchCode));
 }
 
 /**
@@ -379,6 +397,9 @@ export interface BarrelCellOptions {
     wear?: number;
     /** Optional StatTrak™ kill counter badge. */
     statTrak?: boolean;
+    /** Optional etching quality (1..6) for programmable barrel cells. */
+    quality?: EtchQuality;
+    etched?: EtchedBarrel;
 }
 
 /** ×4, tilted over the top right corner of a cell. */
@@ -411,38 +432,10 @@ export function paintRarity(node: HTMLElement, rarity: Rarity): void {
     node.style.setProperty("--rd", shade(color));
 }
 
-/** Natural compound/syllable soft-hyphen points for long English weapon words so narrow cells never split mid-morpheme (e.g. "Rimew-heel"). */
-const EN_SOFT_HYPHENS: Readonly<Record<string, string>> = {
-    Destroyer: "De\u00adstroyer",
-    Streamliner: "Stream\u00adliner",
-    Boomerang: "Boomer\u00adang",
-    Flamethrower: "Flame\u00adthrower",
-    Lightning: "Light\u00adning",
-    Capacitor: "Capa\u00adcitor",
-    Interceptor: "Inter\u00adceptor",
-    Minelayer: "Mine\u00adlayer",
-    Splitcore: "Split\u00adcore",
-    Overheater: "Over\u00adheater",
-    Tidelance: "Tide\u00adlance",
-    Briarburst: "Briar\u00adburst",
-    Fulminator: "Fulmi\u00adnator",
-    Rimewheel: "Rime\u00adwheel",
-    Leafblade: "Leaf\u00adblade",
-    Pheromone: "Phero\u00admone",
-    Hourglass: "Hour\u00adglass",
-};
-
-/** The name with a clean break point: Chinese splits 2+ chars; long English words use natural compound boundaries. */
-function cellName(kind: WeaponId): string {
-    const name = localizeText(WEAPON_BY_ID[kind].name);
-    if (getCatalogLocale() === "zh") return name.length > 4 ? `${name.slice(0, 2)}\u200b${name.slice(2)}` : name;
-    return name.replace(/[A-Za-z]{8,}/g, (word) => EN_SOFT_HYPHENS[word] ?? word);
-}
-
 /** A barrel as everywhere in the game: its picture on its rarity. The panels lay it out, and draw it once it is in sight. */
-export function createBarrelCell({ kind, rarity, count = 1, named = false, pressable = false, extraClass = "", wear, statTrak }: BarrelCellOptions): HTMLElement {
+export function createBarrelCell({ kind, rarity, count = 1, named = false, pressable = false, extraClass = "", wear, statTrak, etched, quality = etched?.quality }: BarrelCellOptions): HTMLElement {
     const canvas = el("canvas", "ct-cell-canvas", { "aria-hidden": "true" });
-    drawWhenSeen(canvas, (size) => drawWeaponIcon(canvas, kind, rarity, size, undefined, named, wear));
+    const etchCode = etched ? etchedLookCode(etched) : quality ?? 0;
     const elemBadge = createCellElementBadge(kind);
     const wearTag = wear !== undefined
         ? (() => {
@@ -453,6 +446,7 @@ export function createBarrelCell({ kind, rarity, count = 1, named = false, press
         })()
         : null;
     const stTag = statTrak ? el("span", "ct-cell-st ol-thin", {}, ["ST"]) : null;
+    const lbl = named ? el("span", "ct-cell-lbl ol-thin") : null;
     const node = el(
         pressable ? "button" : "div",
         `ct-cell ${wear !== undefined ? "is-case-inst" : ""} ${extraClass}`.trim(),
@@ -462,11 +456,35 @@ export function createBarrelCell({ kind, rarity, count = 1, named = false, press
             ...(elemBadge ? [elemBadge] : []),
             ...(wearTag ? [wearTag] : []),
             ...(stTag ? [stTag] : []),
-            ...(named ? [el("span", "ct-cell-lbl ol-thin", {}, [cellName(kind)])] : []),
+            ...(lbl ? [lbl] : []),
         ]
     );
+    let drawnSize = 0;
+    let drawnLines: IconLabelLines = named ? 1 : 0;
+    if (lbl) {
+        attachCellLabel(node, lbl, {
+            getText: () => weaponCellName(kind),
+            onLinesChange: (lines) => {
+                if (drawnSize > 0 && lines !== drawnLines) {
+                    drawnLines = lines;
+                    drawWeaponIcon(canvas, kind, rarity, drawnSize, undefined, lines, wear, etchCode);
+                }
+            },
+        });
+    }
+    drawWhenSeen(canvas, (size) => {
+        drawnSize = size;
+        drawnLines = lbl ? syncCellLabelNow(node) : 0;
+        drawWeaponIcon(canvas, kind, rarity, size, undefined, drawnLines, wear, etchCode);
+    });
     setCellCount(node, count);
-    paintRarity(node, rarity);
+    if (quality !== undefined) {
+        const qColor = ETCH_QUALITY_COLOR[quality];
+        node.style.setProperty("--rc", qColor);
+        node.style.setProperty("--rd", shade(qColor));
+    } else {
+        paintRarity(node, rarity);
+    }
     if (pressable) noFocus(node);
     return node;
 }

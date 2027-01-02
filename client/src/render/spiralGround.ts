@@ -1,6 +1,7 @@
 import type { ClientEntity, WorldState } from "../protocol/state";
 import { CellLayer, type CellView } from "./cellLayer";
 import { mobTag } from "./mobLabels";
+import { drawEyeMarker } from "./zoneTheme";
 
 const PI2 = Math.PI * 2;
 const CELL_SIZE = 500;
@@ -230,6 +231,8 @@ export function drawSpiralArenaMinimap(
             ctx.stroke();
         }
     }
+
+    for (const { x, y } of state.eyeMarkers) drawEyeMarker(ctx, toX(x), toY(y));
 
     // Squadmate golden diamonds
     const mateR = Math.max(3.4, Math.min(iw, ih) * 0.052);

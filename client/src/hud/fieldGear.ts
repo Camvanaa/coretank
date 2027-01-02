@@ -12,6 +12,7 @@ import { ICONS } from "../ui/arena/icons";
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { BarFill } from "../ui/components/bar";
 import { getUiRenderContext } from "../ui/components/renderContext";
+import { isTopOverlay, openOverlay, type Overlay } from "../ui/overlay";
 
 const SWAP_RELOAD_MS = 2520; // Server expeditionSwap cooldown: 63 ticks @ 25 TPS = 2.52 s
 
@@ -114,36 +115,15 @@ export function fieldGear(net: DiepNetClient): void {
     let cardsRow: HTMLElement | null = null;
     /** What the bar shows now; `tick` compares it with the game each frame. */
     let shown: { account?: Account; zone?: ZoneState; here: boolean } = { here: false };
+    let overlay: Overlay | null = null;
 
     const close = () => {
-        if (activeGear?.root !== root) return;
-        window.removeEventListener("keydown", onKeyDown, true);
-        const active = document.activeElement;
-        if (active instanceof HTMLElement && root.contains(active)) active.blur();
-        activeGear = null;
-        for (const fn of changeListeners) fn();
-        const instant =
-            document.documentElement.dataset.motion === "off" ||
-            window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (instant) {
-            root.remove();
-        } else {
-            root.inert = true;
-            root.classList.remove("is-open");
-            root.classList.add("is-closing");
-            window.setTimeout(() => root.remove(), 105);
-        }
+        overlay?.close();
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-        if (activeGear?.root !== root) return;
+        if (activeGear?.root !== root || !isTopOverlay(overlay)) return;
         if (e.isComposing || e.keyCode === 229 || e.target instanceof HTMLInputElement) return;
-        if (e.code === "Escape" || e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            close();
-            return;
-        }
         if (e.code === "KeyL" && !e.repeat) {
             e.preventDefault();
             e.stopPropagation();
@@ -266,7 +246,7 @@ export function fieldGear(net: DiepNetClient): void {
         }
 
         const editBtn = withIcon(
-            el("button", "ab ab-blue fg-edit-btn", { type: "button" }, [t("gear.editWeapons")]),
+            el("button", "ab ab-gray fg-edit-btn", { type: "button" }, [t("gear.editWeapons")]),
             ICONS.wrench
         );
         noFocus(editBtn);
@@ -310,8 +290,20 @@ export function fieldGear(net: DiepNetClient): void {
         tick,
     };
 
-    document.querySelector("#arena-hud")!.append(root);
-    window.addEventListener("keydown", onKeyDown, true);
+    overlay = openOverlay({
+        root,
+        docked: true,
+        exitMs: 105,
+        onKeyDown,
+        onBeforeRemove: () => {
+            root.classList.remove("is-open");
+            root.classList.add("is-closing");
+        },
+        onClose: () => {
+            if (activeGear?.root === root) activeGear = null;
+            for (const fn of changeListeners) fn();
+        },
+    });
     render();
     void root.offsetWidth;
     root.classList.add("is-open");

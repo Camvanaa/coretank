@@ -145,6 +145,37 @@ export function drawStoryTargetMarker(
     ctx.restore();
 }
 
+/**
+ * Draws an upright quest flag centered at `(cx, cy)` paired with an outward directional chevron pointing along
+ * `angle` toward an off-screen target (used along Medium and Large map edges).
+ */
+export function drawStoryEdgeMarker(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    size: number,
+    angle: number,
+    color = STORY_TARGET_COLOR
+): void {
+    drawStoryTargetMarker(ctx, cx - size * 0.48, cy + size * 0.40, size, color);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(size * 1.82, 0);
+    ctx.lineTo(size * 1.18, -size * 0.42);
+    ctx.lineTo(size * 1.34, 0);
+    ctx.lineTo(size * 1.18, size * 0.42);
+    ctx.closePath();
+    ctx.lineJoin = "round";
+    ctx.lineWidth = Math.max(2.2, size * 0.26);
+    ctx.strokeStyle = "#161b22";
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.restore();
+}
+
 interface PlacedStoryObject {
     readonly place: TextPlace;
     readonly tone: TerrainTone;

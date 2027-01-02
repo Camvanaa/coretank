@@ -196,7 +196,11 @@ export const enum ServerBound {
     /** `stringNT` JSON, SpiralAction (shared/src/spiral.ts). */
     Spiral          = 0x12,
     /** `vu` tick of the last decoded Update (0x00), for frame-ack flow control. */
-    Ack             = 0x13
+    Ack             = 0x13,
+    /** `stringNT` target player name for chat `/squad-invite` (coretank/22). */
+    SquadInviteByName = 0x14,
+    /** Request online player names for chat Tab completion (coretank/22). */
+    ChatPeers       = 0x15
 }
 /**
  * Packet headers for the [clientbound packets](https://github.com/ABCxFF/diepindepth/blob/main/protocol/clientbound.md).
@@ -242,7 +246,12 @@ export const enum ClientBound {
     /** `stringNT` JSON, StoryUpdate: the chapters of this player. */
     Story           = 0x22,
     /** `stringNT` JSON, SpiralState (shared/src/spiral.ts). */
-    Spiral          = 0x23
+    Spiral          = 0x23,
+    // 0x24 is ElementState.
+    ProgramHud      = 0x25,
+    // 0x26 is Batch.
+    /** `stringNT` JSON, ChatPeersPayload: online player names for chat Tab completion (coretank/22). */
+    ChatPeers       = 0x27
 }
 
 /**

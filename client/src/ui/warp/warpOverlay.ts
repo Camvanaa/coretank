@@ -143,8 +143,8 @@ function bannerForCore(coreId?: CoreId): WarpBannerId {
     return "condor";
 }
 
-export function openWarpForCore(coreId: CoreId): void {
-    openWarpOverlay({ banner: bannerForCore(coreId) });
+export function openWarpForCore(coreId: CoreId, onUserClose?: () => void): void {
+    openWarpOverlay({ banner: bannerForCore(coreId), onUserClose });
 }
 
 /**
@@ -155,6 +155,7 @@ export function openWarpOverlay(options: OpenWarpOptions = {}): void {
     const merged: OpenWarpOptions = {
         banner: options.banner,
         onOpenHangar: options.onOpenHangar ?? defaultOpenHangar,
+        onUserClose: options.onUserClose,
     };
     const readyWarp = getSandboxUiFactory()?.warp;
     if (readyWarp) {

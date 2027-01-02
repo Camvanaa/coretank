@@ -6,6 +6,7 @@ import {
     type ValidationError,
 } from "../../../shared/src";
 import { getClientMountPrefix } from "../mountBase";
+import { cloneEtchedBarrel } from "../program/helpers";
 
 export const LOADOUT_STORAGE_KEY = "coretank:loadouts:v1";
 export const MAX_SAVED_LOADOUTS = 50;
@@ -69,6 +70,7 @@ function cloneWeapons(weapons: readonly LoadoutWeapon[]): LoadoutWeapon[] {
         if (w.delay) copy.delay = w.delay;
         if (w.instanceId) copy.instanceId = w.instanceId;
         if (w.wear !== undefined) copy.wear = w.wear;
+        if (w.etched !== undefined) copy.etched = cloneEtchedBarrel(w.etched);
         return copy;
     });
 }

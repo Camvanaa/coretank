@@ -10,6 +10,7 @@ import { AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ, isTargetTargetableByAutoAim } from "
 import type LivingEntity from "../../Live";
 import type ObjectEntity from "../../Object";
 import type Barrel from "../Barrel";
+import { barrelKey } from "../barrelKey";
 import TankBody from "../TankBody";
 import type Bullet from "./Bullet";
 import { Ranged } from "./StormShots";
@@ -27,12 +28,12 @@ const alive = (unit: LivingEntity) => !!unit.hash && !unit.deletionAnimation && 
 
 /** Shared base for the five Deep Spiral exclusive projectiles, preserving exact hit and owner attribution. */
 abstract class SpiralShot extends Ranged {
-    protected hitAt(unit: LivingEntity, share: number, ox: number, oy: number) {
+    protected hitAt(unit: LivingEntity, share: number, ox: number, oy: number, kind: "projectile" | "explosion" = "projectile") {
         const pos = this.positionData.values, prevX = pos.x, prevY = pos.y;
         pos.x = ox;
         pos.y = oy;
         try {
-            return this.hit(unit, share);
+            return this.hit(unit, share, kind);
         } finally {
             pos.x = prevX;
             pos.y = prevY;
@@ -41,7 +42,13 @@ abstract class SpiralShot extends Ranged {
 
     /** Snapshot cursor distance along the barrel axis, clamped to [minRange, this.remaining], like Splitcore. */
     protected lockCursorDistance(minRange: number) {
-        const { x, y } = this.owner.positionData.values, { mouse } = this.owner.inputs;
+        const { mouse } = this.owner.inputs;
+        if (this.customOrigin) {
+            const { x, y } = this.positionData.values;
+            this.remaining = Math.max(0, Math.min(this.remaining, Math.max(minRange, Math.hypot(mouse.x - x, mouse.y - y))));
+            return;
+        }
+        const { x, y } = this.owner.positionData.values;
         const radius = Math.min(this.remaining, Math.max(minRange, Math.hypot(mouse.x - x, mouse.y - y)));
         const dx = this.positionData.values.x - x, dy = this.positionData.values.y - y;
         const c = Math.cos(this.movementAngle), s = Math.sin(this.movementAngle);
@@ -61,6 +68,8 @@ abstract class SpiralShot extends Ranged {
 // ============================================================================
 
 export class TideLance extends SpiralShot {
+    public override detonateInPlace() { this.end(); }
+
     private readonly rules = this.barrelEntity.definition.bullet.tide!;
     private readonly pierced = new Set<LivingEntity>();
     private crested = false;
@@ -91,7 +100,7 @@ export class TideLance extends SpiralShot {
         if (this.allowed && !this.owner.isPhased() && this.game.arena.domeGrid?.at(x, y)?.kind !== "gate" && !this.game.arena.shortcutAt(x, y)) {
             const units = livingInCircle(this.game, x, y, radius, u => this.target(u));
             for (const unit of units) {
-                const hit = this.hit(unit, surge);
+                const hit = this.hit(unit, surge, "explosion");
                 if (!hit) continue;
                 if (alive(unit)) {
                     unit.applyEffect("slow", { amount: slow, durationSec: slowSec, sourceKey: "tidelance" });
@@ -130,9 +139,11 @@ function podsOf(game: GameServer): Set<BriarSeed> {
 }
 
 export class BriarSeed extends SpiralShot {
+    public override detonateInPlace() { this.detonate(); }
+
     public override nameData: NameGroup = new NameGroup(this);
     private readonly rules = this.barrelEntity.definition.bullet.briar!;
-    public readonly baseDamage = this.damagePerTick;
+    public get baseDamage() { return this.damagePerTick; }
     public readonly initialSize = this.physicsData.values.size;
     private host?: LivingEntity;
     private hostReloc = 0;
@@ -199,20 +210,7 @@ export class BriarSeed extends SpiralShot {
     private rootPod(): boolean {
         const { x, y } = this.positionData.values;
         if (!this.canPlaceAt(x, y) || solidContact(this.game, x, y, 0)) return false;
-        const { radius, duration, intervalSec, pulse, limit } = this.rules;
-        const ownPods: BriarSeed[] = [];
-        const existing = briarPods.get(this.game);
-        if (existing) {
-            for (const pod of existing) {
-                if (pod.grounded && pod.hash && !pod.deletionAnimation && !pod.detonated && pod.barrelEntity === this.barrelEntity) {
-                    ownPods.push(pod);
-                }
-            }
-        }
-        ownPods.sort((a, b) => a.opened - b.opened || a.id - b.id);
-        while (ownPods.length >= limit) {
-            ownPods.shift()!.detonate();
-        }
+        const { radius, duration, intervalSec, pulse } = this.rules;
         const total = Math.max(1, Math.ceil(duration * SERVER_TPS));
         const interval = Math.max(1, Math.ceil(intervalSec * SERVER_TPS));
         if (!this.place("briar", radius, total, "spiral")) return false;
@@ -270,7 +268,7 @@ export class BriarSeed extends SpiralShot {
         const { radius, burst, thorns } = this.rules;
         if (this.allowed && !this.owner.isPhased() && this.game.arena.domeGrid?.at(x, y)?.kind !== "gate" && !this.game.arena.shortcutAt(x, y)) {
             for (const unit of livingInCircle(this.game, x, y, radius, u => this.target(u))) {
-                this.hit(unit, burst);
+                this.hit(unit, burst, "explosion");
             }
             const hits = new WeakMap<ObjectEntity, Set<BriarThorn>>();
             const step = (Math.PI * 2) / thorns;
@@ -279,7 +277,8 @@ export class BriarSeed extends SpiralShot {
                 const nx = x + Math.cos(angle) * 16, ny = y + Math.sin(angle) * 16;
                 if (wallsBetween(this.game, x, y, nx, ny)) continue;
                 if ((this.game.arena.domeGrid?.freeWay(x, y, nx, ny) ?? 1) < 1) continue;
-                new BriarThorn(this, hits, this.barrelEntity, this.tank, this.tankDefinition, angle);
+                const thorn = new BriarThorn(this, hits, this.barrelEntity, this.tank, this.tankDefinition, angle);
+                this.program?.guideFragment?.(thorn);
             }
             this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius, color: BRIAR_BURST_COLOR, durationMs: 280 });
         }
@@ -288,7 +287,8 @@ export class BriarSeed extends SpiralShot {
 
     public override tick(tick: number) {
         if (!this.grounded) return super.tick(tick);
-        if (!this.hash || !this.allowed) this.destroy(false);
+        if (!this.hash || !this.allowed) { this.destroy(false); return; }
+        if (this.hasProgramTick && this.program) this.program.onTick(tick);
     }
 
     public override delete() {
@@ -351,39 +351,42 @@ interface FulminState {
     until: number;
 }
 
-const fulminStates = new WeakMap<Barrel, FulminState>();
+const fulminStates = new WeakMap<object, FulminState>();
 
 export function fulminCharge(barrel: Barrel): number {
-    return fulminStates.get(barrel)?.stacks ?? 0;
+    return fulminStates.get(barrelKey(barrel))?.stacks ?? 0;
 }
 
 export function clearFulminCharge(barrel: Barrel): void {
-    fulminStates.delete(barrel);
+    fulminStates.delete(barrelKey(barrel));
     barrel.charge = 0;
 }
 
 export function tickFulminCharge(barrel: Barrel, tick: number, canTriggerPassives: boolean): void {
-    const state = fulminStates.get(barrel);
+    const key = barrelKey(barrel);
+    const state = fulminStates.get(key);
     if (!state) return;
     if (!canTriggerPassives || tick >= state.until) {
-        fulminStates.delete(barrel);
+        fulminStates.delete(key);
         barrel.charge = 0;
     }
 }
 
 function addFulminCharge(barrel: Barrel, tick: number, maxCharges: number, decaySec: number): void {
     if (!barrel.hash || barrel.deletionAnimation) return;
-    let state = fulminStates.get(barrel);
-    if (!state) fulminStates.set(barrel, state = { stacks: 0, until: 0 });
+    const key = barrelKey(barrel);
+    let state = fulminStates.get(key);
+    if (!state) fulminStates.set(key, state = { stacks: 0, until: 0 });
     state.stacks = Math.min(maxCharges, state.stacks + 1);
     state.until = tick + Math.max(1, Math.ceil(decaySec * SERVER_TPS));
     barrel.charge = state.stacks;
 }
 
 function consumeFulminCharge(barrel: Barrel, maxCharges: number): boolean {
-    const state = fulminStates.get(barrel);
+    const key = barrelKey(barrel);
+    const state = fulminStates.get(key);
     if (!state || state.stacks < maxCharges) return false;
-    fulminStates.delete(barrel);
+    fulminStates.delete(key);
     barrel.charge = 0;
     return true;
 }
@@ -418,7 +421,7 @@ export class FulminBolt extends SpiralShot {
             const { blastRadius, blastShare } = this.rules;
             triggerDendroCoresInCircle(this.game, this, ux, uy, blastRadius, this.game.tick, { element: "lightning" });
             for (const other of livingInCircle(this.game, ux, uy, blastRadius, u => this.target(u))) {
-                this.hitAt(other, blastShare, ux, uy);
+                this.hitAt(other, blastShare, ux, uy, "explosion");
             }
             this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x: ux, y: uy, radius: blastRadius, color: FULMIN_BURST_COLOR, durationMs: 280 }, undefined, undefined, undefined, unit);
         }
@@ -513,8 +516,9 @@ export class RimeWheel extends SpiralShot {
         return true;
     }
 
-    public override onSolidWallContact() {
+    public override onSolidWallContact(_team?: Entity | null, nx = 0, ny = 0) {
         if (this.phase === "hover") return;
+        if (this.phase === "out" && this.tryProgramBounce(nx, ny)) return;
         this.wall = true;
         this.setVelocity(0, 0);
     }
@@ -686,8 +690,7 @@ export class SunflareCore extends SpiralShot {
     private leaveCorona(): boolean {
         const { x, y } = this.positionData.values;
         if (!this.canPlaceAt(x, y) || solidContact(this.game, x, y, 0)) return false;
-        const { outerRadius, delaySec, limit } = this.rules;
-        this.owner.reserveGround(limit, (u): u is SunflareCore => u instanceof SunflareCore && u.grounded && u.barrelEntity === this.barrelEntity);
+        const { outerRadius, delaySec } = this.rules;
         const delayTicks = Math.max(1, Math.ceil(delaySec * SERVER_TPS));
         if (!this.place("corona", outerRadius, delayTicks, "spiral")) return false;
         this.healthData.health = this.healthData.values.maxHealth;
@@ -706,13 +709,18 @@ export class SunflareCore extends SpiralShot {
         this.physicsData.width = Math.max(0, left);
         if (left > 0) return;
 
+        this.detonateInPlace();
+    }
+
+    public override detonateInPlace() {
+        const { x, y } = this.positionData.values, { tick } = this.game;
         if (!this.owner.isPhased()) {
             const { innerRadius, outerRadius, novaShare, ringBonus } = this.rules;
             triggerDendroCoresInCircle(this.game, this, x, y, outerRadius, tick, { element: "fire" });
             for (const unit of livingInCircle(this.game, x, y, outerRadius, u => this.target(u))) {
                 const dist = Math.hypot(unit.positionData.values.x - x, unit.positionData.values.y - y);
                 const share = dist >= innerRadius ? novaShare * (1 + ringBonus) : novaShare;
-                this.hit(unit, share);
+                this.hit(unit, share, "explosion");
             }
             this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius: outerRadius, color: SUNFLARE_BURST_COLOR, durationMs: 320 });
         }
@@ -721,7 +729,8 @@ export class SunflareCore extends SpiralShot {
 
     public override tick(tick: number) {
         if (this.grounded) {
-            if (!this.hash || !this.allowed) this.destroy(false);
+            if (!this.hash || !this.allowed) { this.destroy(false); return; }
+            if (this.hasProgramTick && this.program) this.program.onTick(tick);
             return;
         }
         super.tick(tick);

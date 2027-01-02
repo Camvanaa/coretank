@@ -16,7 +16,6 @@ import {
 } from "../../../coretank/vision";
 import LivingEntity, { type ReceiveDamageOptions } from "../../Live";
 import type ObjectEntity from "../../Object";
-import type Barrel from "../Barrel";
 import TankBody from "../TankBody";
 import Bullet from "./Bullet";
 import { Ranged, StormShot } from "./StormShots";
@@ -68,7 +67,13 @@ function isPeriodicGroundDot(source: LivingEntity): boolean {
 /** Shared base for Pyramid exclusive projectiles, preserving exact hit, cursor lock, and owner attribution. */
 abstract class PyramidShot extends Ranged {
     protected lockCursorDistance(minRange: number) {
-        const { x, y } = this.owner.positionData.values, { mouse } = this.owner.inputs;
+        const { mouse } = this.owner.inputs;
+        if (this.customOrigin) {
+            const { x, y } = this.positionData.values;
+            this.remaining = Math.max(0, Math.min(this.remaining, Math.max(minRange, Math.hypot(mouse.x - x, mouse.y - y))));
+            return;
+        }
+        const { x, y } = this.owner.positionData.values;
         const radius = Math.min(this.remaining, Math.max(minRange, Math.hypot(mouse.x - x, mouse.y - y)));
         const dx = this.positionData.values.x - x, dy = this.positionData.values.y - y;
         const c = Math.cos(this.movementAngle), s = Math.sin(this.movementAngle);
@@ -84,7 +89,7 @@ abstract class PyramidShot extends Ranged {
 }
 
 // ============================================================================
-// 1. Sundial (日晷炮 · Fire · 8 FP) — Max 2 dials/mount, 360° wall-clipped needle
+// 1. Sundial (日晷炮 · Fire · 8 FP) — 360° wall-clipped needle
 // ============================================================================
 
 function inAngularSweep(
@@ -149,8 +154,7 @@ export class SundialShot extends PyramidShot {
     private standUp(): boolean {
         const { x, y } = this.positionData.values;
         if (!this.canPlaceAt(x, y) || solidContact(this.game, x, y, 0)) return false;
-        const { radius, sweepSec, limit } = this.rules;
-        this.owner.reserveGround(limit, (u): u is SundialShot => u instanceof SundialShot && u.grounded && u.barrelEntity === this.barrelEntity);
+        const { radius, sweepSec } = this.rules;
         const total = Math.max(1, Math.ceil(sweepSec * SERVER_TPS));
         if (!this.place("sundial", radius, total, "pyramid")) return false;
         this.healthData.health = this.healthData.values.maxHealth;
@@ -204,7 +208,8 @@ export class SundialShot extends PyramidShot {
 
     public override tick(tick: number) {
         if (this.grounded) {
-            if (!this.hash || !this.allowed) this.destroy(false);
+            if (!this.hash || !this.allowed) { this.destroy(false); return; }
+            if (this.hasProgramTick && this.program) this.program.onTick(tick);
             return;
         }
         super.tick(tick);
@@ -555,24 +560,20 @@ export class BandageShot extends PyramidShot {
 // ============================================================================
 
 const SCARAB_HOP_TIMEOUT_TICKS = 25;
-const scarabsByBarrel = new WeakMap<Barrel, Set<ScarabShot>>();
 const scarabsByOwner = new WeakMap<TankBody, Set<ScarabShot>>();
 
-function trackScarab(scarab: ScarabShot, barrel: Barrel, owner: TankBody, limit: number) {
-    let barrelSet = scarabsByBarrel.get(barrel);
-    if (!barrelSet) scarabsByBarrel.set(barrel, barrelSet = new Set());
-    while (barrelSet.size >= limit) {
-        const oldest = barrelSet.values().next().value;
-        if (!oldest) break;
-        oldest.destroy(false);
-    }
-    barrelSet.add(scarab);
+function trackScarab(scarab: ScarabShot, owner: TankBody) {
     let ownerSet = scarabsByOwner.get(owner);
     if (!ownerSet) scarabsByOwner.set(owner, ownerSet = new Set());
     ownerSet.add(scarab);
 }
 
 export class ScarabShot extends PyramidShot {
+    public override detonateInPlace() {
+        if (this.phase === "fly") this.end();
+        else this.burstAndHop(this.game.tick, this.host);
+    }
+
     private readonly rules = this.barrelEntity.definition.bullet.scarab!;
     private readonly visited = new Set<LivingEntity>();
     private readonly initialSize = this.physicsData.values.size;
@@ -587,7 +588,7 @@ export class ScarabShot extends PyramidShot {
 
     constructor(...args: ConstructorParameters<typeof Bullet>) {
         super(...args);
-        trackScarab(this, this.barrelEntity, this.owner, this.rules.limit);
+        trackScarab(this, this.owner);
     }
 
     private get hopMul(): number {
@@ -630,7 +631,7 @@ export class ScarabShot extends PyramidShot {
         if (this.allowed && !this.owner.isPhased() && this.game.arena.domeGrid?.at(x, y)?.kind !== "gate" && !this.game.arena.shortcutAt(x, y)) {
             for (const unit of livingInCircle(this.game, x, y, this.rules.blastRadius, u => !this.visited.has(u) && this.target(u))) {
                 this.visited.add(unit);
-                this.hit(unit, this.rules.burst);
+                this.hit(unit, this.rules.burst, "explosion");
             }
             this.game.emitVisualEvent({
                 kind: VisualEventKind.ShellBurst,
@@ -702,12 +703,12 @@ export class ScarabShot extends PyramidShot {
 
         if (this.allowed && !this.owner.isPhased() && this.game.arena.domeGrid?.at(x, y)?.kind !== "gate" && !this.game.arena.shortcutAt(x, y)) {
             if (liveHost && alive(liveHost) && canHitInArea(this, liveHost)) {
-                this.strike(liveHost, this.rules.burst * mul, this.healthData.values.health, true);
+                this.strike(liveHost, this.rules.burst * mul, this.healthData.values.health, true, "explosion");
             }
             for (const unit of livingInCircle(this.game, x, y, this.rules.blastRadius, u =>
                 u !== liveHost && u !== nextTarget && !this.visited.has(u) && this.target(u))) {
                 this.visited.add(unit);
-                this.hit(unit, this.rules.burst * mul);
+                this.hit(unit, this.rules.burst * mul, "explosion");
             }
             const visualTarget =
                 liveHost ??
@@ -795,11 +796,11 @@ export class ScarabShot extends PyramidShot {
 
     public override tick(tick: number) {
         if (this.phase === "fly") return super.tick(tick);
-        if (!this.hash || !this.allowed) this.destroy(false);
+        if (!this.hash || !this.allowed) { this.destroy(false); return; }
+        if (this.hasProgramTick && this.program) this.program.onTick(tick);
     }
 
     public override delete() {
-        scarabsByBarrel.get(this.barrelEntity)?.delete(this);
         scarabsByOwner.get(this.owner)?.delete(this);
         this.game.entities.weaponAreas.delete(this);
         super.delete();
@@ -877,11 +878,6 @@ export class HourglassShot extends PyramidShot {
         if (list.some(m => m.host === unit)) {
             this.destroy();
             return true;
-        }
-
-        // Enforce per-tank target cap (2) by cleanly cancelling the oldest mark without early burst.
-        while (list.length >= this.rules.limit) {
-            list[0].cancelWithoutReplay();
         }
 
         this.attachMark(unit);
@@ -1024,7 +1020,8 @@ export class HourglassShot extends PyramidShot {
 
     public override tick(tick: number) {
         if (!this.grounded) return super.tick(tick);
-        if (!this.hash || !this.allowed) this.cancelWithoutReplay();
+        if (!this.hash || !this.allowed) { this.cancelWithoutReplay(); return; }
+        if (this.hasProgramTick && this.program) this.program.onTick(tick);
     }
 
     public override delete() {

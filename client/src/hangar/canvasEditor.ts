@@ -10,9 +10,11 @@ import {
     computeBarrelReach,
     computeWeaponBarrels,
     effectivePlateRadius,
+    etchedLookCode,
     normalizeSignedAngleDeg,
     normalizeUnsignedAngleDeg,
     type BuildInfoRecord,
+    type BuildInfoWeapon,
     type CoreId,
     type LoadoutWeapon,
     type Rarity,
@@ -20,7 +22,7 @@ import {
 } from "../../../shared/src";
 import { t } from "../i18n";
 import { ColorId } from "../protocol/constants";
-import { canvasEpoch, createTrackedCanvas, releaseCanvasBacking, watchDomCanvas } from "../render/canvasGuard";
+import { watchDomCanvas } from "../render/canvasGuard";
 import type { ColorPalette } from "../render/colors";
 import { drawPreviewPart, previewParts } from "../render/geometry";
 import { CANVAS_FONT } from "../render/textCache";
@@ -61,6 +63,7 @@ export interface CanvasEditorState {
 
 export interface CanvasDropPreview {
     readonly kind: WeaponId;
+    readonly etchCode?: number;
     readonly rarity: Rarity;
     readonly mountDeg: number;
     readonly pairMountDeg?: number;
@@ -141,8 +144,6 @@ export class HangarCanvasEditor {
     private scale = 0.85;
     private cachedRect: DOMRect | null = null;
     private hitGeomCache: { state: CanvasEditorState; scale: number; list: BarrelHitGeometry[] } | null = null;
-    private gridCanvas: HTMLCanvasElement | null = null;
-    private gridKey = "";
 
     private state: CanvasEditorState | null = null;
     private hoveredWeaponIndex: number | null = null;
@@ -287,7 +288,7 @@ export class HangarCanvasEditor {
             clientX <= rect.right &&
             clientY >= rect.top &&
             clientY <= rect.bottom;
-        const { wx, wy } = this.clientToWorld(clientX, clientY);
+        const { wx, wy } = this.clientToWorld(clientX, clientY, rect);
         return { wx, wy, inside };
     }
 
@@ -340,9 +341,11 @@ export class HangarCanvasEditor {
     /** Convert a tank-local base unit coordinate (R0 = 50 * sizeMul) to viewport client coordinates. */
     public worldToClient(wx: number, wy: number): { x: number; y: number } {
         const rect = this.el.getBoundingClientRect();
+        const sx = this.cssW > 0 ? rect.width / this.cssW : 1;
+        const sy = this.cssH > 0 ? rect.height / this.cssH : 1;
         return {
-            x: rect.left + this.cx + wx * this.scale,
-            y: rect.top + this.cy + wy * this.scale,
+            x: rect.left + (this.cx + wx * this.scale) * sx,
+            y: rect.top + (this.cy + wy * this.scale) * sy,
         };
     }
 
@@ -377,11 +380,13 @@ export class HangarCanvasEditor {
     }
 
     private syncCanvasSize(): void {
-        const rect = this.el.getBoundingClientRect();
-        if (rect.width > 10 && rect.height > 10) {
-            this.cachedRect = rect;
-            this.cssW = rect.width;
-            this.cssH = rect.height;
+        // Use untransformed layout size so CSS entry/camera scale transitions never shrink the backing buffer or pad.
+        const w = this.el.clientWidth;
+        const h = this.el.clientHeight;
+        if (w > 10 && h > 10) {
+            this.cachedRect = null;
+            this.cssW = w;
+            this.cssH = h;
         }
         const dpr = this.state?.dpr ?? (window.devicePixelRatio || 1);
         const bw = Math.max(1, Math.round(this.cssW * dpr));
@@ -392,21 +397,27 @@ export class HangarCanvasEditor {
         const core = this.state ? CORE_BY_ID[this.state.coreId] : undefined;
         const r0 = BASE_BODY_RADIUS * (core?.sizeMul ?? 1);
         const dialR = Math.max(r0 + 82, 134);
+        const padOuterR = dialR + 14;
         this.cx = this.cssW * 0.5;
         this.cy = this.cssH * 0.5;
-        // Target ring diameter ~85% of free canvas height on desktop while keeping top/bottom 270°/90° markers,
-        // longest barrel muzzle handle, aim fan guide, and right-side "前 0°" badge strictly inside the canvas.
-        const maxRingVert = Math.min(this.cssH * 0.425, this.cssH * 0.5 - 24);
-        const maxRingHoriz = this.cssW * 0.5 - 78;
-        const targetRingR = Math.max(24, Math.min(maxRingVert, maxRingHoriz));
-        this.baseScale = targetRingR / dialR;
+        // Keep the full concentric sand pad, 270°/90° markers, and right-side "Front 0°" badge inside the stage canvas.
+        const maxPadVert = Math.min(this.cssH * 0.46, this.cssH * 0.5 - 22);
+        const maxPadHoriz = this.cssW * 0.5 - 64;
+        const targetPadR = Math.max(28, Math.min(maxPadVert, maxPadHoriz));
+        this.baseScale = targetPadR / padOuterR;
         this.scale = this.baseScale * this.userZoom;
     }
 
-    private clientToWorld(clientX: number, clientY: number): { wx: number; wy: number } {
-        const rect = this.cachedRect && this.cachedRect.width > 10 ? this.cachedRect : (this.cachedRect = this.el.getBoundingClientRect());
-        const px = clientX - rect.left;
-        const py = clientY - rect.top;
+    private clientToWorld(clientX: number, clientY: number, rectArg?: DOMRect): { wx: number; wy: number } {
+        const rect =
+            rectArg ??
+            (this.activeDrag && this.cachedRect && this.cachedRect.width > 10
+                ? this.cachedRect
+                : (this.cachedRect = this.el.getBoundingClientRect()));
+        const sx = rect.width > 0 && this.cssW > 0 ? this.cssW / rect.width : 1;
+        const sy = rect.height > 0 && this.cssH > 0 ? this.cssH / rect.height : 1;
+        const px = (clientX - rect.left) * sx;
+        const py = (clientY - rect.top) * sy;
         return {
             wx: (px - this.cx) / this.scale,
             wy: (py - this.cy) / this.scale,
@@ -883,19 +894,18 @@ export class HangarCanvasEditor {
         const dialR = Math.max(r0 + 82, 134);
         const showGuides = state.selectedIndex !== null || this.isDragging || Boolean(this.dropPreview);
 
-        // 0. Subtle diep 22px grid blitted from cached offscreen bitmap (no per-frame 100-line stroke pass)
-        const grid = this.ensureGridBitmap(this.el.width, this.el.height, dpr);
-        ctx.drawImage(grid, 0, 0);
-
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
 
+        // 0. Concentric sand turntable pad directly on the live ground (zero offscreen bitmap overhead)
+        this.drawSandPad(ctx, dialR);
+
         // 1. Symmetry horizontal axis (0°–180°), only while guides are active
         if (showGuides && state.symmetry && !state.readonly) {
             ctx.save();
-            ctx.strokeStyle = "rgba(0, 144, 182, 0.34)";
-            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = "rgba(0, 122, 160, 0.5)";
+            ctx.lineWidth = 1.6;
             ctx.setLineDash([6, 5]);
             ctx.beginPath();
             ctx.moveTo(this.cx - (dialR + 12) * this.scale, this.cy);
@@ -911,14 +921,14 @@ export class HangarCanvasEditor {
         if (showGuides) {
             const hasTurret = state.weapons.some((w) => WEAPON_BY_ID[w.kind]?.mountType === "turret");
             ctx.save();
-            ctx.strokeStyle = "rgba(45, 54, 64, 0.32)";
-            ctx.lineWidth = 1.4;
+            ctx.strokeStyle = "rgba(62, 48, 24, 0.42)";
+            ctx.lineWidth = 1.5;
             ctx.setLineDash([4, 4]);
             ctx.beginPath();
             ctx.arc(this.cx, this.cy, r0 * this.scale, 0, PI2);
             ctx.stroke();
             if (hasTurret) {
-                ctx.strokeStyle = "rgba(85, 96, 110, 0.28)";
+                ctx.strokeStyle = "rgba(62, 48, 24, 0.3)";
                 ctx.beginPath();
                 ctx.arc(this.cx, this.cy, r0 * 0.8 * this.scale, 0, PI2);
                 ctx.stroke();
@@ -942,6 +952,7 @@ export class HangarCanvasEditor {
             weapons: state.weapons.map((w) => ({
                 kind: w.kind,
                 rarity: w.rarity,
+                ...(w.etched ? { etchCode: etchedLookCode(w.etched) } : {}),
                 ...(w.mount !== undefined ? { mount: normalizeUnsignedAngleDeg(w.mount) } : {}),
                 ...(w.aim !== undefined ? { aim: normalizeUnsignedAngleDeg(w.aim) } : {}),
             })),
@@ -1121,12 +1132,26 @@ export class HangarCanvasEditor {
         ctx.restore();
     }
 
+    private drawSandPad(ctx: CanvasRenderingContext2D, dialR: number): void {
+        const padR = (dialR + 14) * this.scale;
+        const borderW = Math.max(3, Math.min(6, 5 * this.scale));
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(this.cx, this.cy, padR, 0, PI2);
+        ctx.fillStyle = "#d9bf83";
+        ctx.fill();
+        ctx.lineWidth = borderW;
+        ctx.strokeStyle = "#b89d62";
+        ctx.stroke();
+        ctx.restore();
+    }
+
     private drawDegreeRing(ctx: CanvasRenderingContext2D, dialR: number, showGuides: boolean): void {
         const radiusPx = dialR * this.scale;
 
         ctx.save();
-        ctx.strokeStyle = showGuides ? "rgba(48, 56, 66, 0.3)" : "rgba(48, 56, 66, 0.22)";
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = showGuides ? "rgba(74, 58, 30, 0.48)" : "rgba(74, 58, 30, 0.3)";
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.arc(this.cx, this.cy, radiusPx, 0, PI2);
         ctx.stroke();
@@ -1142,12 +1167,12 @@ export class HangarCanvasEditor {
                 const outer = radiusPx + tickLen * 0.6;
                 ctx.strokeStyle =
                     deg === 0
-                        ? "#0090b6"
+                        ? "#0086ab"
                         : isCardinal
-                          ? "rgba(42, 48, 56, 0.68)"
+                          ? "rgba(52, 40, 20, 0.8)"
                           : isMajor
-                            ? "rgba(42, 48, 56, 0.45)"
-                            : "rgba(42, 48, 56, 0.28)";
+                            ? "rgba(52, 40, 20, 0.56)"
+                            : "rgba(52, 40, 20, 0.34)";
                 ctx.lineWidth = isCardinal ? 2 : 1.25;
                 ctx.beginPath();
                 ctx.moveTo(this.cx + Math.cos(rad) * inner, this.cy + Math.sin(rad) * inner);
@@ -1156,8 +1181,8 @@ export class HangarCanvasEditor {
             }
         } else {
             // Subtle front pointer tick at 0° when calm/idle
-            ctx.strokeStyle = "rgba(0, 144, 182, 0.65)";
-            ctx.lineWidth = 2;
+            ctx.strokeStyle = "rgba(0, 128, 164, 0.78)";
+            ctx.lineWidth = 2.2;
             ctx.beginPath();
             ctx.moveTo(this.cx + radiusPx - 4, this.cy);
             ctx.lineTo(this.cx + radiusPx + 5, this.cy);
@@ -1165,21 +1190,21 @@ export class HangarCanvasEditor {
         }
 
         if (showGuides) {
-            // 90° / 180° / 270° degree markers
+            // 90° / 180° / 270° degree markers (high contrast on warm sand pad)
             ctx.font = `700 11px ${CANVAS_FONT}`;
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
             const cardinals: readonly [number, number, number][] = [
-                [90, 0, radiusPx + 15],
-                [180, -(radiusPx + 20), 0],
-                [270, 0, -(radiusPx + 15)],
+                [90, 0, radiusPx + 14],
+                [180, -(radiusPx + 19), 0],
+                [270, 0, -(radiusPx + 14)],
             ];
             for (const [deg, dx, dy] of cardinals) {
                 const label = `${deg}°`;
-                ctx.lineWidth = 2.5;
-                ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = "rgba(32, 26, 16, 0.82)";
                 ctx.strokeText(label, this.cx + dx, this.cy + dy);
-                ctx.fillStyle = "#48505a";
+                ctx.fillStyle = "#ffffff";
                 ctx.fillText(label, this.cx + dx, this.cy + dy);
             }
         }
@@ -1217,9 +1242,9 @@ export class HangarCanvasEditor {
     private drawDropGhostBarrels(ctx: CanvasRenderingContext2D, coreId: CoreId, preview: CanvasDropPreview): void {
         const def = WEAPON_BY_ID[preview.kind];
         if (!def) return;
-        const makeW = (mount: number): LoadoutWeapon =>
+        const makeW = (mount: number): BuildInfoWeapon =>
             def.mountType === "barrel"
-                ? { kind: preview.kind, rarity: preview.rarity, mount, aim: mount }
+                ? { kind: preview.kind, rarity: preview.rarity, mount, aim: mount, etchCode: preview.etchCode }
                 : { kind: preview.kind, rarity: preview.rarity, mount };
         const ghostWeapons = [makeW(preview.mountDeg)];
         if (preview.pairMountDeg !== undefined) ghostWeapons.push(makeW(preview.pairMountDeg));
@@ -1326,9 +1351,9 @@ export class HangarCanvasEditor {
         const isDraggingAim = this.activeDrag?.mode === "aim";
 
         ctx.save();
-        ctx.fillStyle = isDraggingAim ? "rgba(0, 178, 225, 0.22)" : "rgba(0, 178, 225, 0.11)";
-        ctx.strokeStyle = isDraggingAim ? "rgba(0, 144, 182, 0.72)" : "rgba(0, 144, 182, 0.38)";
-        ctx.lineWidth = 1.4;
+        ctx.fillStyle = isDraggingAim ? "rgba(0, 152, 200, 0.28)" : "rgba(0, 152, 200, 0.18)";
+        ctx.strokeStyle = isDraggingAim ? "rgba(0, 114, 154, 0.85)" : "rgba(0, 114, 154, 0.56)";
+        ctx.lineWidth = 1.6;
         ctx.setLineDash([4, 3]);
         ctx.beginPath();
         ctx.moveTo(mx, my);
@@ -1453,40 +1478,8 @@ export class HangarCanvasEditor {
         ctx.restore();
     }
 
-    private ensureGridBitmap(bw: number, bh: number, dpr: number): HTMLCanvasElement {
-        const key = `${canvasEpoch()}|${bw}|${bh}|${dpr.toFixed(3)}|${Math.round(this.cx * 2)}|${Math.round(this.cy * 2)}`;
-        if (this.gridCanvas && this.gridKey === key) return this.gridCanvas;
-        if (this.gridCanvas) releaseCanvasBacking(this.gridCanvas);
-        const c = createTrackedCanvas(Math.max(1, bw), Math.max(1, bh));
-        const gctx = c.getContext("2d")!;
-        gctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        gctx.strokeStyle = "rgba(0, 0, 0, 0.055)";
-        gctx.lineWidth = 1;
-        gctx.beginPath();
-        const step = 22;
-        for (let x = ((this.cx % step) + step) % step; x < this.cssW; x += step) {
-            const px = Math.round(x) + 0.5;
-            gctx.moveTo(px, 0);
-            gctx.lineTo(px, this.cssH);
-        }
-        for (let y = ((this.cy % step) + step) % step; y < this.cssH; y += step) {
-            const py = Math.round(y) + 0.5;
-            gctx.moveTo(0, py);
-            gctx.lineTo(this.cssW, py);
-        }
-        gctx.stroke();
-        this.gridCanvas = c;
-        this.gridKey = key;
-        return c;
-    }
-
     public destroy(): void {
         this.clearLongPress(true);
-        if (this.gridCanvas) {
-            releaseCanvasBacking(this.gridCanvas);
-            this.gridCanvas = null;
-            this.gridKey = "";
-        }
         this.resizeObserver.disconnect();
         this.el.removeEventListener("pointerdown", this.onPointerDown);
         this.el.removeEventListener("pointermove", this.onPointerMove);

@@ -40,6 +40,8 @@ const SPIRAL_CELL_SIZE = 500;
 const SPIRAL_GRID_CELLS = SPIRAL_ARENA_SIZE / SPIRAL_CELL_SIZE;
 // Pause spawns near the 8192-slot room limit so EntityManager.add() never throws OOEI and crashes Fields.
 export const SPIRAL_ENTITY_SLOT_GUARD = 6000;
+/** With so few slots left nothing more spawns whoever holds the others, as running out ends the process. */
+const SPIRAL_ENTITY_SLOT_RESERVE = 256;
 export const SPIRAL_MAX_TOP_BARS = 2;
 export const SPIRAL_RADAR_MAX_TARGETS = 5;
 const SPIRAL_RADAR_GRID = 50;
@@ -177,7 +179,7 @@ interface PendingClear {
     readonly wave: number;
     readonly carryOver: boolean;
     readonly allDeadOnClear: boolean;
-    readonly grants: { owner: string; loot: PendingGrantItem[] }[];
+    readonly grants: { owner: string; name: string; loot: PendingGrantItem[] }[];
     readonly sweptByClient: Map<Client, Drop[]>;
     attempts: number;
     nextRetryAt: number;
@@ -331,7 +333,8 @@ function mergeDropsToLoot(items: readonly Pick<Drop, "kind" | "rarity">[]): Pend
 }
 
 export function validStartWaves(rules: Pick<SpiralRulesAdapter, "startWaves">, best: number): number[] {
-    const raw = rules.startWaves(Math.max(0, Math.floor(best)));
+    const safeBest = Number.isFinite(best) ? Math.max(0, Math.floor(best)) : 0;
+    const raw = rules.startWaves(safeBest);
     const valid = [...new Set(raw.filter(w => Number.isSafeInteger(w) && w >= 1))].sort((a, b) => a - b);
     return valid.length ? valid : [1];
 }
@@ -527,6 +530,11 @@ export class SpiralArena extends Fields {
         }
     }
 
+    public override replaceMob(old: Mob, body: Mob) {
+        super.replaceMob(old, body);
+        if (this.waveTargets.delete(old)) this.waveTargets.add(body);
+    }
+
     public override spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]): Mob {
         const mob = super.spawnMob(kind, rarity, x, y, traits);
         if (this.clearingArena && mob.hash) {
@@ -660,7 +668,7 @@ export class SpiralArena extends Fields {
     public override reward(mob: Mob): void {
         if (this.closed || this.clearingArena || this.phase !== "wave" || (this.pendingClear !== null && !this.pendingClear.carryOver)) return;
         if (!mob.countsAsKill() || !this.waveTargets.has(mob) || this.rewardedMobs.has(mob)) return;
-        const rawEntry = pool(mob.kind);
+        const rawEntry = pool(mob.rewardBody.kind);
         if (!rawEntry) return;
         this.rewardedMobs.add(mob);
 
@@ -701,6 +709,7 @@ export class SpiralArena extends Fields {
     protected override updateBoss(): void {}
     public override updateSquad(): void {}
     public override inviteToSquad(): void {}
+    public override inviteToSquadByName(): void {}
     public override answerSquadInvite(): void {}
     public override travel(): void {}
     public override commitPassage(): void {}
@@ -1704,6 +1713,11 @@ export class SpiralArena extends Fields {
         }
     }
 
+    private entitySlotsShort(): boolean {
+        const { nonProgramCount, freeSlots } = this.game.entities;
+        return nonProgramCount >= SPIRAL_ENTITY_SLOT_GUARD || freeSlots < SPIRAL_ENTITY_SLOT_RESERVE;
+    }
+
     private spawnDueMobs(tick: number): void {
         if (this.phase !== "wave" || this.pendingClear !== null || this.pendingSpawns.length === 0) return;
         if (!this.waveFullClear && tick >= this.waveDeadlineTick) return;
@@ -1711,7 +1725,7 @@ export class SpiralArena extends Fields {
         for (const mob of this.waveTargets) {
             if (!isLivingMob(mob)) this.waveTargets.delete(mob);
         }
-        if (this.game.entities.lastId >= SPIRAL_ENTITY_SLOT_GUARD && this.waveTargets.size > 0) return;
+        if (this.entitySlotsShort() && this.waveTargets.size > 0) return;
 
         let spawnedAny = false;
         for (let i = 0; i < this.pendingSpawns.length; ) {
@@ -1753,7 +1767,7 @@ export class SpiralArena extends Fields {
             group.members.push(mob);
             this.waveTargets.add(mob);
             spawnedAny = true;
-            if (this.game.entities.lastId >= SPIRAL_ENTITY_SLOT_GUARD && this.waveTargets.size > 0) break;
+            if (this.entitySlotsShort() && this.waveTargets.size > 0) break;
         }
         if (this.pendingSpawns.length === 0 && this.waveSpawnCompleteTick === null) {
             this.waveSpawnCompleteTick = tick;
@@ -1860,8 +1874,9 @@ export class SpiralArena extends Fields {
         const participants = this.activeMembers();
         const ownerSet = new Set(participants.map(m => m.accountId));
         const drained = this.loot.drainForOwners(ownerSet);
-        const grants: { owner: string; loot: PendingGrantItem[] }[] = participants.map(m => ({
+        const grants: PendingClear["grants"] = participants.map(m => ({
             owner: m.accountId,
+            name: m.name,
             loot: mergeDropsToLoot(drained.byOwner.get(m.accountId) ?? []),
         }));
         this.pendingClear = {
@@ -2578,6 +2593,8 @@ export class SpiralArena extends Fields {
                 if (unit.isPhantomDecoy) this.targets.push(unit as unknown as LivingEntity);
             }
         }
+        if (this.programDecoys) for (const unit of this.programDecoys) this.targets.push(unit);
+        for (const mob of this.friends) this.targets.push(mob);
 
         if (this.pendingClear) {
             if (!this.pendingClear.carryOver) {

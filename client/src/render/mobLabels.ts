@@ -4,7 +4,7 @@ import { localizeText, t, type MessageKey } from "../i18n";
 import type { ClientEntity, SquadMarker, WorldState } from "../protocol/state";
 import { rarityTextColor } from "../ui/components/barrelCell";
 import type { ColorPalette } from "./colors";
-import { drawHealthBar, shareParts } from "./health";
+import { drawHealthBar, fullHealth, shareParts } from "./health";
 import { florrMobUnitBorder, mobBody } from "./mobBodies";
 import type { TextCache } from "./textCache";
 
@@ -83,6 +83,7 @@ export class MobLabels {
     private readonly named: NamedMobEntry[] = [];
     /** Squad mates without a visible tank here; only their marker is known. */
     private readonly looseMates: SquadMarker[] = [];
+    private readonly mateParts = fullHealth();
 
     public constructor(private readonly text: TextCache, private readonly palette: ColorPalette) {}
 
@@ -206,7 +207,7 @@ export class MobLabels {
                 ctx.drawImage(name.canvas, Math.round(x - name.width * 0.5), Math.round(y - reach - 12 * dpr - name.baselineY));
             }
             if (showBars) {
-                const parts = shareParts(mate.health, mate.remainder, now);
+                const parts = shareParts(mate.health, mate.remainder, now, this.mateParts);
                 const thickness = 7 * dpr, half = 30 * dpr - thickness * 0.5, sy = y + reach + 8 * dpr;
                 ctx.lineCap = "round";
                 drawHealthBar(ctx, parts, x - half, x + half, sy, thickness, thickness * 0.6, this.palette.healthBarBg, this.palette.healthBarFg);

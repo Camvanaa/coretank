@@ -22,6 +22,7 @@ import Bullet from "./Bullet";
 import { PhysicsFlags, StyleFlags } from "../../../Const/Enums";
 import { TankDefinition } from "../../../Const/TankDefinitions";
 import { BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import { DevTank } from "../../../Const/DevTankDefinitions";
 import { PI2 } from "../../../util";
 
@@ -32,8 +33,8 @@ export default class Trap extends Bullet {
     /** Number of ticks before the trap cant collide with its own team. */
     protected collisionEnd = 0;
 
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
-        super(barrel, tank, tankDefinition, shootAngle);
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, origin?: Origin) {
+        super(barrel, tank, tankDefinition, shootAngle, origin);
 
         const bulletDefinition = barrel.definition.bullet;
 

@@ -3,6 +3,7 @@ import type { CraftSummary } from "../../../../shared/src/account";
 import { el } from "../arena/dom";
 import { isReducedMotion } from "../components/alloyFly";
 import { createBarrelCell, setCellCount } from "../components/barrelCell";
+import { releaseCellLabels } from "../components/cellLabel";
 
 /*
  * The motions and times of the ring follow florrclone's client/ui/menu_crafting.cpp (AGPL-3.0), which measured them in
@@ -93,6 +94,7 @@ export class CraftRing {
             this.angle = 0;
         }
         const wasClosed = this.closed;
+        releaseCellLabels(this.middle);
         this.middle.replaceChildren();
         this.closed = false;
         if (wasClosed) {
@@ -219,6 +221,7 @@ export class CraftRing {
 
     /** The new barrels, popping up where the ring has closed. */
     public present(kind: WeaponId, rarity: Rarity, count: number): void {
+        releaseCellLabels(this.middle);
         const cell = createBarrelCell({ kind, rarity, count, named: true, extraClass: "is-new" });
         this.middle.replaceChildren(cell);
         this.middle.setAttribute("aria-label", cell.getAttribute("aria-label")!);

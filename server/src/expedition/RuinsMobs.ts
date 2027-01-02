@@ -100,6 +100,10 @@ class Mimic extends Mob {
         this.wake();
         super.drag(vx, vy);
     }
+    public override addContactKnockback(vx: number, vy: number) {
+        this.wake();
+        super.addContactKnockback(vx, vy);
+    }
 
     protected override act(tick: number) {
         const { warn, drops, hop: [air], speed } = catalog.mimic, { x, y } = this.positionData.values;
@@ -138,7 +142,7 @@ class Mimic extends Mob {
     private bite(tick: number) {
         const { harm, holdSec } = catalog.mimic, bite = this.reachFor(catalog.mimic.bite);
         let bitten: LivingEntity | undefined;
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.foes.slice()) {
             if (tank.isPhased() || apart(this, tank) > bite) continue;
             bitten = tank;
             this.hurt(tank, harm * this.damagePerTick);
@@ -241,7 +245,7 @@ class Pylon extends Mob {
             let target: LivingEntity | undefined, nearest: number = Infinity;
             for (const tower of [this,partner]) {
                 const range = tower.attackRange(catalog.mobMoves.pylon.range);
-                for (const tank of this.zone.targets) {
+                for (const tank of this.foes) {
                     const d = apart(tower,tank);
                     if (d<nearest && tower.visible(tank,range) && tower.clearPath(tower.positionData.values,tank.positionData.values)) {
                         target = tank; nearest = d;
@@ -254,7 +258,7 @@ class Pylon extends Mob {
 
     private watched({ positionData: { values: to } }: Pylon) {
         const { x, y } = this.positionData.values, mx = (x + to.x) / 2, my = (y + to.y) / 2, { enter } = catalog.spawn;
-        return this.zone.targets.some(({ positionData: { values: p } }) => withinSpawnRange(p.x - mx, p.y - my, enter));
+        return this.foes.some(({ positionData: { values: p } }) => withinSpawnRange(p.x - mx, p.y - my, enter));
     }
 
     private show(kind: typeof TetherKind.PylonArc | typeof TetherKind.PylonWarning | null) {
@@ -265,7 +269,7 @@ class Pylon extends Mob {
 
     private strike({ positionData: { values: to } }: Pylon, tick: number) {
         const { width, every, harm, silenceSec } = catalog.pylon, { x, y } = this.positionData.values, dx = to.x - x, dy = to.y - y;
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.foes.slice()) {
             const p = tank.positionData.values, t = Math.max(0, Math.min(1, ((p.x - x) * dx + (p.y - y) * dy) / (dx * dx + dy * dy)));
             if (tank.isPhased() || Math.hypot(p.x - x - t * dx, p.y - y - t * dy) > width / 2 + tank.physicsData.values.size || tick < (this.spared.get(tank) ?? 0)) continue;
             this.spared.set(tank, tick + this.pace(every));
@@ -376,9 +380,9 @@ export class Barrel extends Mob implements Fused {
         if (this.isPiece) return;
         const { harm, mobs } = catalog.barrel, radius = this.reachFor(catalog.barrel.radius), { x, y } = this.positionData.values, damage = harm * this.damagePerTick;
         this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius, color: 0xf2762e, durationMs: 420 });
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.foes.slice()) {
             if (tank.isPhased() || apart(this, tank) > radius + tank.physicsData.values.size) continue;
-            this.hurt(tank, damage * pastShields(tank, this, damage));
+            this.hurt(tank, damage * pastShields(tank, this, damage), 1, undefined, "explosion");
         }
         if (hasActiveDendroCores(this.game)) {
             triggerDendroCoresInCircle(this.game, this, x, y, radius, this.game.tick);
@@ -389,6 +393,7 @@ export class Barrel extends Mob implements Fused {
                 const { finalDamage, preMitigationDamage } = computeSettledDamage({
                     rawDamage: damage * mobs, attackerDamageBoost: 0, attackerSuppression: this._effects?.summary.suppression ?? 0,
                     targetVulnerability: mob._effects?.summary.vulnerability ?? 0, targetDefensePoints: 0, targetForcefieldReduction: 0,
+                    extraVulnerability: mob.programCurses?.bonus("explosion"),
                 });
                 mob.receiveDamage(this, finalDamage, { preMitigationDamage });
             }
@@ -411,7 +416,7 @@ class Magnet extends Mob {
             this.move(this.aim(target), speed);
         } else super.act(tick);
         const { enter } = catalog.spawn;
-        if (this.jammed || !this.zone.targets.some(({ positionData: { values: p } }) => withinSpawnRange(p.x - x, p.y - y, enter))) return;
+        if (this.jammed || !this.foes.some(({ positionData: { values: p } }) => withinSpawnRange(p.x - x, p.y - y, enter))) return;
         for (const shot of this.attracted()) {
             const { x: sx, y: sy } = shot.positionData.values;
             shot.bendTowards(x - sx, y - sy, turn);
@@ -568,7 +573,7 @@ class Burrower extends Mob {
                 if (tick < this.due) return;
                 this.burst();
                 const rubbleRange = this.reachFor(catalog.aggression.range);
-                const target = this.moves && (this.warned && this.zone.targets.includes(this.warned) && this.visible(this.warned, rubbleRange) && this.clearPath(this.positionData.values, this.warned.positionData.values) ? this.warned : this.moveTarget(catalog.aggression.range));
+                const target = this.moves && (this.warned && this.foes.includes(this.warned) && this.visible(this.warned, rubbleRange) && this.clearPath(this.positionData.values, this.warned.positionData.values) ? this.warned : this.moveTarget(catalog.aggression.range));
                 if (target && this.moves && this.canTrigger) new Rubble(this.moves,target).release();
                 return this.rest(lie);
             }
@@ -587,10 +592,10 @@ class Burrower extends Mob {
     private burst() {
         const { harm } = catalog.burrower, radius = this.reachFor(catalog.burrower.radius), { x, y } = this.positionData.values;
         this.game.emitVisualEvent({ kind: VisualEventKind.BlastRing, x, y, radius, color: 0x94612c, durationMs: 360 });
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.foes.slice()) {
             if (tank.isPhased() || apart(this, tank) > radius || !this.clearPath(this.positionData.values,tank.positionData.values)) continue;
             const angle = this.aim(tank);
-            this.hurt(tank, harm * this.damagePerTick);
+            this.hurt(tank, harm * this.damagePerTick, 1, undefined, "explosion");
             tank.applyExternalKnockback(16 * Math.cos(angle), 16 * Math.sin(angle));
         }
     }
@@ -675,7 +680,7 @@ export class Sucker extends Mob {
         }
         if (this.state === "flies") {
             this.move(this.course, speed);
-            const tank = this.zone.targets.find(t => apart(this, t) <= this.physicsData.values.size + t.physicsData.values.size && !t.isPhased());
+            const tank = this.foes.find(t => apart(this, t) <= this.physicsData.values.size + t.physicsData.values.size && !t.isPhased());
             if (tank && this.guests(tank).size < most) this.seize(tank, tick);
             else if (tick >= this.due) {
                 this.endWarning();
@@ -721,7 +726,7 @@ export class Sucker extends Mob {
     /** What it cannot hold on to. */
     private loses(tank: LivingEntity) {
         const { x, y } = tank.positionData.values, { velocity } = tank, { turn } = catalog.sucker;
-        if (!alive(tank) || !this.zone.targets.includes(tank) || tank.isPhased() || Math.hypot(x - this.last.x, y - this.last.y) > 120) return true;
+        if (!alive(tank) || !this.foes.includes(tank) || tank.isPhased() || Math.hypot(x - this.last.x, y - this.last.y) > 120) return true;
         this.past.push({ x: velocity.x, y: velocity.y });
         const before = this.past.length > 10 ? this.past.shift()! : this.past[0], top = 10 * ((tank as TankBody).cameraEntity?.cameraData.values.movementSpeed ?? 1);
         return Math.hypot(velocity.x - before.x, velocity.y - before.y) > turn * top || !!this.zone.map.walls.contact(x, y, tank.physicsData.values.size + 5);

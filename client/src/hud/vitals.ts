@@ -4,7 +4,7 @@ import type { DiepNetClient } from "../net/client";
 import { ColorId } from "../protocol/constants";
 import type { TankPreviewSource, TankSpriteCache } from "../render/geometry";
 import { EDGE_CYAN, ownFrenzy } from "../render/frenzy";
-import { healthParts, shareParts, type HealthParts } from "../render/health";
+import { fullHealth, healthParts, shareParts, type HealthParts } from "../render/health";
 import { safeZoneTheme } from "./dungeonMap";
 import { el, noFocus, setShown, setStyle, setText, toggleClass } from "../ui/arena/dom";
 import { SILHOUETTES } from "../ui/arena/icons";
@@ -93,8 +93,18 @@ export class Vitals {
     private readonly mates: HealthCard[] = [];
     private readonly away: { root: HTMLElement; name: HTMLElement; zone: HTMLElement }[] = [];
     private readonly list = el("div", "vt-mates");
+    private readonly ownParts = fullHealth();
+    private readonly mateParts = fullHealth();
     private leaveUntil = 0;
     private leaveCombat = false;
+    private cachedRightEdge = 8;
+    private rightEdgeDirty = true;
+    private rowShown = false;
+    private lastTopInExpedition: boolean | null = null;
+    private lastTopSettingsOpen: boolean | null = null;
+    private lastTopActivePanel: PanelId | null | undefined = undefined;
+    private lastTopCheckInDue: boolean | null = null;
+    private lastTopDailyAlloy = -1;
 
     /** Top-left icon strip above the player's health bar. Never hidden when a top-left panel opens below it. */
     public readonly row: HTMLElement;
@@ -128,6 +138,13 @@ export class Vitals {
             this.askToLeave(0);
             actions.leave();
         });
+        if (typeof ResizeObserver !== "undefined") {
+            const ro = new ResizeObserver(() => {
+                this.rightEdgeDirty = true;
+            });
+            ro.observe(this.row);
+            ro.observe(this.leaveBtn);
+        }
         this.applyLocale();
     }
 
@@ -138,9 +155,15 @@ export class Vitals {
 
     /** Right edge of the top-left strip so `#console-toggle` sits cleanly after × without colliding. */
     public get rightEdge(): number {
-        if (this.row.hidden || this.row.offsetWidth <= 0) return 8;
-        const extra = this.leaveUntil > 0 ? Math.max(0, this.leaveBtn.offsetWidth - this.leaveSlot.offsetWidth) : 0;
-        return this.row.offsetLeft + this.row.offsetWidth + extra + 8;
+        if (this.row.hidden) return 8;
+        if (this.rightEdgeDirty) {
+            const w = this.row.offsetWidth;
+            if (w <= 0) return 8;
+            const extra = this.leaveUntil > 0 ? Math.max(0, this.leaveBtn.offsetWidth - this.leaveSlot.offsetWidth) : 0;
+            this.cachedRightEdge = this.row.offsetLeft + w + extra + 8;
+            this.rightEdgeDirty = false;
+        }
+        return this.cachedRightEdge;
     }
 
     public applyLocale(): void {
@@ -148,6 +171,8 @@ export class Vitals {
         setName(this.loreBtn, t("panel.lore"));
         setName(this.bookBtn, `${t("book.title")} (J)`);
         setName(this.shopBtn, t("inventory.shop"));
+        this.lastTopInExpedition = null;
+        this.rightEdgeDirty = true;
         this.askToLeave(this.leaveUntil);
     }
 
@@ -158,6 +183,24 @@ export class Vitals {
         checkInDue: boolean,
         dailyAlloy: number
     ): void {
+        if (
+            inExpedition === this.lastTopInExpedition &&
+            settingsOpen === this.lastTopSettingsOpen &&
+            activePanel === this.lastTopActivePanel &&
+            checkInDue === this.lastTopCheckInDue &&
+            dailyAlloy === this.lastTopDailyAlloy
+        ) {
+            return;
+        }
+        if (inExpedition !== this.lastTopInExpedition) {
+            this.rightEdgeDirty = true;
+        }
+        this.lastTopInExpedition = inExpedition;
+        this.lastTopSettingsOpen = settingsOpen;
+        this.lastTopActivePanel = activePanel;
+        this.lastTopCheckInDue = checkInDue;
+        this.lastTopDailyAlloy = dailyAlloy;
+
         setShown(this.loreBtn, inExpedition);
         setShown(this.bookBtn, inExpedition);
         setShown(this.shopBtn, inExpedition);
@@ -179,6 +222,7 @@ export class Vitals {
         this.leaveUntil = until;
         const combat = until > 0 && Boolean(this.net.state.zone?.closed);
         this.leaveCombat = combat;
+        this.rightEdgeDirty = true;
         toggleClass(this.leaveBtn, "is-asking", until > 0);
         toggleClass(this.leaveBtn, "is-combat", combat);
         const label = until ? t(combat ? "hud.leaveCombatConfirm" : "hud.leaveConfirm") : "×";
@@ -189,6 +233,8 @@ export class Vitals {
 
     /** `unitPx` is one em of the HUD. */
     public update(alive: boolean, now: number, dpr: number, unitPx: number): void {
+        if (alive && !this.rowShown) this.rightEdgeDirty = true;
+        this.rowShown = alive;
         setShown(this.row, alive);
         setShown(this.leaveSlot, alive);
         setShown(this.root, alive);
@@ -199,7 +245,7 @@ export class Vitals {
         if (!alive || !player) return;
 
         const size = Math.round(2.75 * unitPx);
-        this.own.update(player.name, healthParts(player, state, now), this.net.getTankPreview(state.camera!.tank), size, dpr, player.color);
+        this.own.update(player.name, healthParts(player, state, now, this.ownParts), this.net.getTankPreview(state.camera!.tank), size, dpr, player.color);
         this.frenzy.update(state.lockedHealth > 0, ownFrenzy(state, now));
 
         const mates = state.zone ? state.squad?.markers ?? [] : [];
@@ -213,7 +259,7 @@ export class Vitals {
             setShown(card.root, Boolean(mate));
             if (!mate) continue;
             const heading = Math.atan2(mate.y - player.worldY, mate.x - player.worldX);
-            const parts = shareParts(mate.health, mate.remainder, now);
+            const parts = shareParts(mate.health, mate.remainder, now, this.mateParts);
             card.update(mate.name, parts, this.net.getTankPreview(mate.build), Math.round(2.1 * unitPx), dpr, ColorId.Tank, heading);
         }
         const away = state.zone ? state.squad?.away ?? [] : [];

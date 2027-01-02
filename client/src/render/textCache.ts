@@ -24,6 +24,7 @@ export class TextCache {
     private worldScratch?: CachedText & { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
     private worldScratchKey = "";
     private transientSlots = new Map<number, { sig: string; item: CachedText & { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } }>();
+    private transientShared = new Map<string, CachedText & { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }>();
     private measureCtx: CanvasRenderingContext2D | null = null;
     private maxEntries: number;
     private frame = 0;
@@ -69,6 +70,8 @@ export class TextCache {
         this.worldScratchKey = "";
         for (const { item } of this.transientSlots.values()) releaseCanvasBacking(item.canvas);
         this.transientSlots.clear();
+        for (const item of this.transientShared.values()) releaseCanvasBacking(item.canvas);
+        this.transientShared.clear();
     }
 
     public beginFrame(): void {
@@ -86,6 +89,15 @@ export class TextCache {
                 }
             }
         }
+        if (this.transientShared.size > 32) {
+            const cutoff = this.frame - 120;
+            for (const [k, item] of this.transientShared) {
+                if (item.lastUsed < cutoff) {
+                    this.transientShared.delete(k);
+                    this.releaseCachedItem(item, true);
+                }
+            }
+        }
     }
 
     public clear(): void {
@@ -98,6 +110,10 @@ export class TextCache {
             this.releaseCachedItem(item, true);
         }
         this.transientSlots.clear();
+        for (const item of this.transientShared.values()) {
+            this.releaseCachedItem(item, true);
+        }
+        this.transientShared.clear();
     }
 
     /**
@@ -253,6 +269,40 @@ export class TextCache {
             }
             this.transientSlots.set(slotKey, { sig, item });
         }
+        return item;
+    }
+
+    /**
+     * Bounded LRU for bursty transient popups (e.g. damage numbers) that deduplicates identical labels
+     * without polluting the main static name/label cache.
+     */
+    public getTransientSharedOutlined(
+        text: string,
+        fontSize: number,
+        fillStyle: string,
+        strokeStyle: string,
+        strokeRatio = 0.24,
+        fontFamily = CANVAS_FONT
+    ): Readonly<CachedText> {
+        this.syncEpoch();
+        const sig = `${fontSize}|${fillStyle}|${strokeStyle}|${strokeRatio}|${fontFamily}|${text}`;
+        const existing = this.transientShared.get(sig);
+        if (existing) {
+            existing.lastUsed = this.frame;
+            this.transientShared.delete(sig);
+            this.transientShared.set(sig, existing);
+            return existing;
+        }
+        let item: CachedText & { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
+        if (this.transientShared.size >= 48) {
+            const oldestKey = this.transientShared.keys().next().value!;
+            item = this.transientShared.get(oldestKey)!;
+            this.transientShared.delete(oldestKey);
+        } else {
+            item = this.takeCanvas();
+        }
+        this.paintOutlinedInto(item, text, fontSize, fillStyle, strokeStyle, strokeRatio, fontFamily);
+        this.transientShared.set(sig, item);
         return item;
     }
 

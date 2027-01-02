@@ -1,4 +1,4 @@
-import { ChatKind, type Chat } from "../../../shared/src";
+import { ChatKind, type Chat, type ChatMessage } from "../../../shared/src";
 import { t } from "./index";
 
 const phrases = ["chat.phrase.1", "chat.phrase.2", "chat.phrase.3", "chat.phrase.4",
@@ -9,6 +9,6 @@ export function phraseText(id: number): string {
     return key ? t(key) : "";
 }
 
-export function chatText(message: Chat): string {
+export function chatText(message: Chat | ChatMessage): string {
     return message.kind === ChatKind.Text ? message.text : phraseText(message.phraseId);
 }

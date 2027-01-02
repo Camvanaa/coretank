@@ -2,6 +2,7 @@ import { RARITIES, WEAPONS, type Rarity, type WeaponId } from "../../../../share
 import { localizeText } from "../../i18n";
 import { el, toggleClass } from "../arena/dom";
 import { createBarrelCell, setCellCount } from "../components/barrelCell";
+import { releaseCellLabels } from "../components/cellLabel";
 
 /** Until a press counts as held, then between its repeats: each one a little sooner than the last. */
 const HOLD_MS = 420;
@@ -134,7 +135,10 @@ export class BarrelWall {
         if (next !== place.count) {
             place.count = next;
             if (!next) {
-                place.cell?.remove();
+                if (place.cell) {
+                    releaseCellLabels(place.cell);
+                    place.cell.remove();
+                }
                 place.cell = null;
                 place.idle = false;
             } else {

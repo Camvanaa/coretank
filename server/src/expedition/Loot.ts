@@ -94,7 +94,7 @@ export class Loot {
             const hit = mob.hits.get(tank);
             if (hit && tick - hit.tick < 1500) damage += hit.damage;
         }
-        if (damage < mob.healthData.maxHealth * rule.damageShare * (squad?.size ?? 1)) return false;
+        if (damage < mob.rewardBody.healthData.maxHealth * rule.damageShare * (squad?.size ?? 1)) return false;
         const found = this.rollItems(mob, entry, roll, group[0]?.scoreData.score, dropRarity);
         if (extra?.length) found.push(...extra);
         for (const { kind, rarity } of found) this.log.count(client, "drops", kind, rarity);

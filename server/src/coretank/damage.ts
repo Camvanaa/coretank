@@ -9,6 +9,9 @@ export const ATTACK_MULTIPLIER_MIN = 0.2;
 /** 8 seconds at 25 tps (docs/plan/02-combat.md). */
 export const ASSIST_WINDOW_TICKS = 8 * 25;
 
+/** The impact and its element are independent: a discharge can be both a blast and lightning. */
+export type HitKind = "projectile" | "explosion" | "melee" | "indirect";
+
 /** Extension hook for Forcefield reduction (Lynx passive in #17; injectable in unit tests). */
 export interface ForcefieldProvider {
     scaleHealth?(ratio: number): void;

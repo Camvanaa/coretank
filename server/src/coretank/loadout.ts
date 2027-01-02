@@ -24,8 +24,10 @@ import {
     type BarrelPlacement,
     type CompactLoadout,
     type CoreDef,
+    type Rarity,
     type TurretPlacement,
     type ValidationError,
+    type WeaponId,
     type WireLoadoutError,
 } from "../../../shared/src";
 import { Color, PhysicsFlags, PositionFlags, StatCount, StyleFlags, Tank } from "../Const/Enums";
@@ -147,6 +149,9 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                 trapezoidDirection: 0,
                 addon: null,
                 weaponIndex,
+                ...(weapon.kind === "etched"
+                    ? { isEtched: true, etched: weapon.etched, instanceId: weapon.instanceId }
+                    : {}),
                 ...(def.color !== undefined ? { color: def.color as Color } : {}),
                 parts: def.parts,
                 look: lookFlags(def.id),
@@ -202,6 +207,9 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
                 trapezoidDirection: def.trapezoidDirection ?? 0,
                 addon: null,
                 weaponIndex,
+                ...(weapon.kind === "etched"
+                    ? { isEtched: true, etched: weapon.etched, instanceId: weapon.instanceId }
+                    : {}),
                 ...(def.color !== undefined ? { color: def.color as Color } : {}),
                 parts: def.parts,
                 look: lookFlags(def.id) | wearFlags(weapon.wear),
@@ -355,6 +363,159 @@ export function buildTankFromLoadout(loadout: CompactLoadout, mode = pvp): Built
         healingShare: healPercent / 100,
         bodyModuleWeaponIndex,
     };
+}
+
+/**
+ * Build emitter BarrelDefinitions for one barrel circuit inscribed inside a programmable barrel.
+ * Preserves the original weapon's caliber (`width`), projectile mechanics, and rarity while mounting at `hostMount`.
+ */
+export function buildCircuitBarrelDefs(
+    kind: WeaponId,
+    rarity: Rarity,
+    weaponIndex: number,
+    hostMount: { readonly angle: number; readonly offset: number; readonly distance?: number },
+    model: TankModel | null,
+    wear?: number,
+): readonly BarrelDefinition[] {
+    const base = WEAPON_BY_ID[kind];
+    if (!base) return [];
+    const def = atRarity(base, rarity);
+    const rarityDef = def.rarities[rarity];
+    if (!rarityDef) return [];
+
+    const spread = modelFactor(model, "scatter");
+    const wearMult = wearStatMultipliers(wear);
+    // Case barrels fold their wear fire-rate bonus into damage when inscribed.
+    const wearDamageMul = wearMult.damageMul * wearMult.reloadRateMul;
+
+    const layers = def.kind === "drone" && rarityDef.drone
+        ? [{
+            width: rarityDef.drone.barrelWidth,
+            size: rarityDef.drone.barrelSize,
+            reload: rarityDef.drone.reload,
+            recoil: 1,
+            delay: 0,
+            dmg: rarityDef.drone.dmg,
+            hp: rarityDef.drone.hp,
+            speed: def.droneSpeed ?? 1,
+            scatter: 1,
+            life: -1,
+            sizeRatio: 1,
+        }]
+        : rarityDef.barrels;
+
+    const result: BarrelDefinition[] = [];
+    for (const layer of layers) {
+        const barrelDef: BarrelDefinition = {
+            angle: hostMount.angle,
+            offset: hostMount.offset,
+            distance: hostMount.distance,
+            size: layer.size,
+            width: layer.width,
+            delay: 0,
+            reload: layer.reload,
+            recoil: layer.recoil,
+            isTrapezoid: Boolean(def.trapezoid),
+            trapezoidDirection: def.trapezoidDirection ?? 0,
+            addon: null,
+            weaponIndex,
+            ...(def.color !== undefined ? { color: def.color as Color } : {}),
+            parts: def.parts,
+            look: lookFlags(def.id) | wearFlags(wear),
+            volley: def.volley && { ...def.volley, spreadDeg: def.volley.spreadDeg * spread },
+            bullet: {
+                type: def.bulletType ?? "bullet",
+                weaponId: def.id,
+                sizeRatio: layer.sizeRatio,
+                health: layer.hp * wearMult.damageMul,
+                damage: layer.dmg * wearDamageMul,
+                rarity: damageRarity(def.id, rarity),
+                push: (layer.push ?? layer.dmg) * (def.id === "destroyer" ? modelFactor(model, "destroyerPush") : 1),
+                speed: layer.speed * projectileSpeedFactor(model, def.id),
+                scatterRate: layer.scatter * spread,
+                lifeLength: layer.life,
+                absorbtionFactor: def.knockbackFactor ?? 1,
+                arc: def.arc,
+                beam: def.beam,
+                blades: def.blades,
+                bounce: def.bounce,
+                hook: def.hook,
+                lob: def.lob,
+                returns: def.returns,
+                growth: def.growth,
+                field: def.field,
+                laser: def.laser,
+                flame: def.flame,
+                gun: def.gun,
+                mobHit: def.mobHit,
+                strip: def.strip,
+                draw: def.draw,
+                net: def.net,
+                beast: def.beast,
+                pin: def.pin,
+                sonic: def.sonic,
+                wind: def.wind,
+                capacitor: def.capacitor,
+                rail: def.rail,
+                wire: def.wire,
+                torpedo: def.torpedo,
+                anchor: def.anchor,
+                mine: def.mine,
+                drill: def.drill,
+                disc: def.disc,
+                breaker: def.breaker,
+                fog: def.fog,
+                crucible: def.crucible,
+                split: def.split,
+                slab: def.slab,
+                slag: def.slag,
+                cinder: def.cinder,
+                heat: def.heat,
+                recast: def.recast,
+                tide: def.tide,
+                briar: def.briar,
+                fulmin: def.fulmin,
+                rime: def.rime,
+                flare: def.flare,
+                acid: def.acid,
+                leaf: def.leaf,
+                pheromone: def.pheromone,
+                brood: def.brood,
+                sundial: def.sundial,
+                bandage: def.bandage,
+                scarab: def.scarab,
+                hourglass: def.hourglass,
+                frostshard: def.frostshard,
+                voltpulse: def.voltpulse,
+                pyrocore: def.pyrocore,
+                hydrojet: def.hydrojet,
+                quakeround: def.quakeround,
+                briarneedle: def.briarneedle,
+                galereaver: def.galereaver,
+                autoTargetRange: def.autoTargetRange,
+                ...(rarityDef.special?.freezePerHit !== undefined ? { freezePerHit: rarityDef.special.freezePerHit } : {}),
+                ...(rarityDef.special?.poisonDamageRatio !== undefined
+                    ? {
+                          poisonDamageRatio: rarityDef.special.poisonDamageRatio,
+                          poisonDurationSec: rarityDef.special.poisonDurationSec ?? 3,
+                      }
+                    : {}),
+            },
+        };
+        // Boomerang and Rimewheel no longer limit active count to 1 when inscribed.
+        if (def.kind === "drone" && rarityDef.drone) {
+            barrelDef.droneCount = rarityDef.drone.count;
+            barrelDef.secondaryGunScale = rarityDef.drone.gunScale;
+            barrelDef.secondaryGunPush = rarityDef.drone.gunPush;
+            barrelDef.canControlDrones = Boolean(def.canControlDrones);
+        }
+        if (def.kind === "rocket") {
+            barrelDef.secondaryGunScale = rarityDef.rearDamage;
+            barrelDef.secondaryGunPush = rarityDef.rearPush;
+        }
+        result.push(barrelDef);
+    }
+    return result;
 }
 
 /**

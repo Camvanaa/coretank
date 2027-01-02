@@ -5,6 +5,8 @@ import { el, isTouch, noFocus, setText, toggleClass } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { BarFill } from "../components/bar";
 import { createBarrelCell, createCountTag } from "../components/barrelCell";
+import { attachCellLabel } from "../components/cellLabel";
+import { coreCellName } from "../components/cellNames";
 import { confirmDialog } from "../components/confirmDialog";
 import { createCoreEmblemCanvas } from "../components/coreCard";
 import { button, icon } from "../home/parts";
@@ -65,10 +67,12 @@ export class ShopPanel extends Panel {
 
     private ware(type: Ware["type"], item: CoreId | WeaponId, price: number, picture: HTMLElement): Ware {
         const name = localizeText(type === "core" ? CORE_BY_ID[item as CoreId].name : WEAPON_BY_ID[item as WeaponId].name);
+        const lbl = type === "core" ? el("span", "ct-cell-lbl ol-thin") : null;
         const node = el("button", `ct-cell pn-ware is-${type}`, { type: "button", [`data-buy-${type}`]: item, "aria-label": `${name} · ${t("inventory.cost", { price })}` }, [
             picture,
-            ...(type === "core" ? [el("span", "ct-cell-lbl ol-thin", {}, [name])] : []),
+            ...(lbl ? [lbl] : []),
         ]);
+        if (lbl) attachCellLabel(node, lbl, { getText: () => coreCellName(item as CoreId) });
         noFocus(node);
         return { type, item, price, node, owned: -1 };
     }

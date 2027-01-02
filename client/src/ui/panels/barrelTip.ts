@@ -3,7 +3,6 @@ import {
     WEAPON_BY_ID,
     computeWeaponStats,
     formatWearFloat,
-    wearStatMultipliers,
     wearTierOf,
     type Rarity,
     type WeaponId,
@@ -17,7 +16,7 @@ import { combatMode } from "../../combat";
 import { el } from "../arena/dom";
 import { rarityTextColor } from "../components/barrelCell";
 import { renderKeywordNodes } from "../components/keywordText";
-import { weaponLines, weaponText } from "../components/weaponSummary";
+import { tipLines, weaponBrief } from "../components/weaponSummary";
 
 /** The most of this barrel that a single loadout uses. Loadouts share their barrels, so this many keep all of them whole. */
 export function neededBarrels({ loadouts }: Account, kind: WeaponId, rarity: Rarity): number {
@@ -44,17 +43,15 @@ export function tipStats(nodes: HTMLElement[]): HTMLElement {
     return stats;
 }
 
-/** Name, rarity, what the barrel does and its firepower, without any talents. */
+/** Name, rarity, what the barrel does and its main numbers, without any talents. The hangar has all of them. */
 export function barrelTip(kind: WeaponId, rarity: Rarity, inst?: Pick<WeaponInstance, "wear" | "statTrak" | "kills">): HTMLElement[] {
     const def = WEAPON_BY_ID[kind];
     const nodes: HTMLElement[] = [
         tipName(localizeText(def.name)),
-        tipRarity(rarity),
-        ...createWeaponElementTipRows(kind),
+        el("div", "pn-tip-sub", {}, [tipRarity(rarity), ...createWeaponElementTipRows(kind)]),
     ];
     if (inst) {
         const tier = wearTierOf(inst.wear);
-        const mult = wearStatMultipliers(inst.wear);
         const pct = Math.max(0, Math.min(100, inst.wear * 100));
         const wearBar = el("div", "pn-wear-box", {}, [
             el("div", "pn-wear-head ol-thin", {}, [
@@ -69,20 +66,11 @@ export function barrelTip(kind: WeaponId, rarity: Rarity, inst?: Pick<WeaponInst
                 el("span", "pn-wear-seg is-bs"),
                 el("span", "pn-wear-pin", { style: `left:${pct.toFixed(2)}%` }),
             ]),
-            el("div", "pn-wear-bonus ol-thin", {}, [
-                t("case.wearBonusLine", {
-                    dmg: Math.round((mult.damageMul - 1) * 100),
-                    rld: Math.round((mult.reloadRateMul - 1) * 100),
-                }),
-            ]),
         ]);
         nodes.push(wearBar);
     }
-    nodes.push(el("div", "pn-tip-text", {}, renderKeywordNodes(weaponText(def, rarity))));
-    const lines = weaponLines(
-        def,
-        computeWeaponStats({ kind, rarity, ...(inst ? { wear: inst.wear } : {}) }, [], combatMode),
-    ).filter(({ key }) => key !== "detail");
+    nodes.push(el("div", "pn-tip-text", {}, renderKeywordNodes(weaponBrief(def, rarity))));
+    const lines = tipLines(def, computeWeaponStats({ kind, rarity, ...(inst ? { wear: inst.wear } : {}) }, [], combatMode));
     const stats = lines.map(({ label, value, color }) => tipStat(label, value, color));
     if (inst?.statTrak) {
         stats.push(tipStat(t("case.statTrakLabel"), t("case.statTrakKills", { count: inst.kills }), "#ff9f38"));

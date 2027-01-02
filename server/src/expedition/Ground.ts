@@ -137,9 +137,9 @@ export abstract class Ground extends ObjectEntity {
     protected abstract act(age: number): void;
 
     /** The tanks whose middle is on it. */
-    protected tanks() {
+    protected tanks(owner?: Mob) {
         const { x, y } = this.positionData.values, radius = this.physicsData.values.size;
-        return this.zone.targets.filter(({ positionData: { values: p } }) => (p.x - x) ** 2 + (p.y - y) ** 2 <= radius ** 2);
+        return (owner?.foes ?? this.zone.targets).filter(({ positionData: { values: p } }) => (p.x - x) ** 2 + (p.y - y) ** 2 <= radius ** 2);
     }
 
     public override delete() {
@@ -231,7 +231,7 @@ export class Trail extends Ground {
         const {x,y,angle} = this.positionData.values, c = Math.cos(angle), s = Math.sin(angle);
         const len = this.physicsData.values.size;
         if (!len) return;
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.owner.foes.slice()) {
             const p = tank.positionData.values, dx = p.x-x, dy = p.y-y, d = dx*c + dy*s;
             if (d < 0 || d > len || Math.abs(dy*c-dx*s) > this.width/2 || tank.isPhased()) continue;
             this.touch(tank,{x:x+d*c,y:y+d*s,groundKind:this.groundKind});
@@ -262,7 +262,7 @@ export class Patch extends Ground {
             this.positionData.y = p.y;
         }
         const spot: GroundSpot = { x: from.x, y: from.y, groundKind: this.groundKind };
-        for (const tank of this.tanks()) if (!tank.isPhased() && this.owner.clearPath(from,tank.positionData.values)) this.touch(tank,spot);
+        for (const tank of this.tanks(this.owner)) if (!tank.isPhased() && this.owner.clearPath(from,tank.positionData.values)) this.touch(tank,spot);
         if (
             (this.groundKind === "ground:fire" ||
                 (this.groundKind === "ground:pit:circle:field:live" && age >= catalog.bossMoves.fallenBooster.fire.interval)) &&
@@ -288,7 +288,7 @@ export class AcidPool extends Ground {
     protected act(age: number) {
         const { every,radius,burn,lasts } = catalog.mobMoves.sucker, tick = this.game.tick;
         if (!age || age%every) return;
-        for (const tank of this.tanks()) {
+        for (const tank of this.tanks(this.owner)) {
             if (tank.isPhased() || tick<(AcidPool.next.get(tank) ?? 0)) continue;
             const p = tank.positionData.values;
             let strongest: AcidPool | undefined;
@@ -315,7 +315,7 @@ export class Mud extends Ground {
 
     protected act(age: number) {
         const { slow, slowSec } = catalog.mudling;
-        if (age % 5 === 0) for (const tank of this.tanks()) {
+        if (age % 5 === 0) for (const tank of this.tanks(this.owner)) {
             if (tank.isPhased() || this.owner && !this.owner.clearPath(this.positionData.values,tank.positionData.values)) continue;
             tank.applyEffect("slow", { amount: slow, durationSec: slowSec, sourceKey: "mud" });
             if (this.owner) applyElementTouch(this.owner, tank, mobAffinity("ground:mud"), this.game.tick);
@@ -356,7 +356,7 @@ export class PoisonCloud extends Ground {
         } else if (age <= 8) this.physicsData.size = this.baseRadius * (.3 + .7 * age / 8);
         if (age % step) return;
         const amount = (cfg?.hit ?? poison) * catalog.damage[this.rarity] * step / 25, { x, y } = this.positionData.values;
-        for (const tank of this.tanks()) if (this.reaches(tank.positionData.values)) {
+        for (const tank of this.tanks(this.spore.sourceEntity as Mob | undefined)) if (this.reaches(tank.positionData.values)) {
             tank.applyEffect("poison", { amount, durationSec: step / 25, sourceActor: this.spore });
             if (this.spore.sourceEntity) {
                 applyElementTouch(this.spore.sourceEntity, tank, mobAffinity("ground:cloud"), this.game.tick, this.spore);
@@ -407,7 +407,7 @@ export class Fire extends Ground {
         const pos = this.positionData.values;
         const fireSource = this.fixed?.source ?? this.owner;
         const spot: GroundSpot = { x: pos.x, y: pos.y, groundKind: "ground:fire" };
-        for (const tank of this.tanks()) {
+        for (const tank of this.tanks(this.owner ?? this.fixed?.source)) {
             if (this.fixed && !this.fixed.source.clearPath(pos,tank.positionData.values)) continue;
             if (Fire.burns(tank,tick)) this.burn(tank,spot);
         }

@@ -53,7 +53,7 @@ class Sandstorm extends Passable {
         this.drift(tick);
         const { x, y } = this.positionData.values, size = this.physicsData.values.size, radius = mobAuraRadius("sandstorm", size);
         let watched = false;
-        for (const tank of this.zone.targets) {
+        for (const tank of this.foes) {
             const dx = tank.positionData.values.x - x, dy = tank.positionData.values.y - y;
             watched ||= withinSpawnRange(dx, dy, catalog.spawn.enter);
             const push = stormPush(dx, dy, size);
@@ -155,7 +155,7 @@ export class Antlion extends Passable {
     protected override act(tick: number) {
         const { warn, harm, open, closed, rest } = catalog.antlion, { x, y } = this.positionData.values, size = this.physicsData.values.size;
         const radius = mobAuraRadius("antlion", size), bite = this.reachFor(catalog.antlion.bite);
-        for (const tank of this.zone.targets) {
+        for (const tank of this.foes) {
             const pull = funnelPull(tank.positionData.values.x - x, tank.positionData.values.y - y, size);
             if (pull) this.zone.push(tank, pull);
         }
@@ -163,7 +163,7 @@ export class Antlion extends Passable {
             if (tick < this.due) return;
             this.endWarning();
             let caught = false;
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.foes.slice()) {
                 if (Math.hypot(tank.positionData.values.x - x, tank.positionData.values.y - y) <= bite && !tank.isPhased()) {
                     caught = true;
                     this.hurt(tank, harm * this.damagePerTick);

@@ -23,6 +23,7 @@ import Vector, { type VectorAbstract } from "../Physics/Vector";
 import { PhysicsGroup, PositionGroup, RelationsGroup, StyleGroup } from "../Native/FieldGroups";
 import { Entity } from "../Native/Entity";
 import { PositionFlags, PhysicsFlags, EntityTags } from "../Const/Enums";
+import { EXPEDITION } from "../../../shared/src/catalog/expedition";
 import type { RoundImpact } from "../coretank/shields/geometry";
 
 /** Mob positions in the tank's current frame, reused across collision pairs. */
@@ -141,6 +142,10 @@ export default class ObjectEntity extends Entity {
 
     /** Velocity used for physics. */
     public velocity = new Vector();
+
+    /** Contact-rebound velocity, decaying faster than driving inertia. */
+    public contactKbX = 0;
+    public contactKbY = 0;
 
     /** Percent of accel applied when dying. */
     public deathAccelFactor = 0.9;
@@ -522,6 +527,34 @@ export default class ObjectEntity extends Entity {
     public setVelocity(angle: number, magnitude: number) {
         this.velocity.x = magnitude * Math.cos(angle);
         this.velocity.y = magnitude * Math.sin(angle);
+        this.contactKbX = 0;
+        this.contactKbY = 0;
+    }
+
+    public clearContactKnockback(): void {
+        this.contactKbX = 0;
+        this.contactKbY = 0;
+    }
+
+    public addContactKnockback(vx: number, vy: number): void {
+        this.contactKbX += vx;
+        this.contactKbY += vy;
+    }
+
+    /** Removes velocity pointing into a surface whose outward normal is (nx, ny). */
+    public cancelInwardVelocity(nx: number, ny: number, elasticity = 0): void {
+        const turned = 1 + elasticity;
+        const v = this.velocity;
+        const normalSpeed = turned * Math.min(0, v.x * nx + v.y * ny);
+        v.x -= normalSpeed * nx;
+        v.y -= normalSpeed * ny;
+        if (this.contactKbX !== 0 || this.contactKbY !== 0) {
+            const kbInward = Math.min(0, this.contactKbX * nx + this.contactKbY * ny);
+            if (kbInward < 0) {
+                this.contactKbX -= kbInward * nx;
+                this.contactKbY -= kbInward * ny;
+            }
+        }
     }
 
     /** Updates the acceleration. */
@@ -536,20 +569,46 @@ export default class ObjectEntity extends Entity {
     public applyPhysics() {
         const vx = this.velocity.x;
         const vy = this.velocity.y;
-        if (vx * vx + vy * vy < 0.0001) {
+        const kx = this.contactKbX;
+        const ky = this.contactKbY;
+        const hasVel = vx * vx + vy * vy >= 0.0001;
+        const hasKb = kx * kx + ky * ky >= 0.0001;
+        if (!hasVel && !hasKb) {
             if (vx !== 0 || vy !== 0) {
                 this.velocity.x = 0;
                 this.velocity.y = 0;
             }
+            if (kx !== 0 || ky !== 0) {
+                this.contactKbX = 0;
+                this.contactKbY = 0;
+            }
             return;
         }
 
-        const speed = this.travelFactor();
-        this.positionData.moveBy(vx * speed, vy * speed);
-
-        // apply friction opposite of current velocity (equivalent to adding -0.1 * v)
-        this.velocity.x = vx * 0.9;
-        this.velocity.y = vy * 0.9;
+        let moveX = 0;
+        let moveY = 0;
+        if (hasVel) {
+            const speed = this.travelFactor();
+            moveX += vx * speed;
+            moveY += vy * speed;
+            // apply friction opposite of current velocity (equivalent to adding -0.1 * v)
+            this.velocity.x = vx * 0.9;
+            this.velocity.y = vy * 0.9;
+        } else if (vx !== 0 || vy !== 0) {
+            this.velocity.x = 0;
+            this.velocity.y = 0;
+        }
+        if (hasKb) {
+            moveX += kx;
+            moveY += ky;
+            const decay = EXPEDITION.contact.decay;
+            this.contactKbX = kx * decay;
+            this.contactKbY = ky * decay;
+        } else if (kx !== 0 || ky !== 0) {
+            this.contactKbX = 0;
+            this.contactKbY = 0;
+        }
+        this.positionData.moveBy(moveX, moveY);
     }
 
     /** Both the initial collision pass and movement across a wall can hit a projectile. (nx, ny) points out of the wall, if known. */

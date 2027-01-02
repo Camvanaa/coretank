@@ -18,6 +18,7 @@ export class DomeRenderer {
             this.near.clear();
             this.flashes.length = 0;
         }
+        if (map.domes.length === 0 && this.flashes.length === 0 && this.near.size === 0) return;
         // The client pools deleted entities. Keep only keys and the last authoritative angle.
         for (const [key, hit] of this.near) {
             if (!entities.has(key)) {
@@ -27,7 +28,8 @@ export class DomeRenderer {
         }
         this.near.clear();
         for (const e of roots) {
-            if (!(e.ownerKey && !e.name && !(e.styleFlags & (StyleFlags.isDeployable | StyleFlags.isShield))) && !mobShot.test(e.name)) continue;
+            if (!(e.ownerKey && !e.name && !(e.styleFlags & (StyleFlags.isDeployable | StyleFlags.isShield)))
+                && (e.name.charCodeAt(0) !== 109 /* 'm' */ || !mobShot.test(e.name))) continue;
             const d = map.domeGrid.at(e.x, e.y, 30);
             if (d && (e.x-d.x)**2 + (e.y-d.y)**2 >= (d.radius-30)**2) {
                 this.near.set(e.key, { dome: d, angle: Math.atan2(e.y-d.y,e.x-d.x), until: 0 });

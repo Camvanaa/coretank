@@ -71,13 +71,22 @@ function createArmedTankPreview(deps: WarpHostDeps, coreId: CoreId, size: number
     return tc;
 }
 
+let suppressWarpUserClose = false;
+
 export const warpLazyController: WarpLazyController = {
     isOpen(): boolean {
         return activeInstance !== null;
     },
 
     close(): void {
-        activeInstance?.overlay.close();
+        if (!activeInstance) return;
+        const prev = suppressWarpUserClose;
+        suppressWarpUserClose = true;
+        try {
+            activeInstance.overlay.close();
+        } finally {
+            suppressWarpUserClose = prev;
+        }
     },
 
     refreshLocale(): void {
@@ -250,7 +259,7 @@ export const warpLazyController: WarpLazyController = {
         ]);
         const walletGroup = el("div", "cw-wallet-group", {}, [alloyBox, essenceBox, voucherBox]);
 
-        const closeBtn = button("ax cw-close", () => warpLazyController.close(), [
+        const closeBtn = button("ax cw-close", () => activeInstance?.overlay.close(), [
             icon(SILHOUETTES.close, "hm-sil"),
         ]);
         closeBtn.setAttribute("aria-label", t("warp.done"));
@@ -1736,8 +1745,14 @@ export const warpLazyController: WarpLazyController = {
         };
 
         renderHud();
+        root.addEventListener("pointerdown", (e) => {
+            if (e.target === root && ceremony.phase === "idle" && modalOpenKind === "none") {
+                activeInstance?.overlay.close();
+            }
+        });
         const overlay = openOverlay({
             root,
+            coversBelow: true,
             onEscape: () => {
                 if (modalOpenKind !== "none") {
                     closeSubModal();
@@ -1768,12 +1783,16 @@ export const warpLazyController: WarpLazyController = {
                 return false;
             },
             onClose: () => {
+                const wasActive = activeInstance?.overlay === overlay;
                 stopTunnelLoop();
                 if (ceremony.phase === "case") ceremony.cancel();
                 window.clearTimeout(errorTimer);
                 root.removeEventListener("keydown", onKey);
                 releaseCanvasBacking(tunnelCanvas);
-                activeInstance = null;
+                if (wasActive) activeInstance = null;
+                if (wasActive && !suppressWarpUserClose) {
+                    options.onUserClose?.();
+                }
             },
         });
 

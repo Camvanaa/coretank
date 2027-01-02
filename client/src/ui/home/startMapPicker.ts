@@ -5,9 +5,10 @@ import { account } from "../../account";
 import { getTrackedText } from "../../hud/storyState";
 import { checkpointName } from "../../hud/waypoints";
 import { WORLD_COOP_ZONES, effectiveStartCheckpoint } from "../../hud/worldMapMath";
-import { WorldMapView, buildWorldMapLegend, type WorldMapRenderData } from "../../hud/worldMapView";
+import { WorldMapView, type WorldMapRenderData } from "../../hud/worldMapView";
 import { t, type MessageKey } from "../../i18n";
-import { closeButton, el, isTouch, setText, toggleClass } from "../arena/dom";
+import { el, isTouch, noFocus, setText, toggleClass, withIcon } from "../arena/dom";
+import { SILHOUETTES } from "../arena/icons";
 import { openOverlay, type Overlay } from "../overlay";
 import { button } from "./parts";
 
@@ -26,74 +27,86 @@ export interface StartMapPickerOptions {
     readonly onClose?: () => void;
 }
 
+/** How long the scene takes to fade out. */
+const EXIT_MS = 140;
+
 /**
- * Home-page starting-checkpoint picker built on the same `WorldMapView` as the in-game world map.
+ * Home-page starting-checkpoint picker built on the same `WorldMapView` as the in-game world map: a scene without a
+ * window, like the hangar, whose sea fills the page.
  * Uses `openOverlay` so Escape closes it and lobby keyboard shortcuts pause while open.
  */
 export class StartMapPicker {
-    private readonly titleEl = el("h2", "zm-title ol");
-    private readonly hintEl = el("div", "zm-hint ol-thin");
-    private readonly wholeBtn: HTMLButtonElement;
+    private readonly titleEl = el("h2", "hm-map-title ol");
+    private readonly hintEl = el("div", "hm-map-hint ol-thin");
+    private readonly hereLabel = el("span", "hm-map-here-label ol-thin");
+    private readonly hereName = el("span", "hm-map-here-name ol-thin");
     private readonly diffBtn: HTMLButtonElement;
     private readonly closeBtn: HTMLButtonElement;
     private readonly stage: HTMLElement;
     private readonly mapView: WorldMapView;
-    private readonly legend = el("div", "zm-legend");
-    private readonly panel: HTMLElement;
     private readonly root: HTMLElement;
 
     private overlay: Overlay | null = null;
     private opts: StartMapPickerOptions | null = null;
     private lastSyncKey = "";
-    private legendKey = "";
+    /** The page answers the click first; the map may take a moment to work out. */
+    private drawn = false;
+    private pinnedDiff = false;
+    private altHeld = false;
     private readonly onResize = () => this.render();
+    private readonly onAltDown = (e: KeyboardEvent) => {
+        if (!this.isOpen || (e.code !== "AltLeft" && e.code !== "AltRight") || e.ctrlKey || e.metaKey) return;
+        e.preventDefault();
+        if (!this.altHeld) {
+            this.altHeld = true;
+            this.syncDiffView();
+        }
+    };
+    private readonly onAltUp = (e: KeyboardEvent) => {
+        if (!this.altHeld || (e.code !== "AltLeft" && e.code !== "AltRight")) return;
+        e.preventDefault();
+        this.altHeld = false;
+        this.syncDiffView();
+    };
+    private readonly onAltBlur = () => {
+        if (!this.altHeld) return;
+        this.altHeld = false;
+        this.syncDiffView();
+    };
+
+    private syncDiffView(): void {
+        const mode = this.pinnedDiff || this.altHeld ? "difficulty" : "biome";
+        this.mapView.setViewMode(mode);
+        this.diffBtn.setAttribute("aria-pressed", String(this.pinnedDiff));
+        toggleClass(this.diffBtn, "is-active", mode === "difficulty");
+        if (this.isOpen) this.render();
+    }
 
     public constructor() {
-        this.wholeBtn = button("zm-btn ol-thin", () => {
-            this.mapView.fitWholeWorld();
-            this.legendKey = "";
-            this.render();
-        }, [t("map.wholeWorld")]);
-
-        this.diffBtn = button("zm-btn zm-diff ol-thin", () => {
-            const mode = this.mapView.toggleViewMode();
-            this.diffBtn.setAttribute("aria-pressed", String(mode === "difficulty"));
-            toggleClass(this.diffBtn, "is-active", mode === "difficulty");
-            this.legendKey = "";
-            this.render();
+        this.diffBtn = button("ab ab-gray hm-map-diff ol-thin", () => {
+            this.pinnedDiff = !this.pinnedDiff;
+            this.syncDiffView();
         }, [t("map.difficulty")]);
         this.diffBtn.setAttribute("aria-pressed", "false");
 
-        this.closeBtn = closeButton("zm-btn zm-close", () => this.close());
-        this.closeBtn.setAttribute("aria-label", t("map.close"));
-        this.closeBtn.title = t("map.close");
+        this.closeBtn = withIcon(el("button", "ab ab-gray hm-map-back", { type: "button" }), SILHOUETTES.back);
+        noFocus(this.closeBtn);
+        this.closeBtn.addEventListener("click", () => this.close());
 
-        const headTop = el("div", "zm-head-top", {}, [
-            this.titleEl,
-            el("div", "zm-actions", {}, [this.wholeBtn, this.diffBtn, this.closeBtn]),
-        ]);
-        const head = el("header", "zm-head", {}, [headTop, this.hintEl]);
-
-        this.mapView = new WorldMapView(
-            (zone, checkpoint) => {
-                const pick = this.opts?.onPick;
-                this.close();
-                pick?.(zone, checkpoint);
-            },
-            () => this.syncLegend()
-        );
-        this.stage = el("div", "zm-stage", {}, [this.mapView.root]);
-
-        this.panel = el(
-            "section",
-            "zm-panel hm-map-panel ct-window ct-win-l",
-            { role: "dialog", "aria-modal": "true", "aria-label": t("map.startTitle") },
-            [head, this.stage, this.legend]
-        );
-        this.root = el("div", "zm-wrap hm-map-overlay", {}, [this.panel]);
-        this.root.addEventListener("click", (e) => {
-            if (e.target === this.root) this.close();
+        this.mapView = new WorldMapView((zone, checkpoint) => {
+            const pick = this.opts?.onPick;
+            this.close();
+            pick?.(zone, checkpoint);
         });
+        this.stage = el("div", "hm-map-stage", {}, [this.mapView.root]);
+        this.root = el("section", "hm-map-overlay", { role: "dialog", "aria-modal": "true", "aria-label": t("map.startTitle") }, [
+            this.stage,
+            el("header", "hm-map-top", {}, [this.closeBtn, this.titleEl, this.diffBtn]),
+            el("footer", "hm-map-foot", {}, [
+                el("div", "hm-map-here", {}, [el("i", "hm-map-here-dot", { "aria-hidden": "true" }), this.hereLabel, this.hereName]),
+                this.hintEl,
+            ]),
+        ]);
     }
 
     public get isOpen(): boolean {
@@ -103,14 +116,22 @@ export class StartMapPicker {
     public open(opts: StartMapPickerOptions): void {
         this.opts = opts;
         this.lastSyncKey = "";
-        this.legendKey = "";
+        this.drawn = false;
         this.applyLocale();
         if (!this.overlay) {
             this.overlay = openOverlay({
                 root: this.root,
+                exitMs: EXIT_MS,
+                onBeforeRemove: () => toggleClass(this.root, "is-on", false),
                 onClose: () => {
                     window.removeEventListener("resize", this.onResize);
+                    window.removeEventListener("keydown", this.onAltDown);
+                    window.removeEventListener("keyup", this.onAltUp, true);
+                    window.removeEventListener("blur", this.onAltBlur);
+                    this.altHeld = false;
+                    this.syncDiffView();
                     this.mapView.clearOpenTip();
+                    window.setTimeout(() => this.isOpen || this.mapView.releaseCache(), EXIT_MS);
                     const cb = this.opts?.onClose;
                     this.overlay = null;
                     this.opts = null;
@@ -118,14 +139,22 @@ export class StartMapPicker {
                 },
             });
             window.addEventListener("resize", this.onResize);
+            window.addEventListener("keydown", this.onAltDown);
+            window.addEventListener("keyup", this.onAltUp, true);
+            window.addEventListener("blur", this.onAltBlur);
         }
-        // Measure stage after attaching to DOM, then focus the chosen/squad surface region
-        const rawFocus = opts.lockedZone ?? opts.zone;
-        const focusZone = parentZone(rawFocus) ?? rawFocus;
-        this.render();
-        this.mapView.focusZone(focusZone);
-        this.legendKey = "";
-        this.render();
+        requestAnimationFrame(() => {
+            if (!this.isOpen) return;
+            toggleClass(this.root, "is-on", true);
+            requestAnimationFrame(() => {
+                if (!this.isOpen || this.drawn) return;
+                this.drawn = true;
+                this.render();
+                const wanted = this.opts!.lockedZone ?? this.opts!.zone;
+                this.mapView.focusZone(parentZone(wanted) ?? wanted);
+                this.render();
+            });
+        });
     }
 
     public updateOptions(opts: StartMapPickerOptions): void {
@@ -138,6 +167,7 @@ export class StartMapPicker {
         this.lastSyncKey = key;
         this.opts = opts;
         this.syncHint();
+        this.syncHere();
         if (lockedChanged && opts.lockedZone) this.mapView.focusZone(opts.lockedZone);
         this.render();
     }
@@ -148,14 +178,18 @@ export class StartMapPicker {
 
     public applyLocale(): void {
         setText(this.titleEl, t("map.startTitle"));
-        setText(this.wholeBtn, t("map.wholeWorld"));
         setText(this.diffBtn, t("map.difficulty"));
+        setText(this.hereLabel, t("map.startSelected"));
         this.closeBtn.setAttribute("aria-label", t("map.close"));
         this.closeBtn.title = t("map.close");
-        this.panel.setAttribute("aria-label", t("map.startTitle"));
+        this.root.setAttribute("aria-label", t("map.startTitle"));
         this.syncHint();
-        this.legendKey = "";
+        this.syncHere();
         if (this.isOpen) this.render();
+    }
+
+    private syncHere(): void {
+        if (this.opts) setText(this.hereName, formatStartLabel(this.opts.zone, this.opts.unitLevel, this.opts.checkpoint));
     }
 
     private syncHint(): void {
@@ -169,20 +203,10 @@ export class StartMapPicker {
         }
     }
 
-    private syncLegend(): void {
-        const wide = this.mapView.isWide();
-        const focused = this.mapView.focusedZone();
-        const hasTrackedText = Boolean(getTrackedText());
-        const key = `${this.mapView.viewMode}:${wide ? "wide" : focused}:${hasTrackedText ? 1 : 0}:${t("map.boss")}`;
-        if (key === this.legendKey) return;
-        this.legendKey = key;
-        buildWorldMapLegend(this.legend, this.mapView.viewMode, focused, wide, false, hasTrackedText);
-    }
-
     public render(): void {
-        if (!this.isOpen || !this.opts) return;
-        const stageW = Math.floor(this.stage.clientWidth) - 6;
-        const stageH = Math.floor(this.stage.clientHeight) - 6;
+        if (!this.isOpen || !this.opts || !this.drawn) return;
+        const stageW = Math.floor(this.stage.clientWidth);
+        const stageH = Math.floor(this.stage.clientHeight);
         if (stageW <= 0 || stageH <= 0) return;
 
         const openByZone: Partial<Record<ZoneId, number[]>> = {};
@@ -206,7 +230,6 @@ export class StartMapPicker {
         };
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         this.mapView.render(data, dpr, stageW, stageH);
-        this.syncLegend();
     }
 }
 

@@ -86,7 +86,7 @@ export class AnthillAcidPool extends Ground {
             const pos = this.positionData.values;
             const r = this.physicsData.values.size;
             const rSq = r * r;
-            const targets = this.zone.targets;
+            const targets = this.owner.foes;
             const poolSet = AnthillAcidPool.pools.get(this.zone);
             for (let i = targets.length - 1; i >= 0; i--) {
                 const tank = targets[i];
@@ -169,7 +169,7 @@ export class AntMob extends Mob {
         if (
             this.game.tick >= this.rallyUntil ||
             !alive(target) ||
-            !this.zone.targets.includes(target) ||
+            !this.foes.includes(target) ||
             !this.visible(target)
         ) {
             this.rallyTarget = undefined;
@@ -221,7 +221,7 @@ export class WorkerAnt extends AntMob {
         super.onPassiveDamaged(amount, source, actor);
         if (amount <= 0 || this.returning || !alive(this)) return;
         const tank = actor?.ownerTank;
-        if (!tank || !alive(tank) || !this.zone.targets.includes(tank)) return;
+        if (!tank || !alive(tank) || !this.foes.includes(tank)) return;
         const tick = this.game.tick;
         const spec = rules.workerant;
         this.receiveRally(tank, tick + spec.chaseTicks);
@@ -390,7 +390,7 @@ export class AntEgg extends AntMob {
         const from = this.positionData.values;
         const range = this.reachFor(rules.antegg.triggerRange);
         const rSq = range * range;
-        const targets = this.zone.targets;
+        const targets = this.foes;
         for (let i = 0; i < targets.length; i++) {
             const tank = targets[i];
             if (!alive(tank) || tank.isPhased()) continue;

@@ -3,6 +3,7 @@ import type { TankDefinition } from "../../../Const/TankDefinitions";
 import { resolveSolidWalls } from "../../../Physics/SolidWalls";
 import type Barrel from "../Barrel";
 import type { BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import Bullet from "./Bullet";
 
 /** Bounces off walls a few times and gains damage each time. It lives no longer than if it had flown straight on. */
@@ -10,16 +11,18 @@ export default class Ricochet extends Bullet {
     public bounces = 0;
     private readonly rules: { readonly times: number; readonly damage: number };
 
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
-        super(barrel, tank, tankDefinition, shootAngle);
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, origin?: Origin) {
+        super(barrel, tank, tankDefinition, shootAngle, origin);
         this.rules = barrel.definition.bullet.bounce ?? { times: 0, damage: 0 };
         this.reflectsOffMirror = true;
         this.elasticity = 1;
-        // Beside a wall the muzzle is in it or beyond it: the shot turns round on its way through the barrel
-        const { x, y } = tank.getWorldPosition();
-        this.setVelocity(shootAngle, 1);
-        resolveSolidWalls(this, x, y, true);
-        this.setVelocity(0, 0);
+        if (!origin) {
+            // Beside a wall the muzzle is in it or beyond it: the shot turns round on its way through the barrel
+            const { x, y } = tank.getWorldPosition();
+            this.setVelocity(shootAngle, 1);
+            resolveSolidWalls(this, x, y, true);
+            this.setVelocity(0, 0);
+        }
     }
 
     protected override inherit(from: this) {
@@ -38,5 +41,6 @@ export default class Ricochet extends Bullet {
         const into = 2 * Math.min(0, dx * nx + dy * ny);
         this.movementAngle = Math.atan2(dy - into * ny, dx - into * nx);
         this.positionData.angle = this.movementAngle;
+        this.notifyProgramBounce(nx, ny);
     }
 }

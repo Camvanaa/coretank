@@ -17,6 +17,7 @@
 */
 
 import { computeBarrelParts } from "../../../../shared/src/loadout/geometry";
+import { etchedLookCode } from "../../../../shared/src/weaponLooks";
 import { Color, PhysicsFlags, StyleFlags } from "../../Const/Enums";
 import { type BarrelDefinition, barrelAddonId } from "../../Const/TankDefinitions";
 import GameServer from "../../Game";
@@ -102,10 +103,11 @@ export class PurpleBarrelAddon extends BarrelAddon {
 }
 
 /** Fixes the parts of a weapon to its barrel, or to a decoy's, unless its picture has them. Returns those that stand for the loaded shot. */
-export function attachBarrelParts(barrel: ObjectEntity, { parts, size, width, look }: BarrelDefinition, scaleFactor: number): ObjectEntity[] {
+export function attachBarrelParts(barrel: ObjectEntity, { parts, size, width, look, etched }: BarrelDefinition, scaleFactor: number): ObjectEntity[] {
     const loaded: ObjectEntity[] = [];
     if (look) {
         barrel.styleData.values.flags |= look;
+        if (etched && barrel.barrelData) barrel.barrelData.values.flags |= etchedLookCode(etched) << 1;
         return loaded;
     }
     for (const { def, ...part } of computeBarrelParts(parts, size, width)) {

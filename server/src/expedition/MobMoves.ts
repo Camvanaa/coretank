@@ -31,7 +31,7 @@ export abstract class Move extends RoundAttack {
     public ready(): boolean { return true; }
     public start() { this.cast(this.target); }
     public step() {
-        if (this.warn && (!alive(this.target) || !this.zone.targets.includes(this.target))) return this.cancel();
+        if (this.warn && (!alive(this.target) || !this.mob.foes.includes(this.target))) return this.cancel();
         this.advance(this.now);
     }
     protected begin() {}
@@ -120,7 +120,7 @@ export abstract class Ring extends Move {
     protected abstract spec: { count: number; speed: number; hit: number; life?: number };
     protected abstract look: string;
     protected scatter(always = false) {
-        if (!always && (!alive(this.target) || !this.zone.targets.includes(this.target))) return;
+        if (!always && (!alive(this.target) || !this.mob.foes.includes(this.target))) return;
         const { count } = this.spec, r = this.size("shell");
         for (let i = 0; i < count; i++) {
             const a = turn * i / count;
@@ -214,7 +214,7 @@ class Tremor extends Move {
         const { length,outer,again,hit } = rules.pentagon;
         if (age<again) return true;
         const inner = this.reachFor(length), outerR = this.reachFor(outer);
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const d = distance(this.origin,at(tank));
             if (d>=inner && d<=outerR) this.hit(tank,hit);
         }
@@ -507,6 +507,11 @@ export abstract class Lob extends Move {
 
 /** Each landing can be shot down separately. The payload follows any partial shield absorption. */
 export abstract class Bombs extends Lob {
+    protected override begin() {
+        super.begin();
+        for (const { shot } of this.shotsAt) shot.detonateInPlace = () => this.land(shot, at(shot));
+    }
+
     protected land(shot: Mob,p: Point) {
         this.impact([p],this.spec.radius,shot.getShieldThreatBase()/catalog.damage[this.mob.rarity]);
         shot.destroy(false);
@@ -532,7 +537,7 @@ class Mines extends Lob {
         mine.lasts(lasts);
         mine.orders = () => {
             mine.halt();
-            if (!this.zone.targets.some(t=>alive(t) && !t.isPhased() && distance(p,at(t))<=radius && mine.clearPath(p,at(t)))) return;
+            if (!mine.foes.some(t=>alive(t) && !t.isPhased() && distance(p,at(t))<=radius && mine.clearPath(p,at(t)))) return;
             this.impact([p],radius,mine.getShieldThreatBase()/catalog.damage[this.mob.rarity]);
             mine.destroy(false);
         };
@@ -805,7 +810,7 @@ class Shards extends Move {
     private lines: { from: Point; angle: number; tank: LivingEntity }[] = [];
     public override ready() {
         const { count,half } = rules.icewright;
-        const tanks = this.zone.targets.filter(t=>this.owner.canReach(t));
+        const tanks = this.mob.foes.filter(t=>this.owner.canReach(t));
         for (const from of this.owner.melted) {
             if (!this.mob.clearPath(this.origin,from)) continue;
             const tank = tanks.filter(t=>this.mob.clearPath(from,at(t))).sort((a,b)=>distance(from,at(a))-distance(from,at(b)))[0];
@@ -873,8 +878,8 @@ class MudBalls extends Lob {
         return super.ready();
     }
     protected land(shot: Mob,p: Point) {
-        for (const tank of this.zone.targets.slice()) {
-            if (!this.struck.has(tank) && distance(at(tank),p)<=this.spec.radius && this.mob.blow(tank,shot.getShieldThreatBase(),p)) this.struck.add(tank);
+        for (const tank of this.mob.foes.slice()) {
+            if (!this.struck.has(tank) && distance(at(tank),p)<=this.spec.radius && this.mob.blow(tank,shot.getShieldThreatBase(),p,1,undefined,"explosion")) this.struck.add(tank);
         }
         new Mud(this.zone,p,this.spec.radius,this.mob.group,this.mob);
         shot.destroy(false);
@@ -990,7 +995,7 @@ export class MobMoves {
     }
     public wall(x: number,y: number) { this.current?.wall(x,y); }
     public canReach(tank: LivingEntity, mob = this.mob) {
-        return this.zone.targets.includes(tank) && mob.visible(tank,mob.sightRange()) && mob.clearPath(at(mob),at(tank));
+        return this.mob.foes.includes(tank) && mob.visible(tank,mob.sightRange()) && mob.clearPath(at(mob),at(tank));
     }
     public lostHealth(amount: number) {
         const threshold = this.mob.healthData.maxHealth*rules.hive.loss;
@@ -1069,7 +1074,7 @@ export class MobMoves {
     }
     private trigger(type: MoveClass,tank: LivingEntity,partner?: Mob) {
         const sees = (m: Mob)=>m.visible(tank) && this.flightClear(at(m),at(tank));
-        if (this.current || !this.mob.canTrigger || this.mob.special?.active || !this.zone.targets.includes(tank) ||
+        if (this.current || !this.mob.canTrigger || this.mob.special?.active || !this.mob.foes.includes(tank) ||
             !(sees(this.mob) || partner && sees(partner)) || !this.start(type,tank)) return false;
         this.advance();
         return true;

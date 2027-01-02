@@ -42,8 +42,8 @@ export abstract class Move extends RoundAttack {
     protected get pit() { return this.mob as Champion; }
     protected begin() {}
     protected override strike() { return true; }
-    protected override hit(tank: LivingEntity, hit: number, from: GroundSpot = at(this.mob), moveKind?: string) {
-        return super.hit(tank,hit*this.brain.damageShare,from,moveKind);
+    protected override hit(tank: LivingEntity, hit: number, from: GroundSpot = at(this.mob), moveKind?: string, kind?: "explosion") {
+        return super.hit(tank,hit*this.brain.damageShare,from,moveKind,kind);
     }
     protected override body(...[kind,p,angle,hit,life,radius,look]: Parameters<RoundAttack["body"]>) {
         return super.body(kind,p,angle,hit*this.brain.damageShare,life,radius,look);

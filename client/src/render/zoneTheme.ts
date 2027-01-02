@@ -10,6 +10,16 @@ import { knowsShortcut } from "./shortcutMemory";
 export type { ZoneId };
 export type ZoneMapView = "biome" | "difficulty" | "minimap";
 
+export function drawEyeMarker(ctx: CanvasRenderingContext2D, x: number, y: number) {
+    ctx.beginPath();
+    ctx.arc(x, y, 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = "#ff8588";
+    ctx.fill();
+    ctx.strokeStyle = "#161b22";
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+}
+
 export function drawSuperMarker(ctx: CanvasRenderingContext2D, x:number, y:number, r:number) {
     ctx.save();
     ctx.lineJoin = 'round';

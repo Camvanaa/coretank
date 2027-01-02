@@ -1,9 +1,21 @@
 import { ECONOMY } from "../../shared/src/catalog/economy";
-import type { Account, CoreUnit, CraftSummary, PvpReward, Session } from "../../shared/src/account";
+import type {
+    Account,
+    CoreUnit,
+    CraftSummary,
+    EtchBatchSkipCounts,
+    EtchHistoryEntry,
+    InscribeResultItem,
+    OwnedEtchedBarrel,
+    PvpReward,
+    Session,
+} from "../../shared/src/account";
+import type { EtchedStats } from "../../shared/src/program/types";
 import type { WarpHistoryEntry, WarpPullResultItem } from "../../shared/src/catalog/warp";
 import type { CaseHistoryEntry, CaseOpenResultItem } from "../../shared/src/catalog/weaponCases";
 import type { IssueContext, IssueKind } from "../../shared/src/issue";
-import type { SquadRequest, SquadView } from "../../shared/src/squad";
+import type { SpiralRanks } from "../../shared/src/spiral";
+import { SQUAD, type SquadRequest, type SquadView } from "../../shared/src/squad";
 import { t, type MessageKey } from "./i18n";
 import { getClientMountPrefix } from "./mountBase";
 
@@ -20,14 +32,29 @@ let queued: Promise<Account> | null = null;
 /** What the zone reported during the read under way. */
 const reported = new Map<string, CoreUnit>();
 
-type Result = {
+export type AccountResult = {
     account: Account;
     key?: string;
     summary?: CraftSummary;
-    results?: WarpPullResultItem[] | CaseOpenResultItem[];
-    result?: WarpPullResultItem | CaseOpenResultItem;
+    results?: WarpPullResultItem[] | CaseOpenResultItem[] | OwnedEtchedBarrel[] | InscribeResultItem[];
+    result?: WarpPullResultItem | CaseOpenResultItem | OwnedEtchedBarrel;
+    barrel?: OwnedEtchedBarrel;
+    id?: string;
+    pick?: "new" | "old";
+    index?: number;
+    stats?: EtchedStats;
+    currentStats?: EtchedStats;
+    pendingStats?: EtchedStats[];
+    programCleared?: boolean;
+    pityAfter?: number;
     alloy?: number;
+    dismantled?: number;
+    consumed?: number;
+    updated?: number;
+    skipped?: EtchBatchSkipCounts;
 };
+
+type Result = AccountResult;
 
 async function post(action: string, body: object, key: string) {
     const response = await fetch(`${MOUNT_PREFIX}/api/account/${action}`, {
@@ -51,6 +78,12 @@ export async function requestSquad(body: SquadRequest): Promise<SquadView | null
     const { squad } = await post("squad", body, accountKey);
     if (squad === undefined) throw new Error("unavailable");
     return squad;
+}
+
+export async function requestSpiralRanks(): Promise<SpiralRanks> {
+    const { ranks } = await post("spiral-ranks", {}, accountKey);
+    if (!ranks) throw new Error("unavailable");
+    return ranks;
 }
 
 const ISSUE_API_ERRORS = new Set(["rateLimited", "invalidKey", "badRequest", "unavailable"]);
@@ -84,6 +117,7 @@ export function forgetAccount(): void {
 export function errorText(error: unknown): string {
     const code = error instanceof Error ? error.message : "";
     if (code === "upgradeLocked") return t("unit.upgradeLocked", { level: ECONOMY.alloyUpgradeLevel });
+    if (code === "squadLevel") return t("squad.levelLimit", { diff: SQUAD.levelDiff });
     const errors: Record<string, MessageKey> = {
         funds: "inventory.funds",
         limit: "inventory.limit",
@@ -106,6 +140,12 @@ export function errorText(error: unknown): string {
         credentials: "account.credentials",
         rateLimited: "account.rateLimited",
         bound: "account.alreadyBound",
+        locked: "etch.err.locked",
+        inUse: "etch.err.inUse",
+        pendingReforge: "etch.err.pendingReforge",
+        capacityExceeded: "etch.err.capacityExceeded",
+        badRequest: "etch.err.badRequest",
+        choose: "etch.err.choose",
     };
     return t(errors[code] ?? "account.unavailable");
 }
@@ -193,6 +233,12 @@ export async function requestCaseHistory(caseId?: string, limit = 60): Promise<C
     const data = await post("case-history", { ...(caseId ? { caseId } : {}), limit }, accountKey);
     if (!Array.isArray(data.history)) throw new Error("unavailable");
     return data.history as CaseHistoryEntry[];
+}
+
+export async function requestEtchHistory(limit = 60): Promise<EtchHistoryEntry[]> {
+    const data = await post("etch-history", { limit }, accountKey);
+    if (!Array.isArray(data.history)) throw new Error("unavailable");
+    return data.history as EtchHistoryEntry[];
 }
 
 /** The zone reports level, XP and talents as they change; the account itself is only read now and then. */

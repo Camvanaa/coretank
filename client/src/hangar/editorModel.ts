@@ -7,10 +7,13 @@ import {
     angularDistanceDeg,
     normalizeSignedAngleDeg,
     normalizeUnsignedAngleDeg,
+    type EtchedBarrel,
     type LoadoutWeapon,
+    type OwnedEtchedBarrel,
     type WeaponId,
     type Rarity,
 } from "../../../shared/src";
+import { cloneEtchedBarrel, etchedBarrelsEqual } from "../program/helpers";
 
 export const MAX_UNDO_HISTORY = 100;
 
@@ -25,6 +28,12 @@ export interface NearestSlotResult {
     readonly free: boolean;
 }
 
+export interface WeaponAttachMeta {
+    readonly instanceId?: string;
+    readonly wear?: number;
+    readonly etched?: EtchedBarrel;
+}
+
 export function cloneWeapons(weapons: readonly LoadoutWeapon[]): LoadoutWeapon[] {
     return weapons.map((w) => {
         const copy: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
@@ -33,6 +42,7 @@ export function cloneWeapons(weapons: readonly LoadoutWeapon[]): LoadoutWeapon[]
         if (w.delay) copy.delay = w.delay;
         if (w.instanceId) copy.instanceId = w.instanceId;
         if (w.wear !== undefined) copy.wear = w.wear;
+        if (w.etched !== undefined) copy.etched = cloneEtchedBarrel(w.etched);
         return copy;
     });
 }
@@ -46,7 +56,8 @@ export function weaponsEqual(a: readonly LoadoutWeapon[], b: readonly LoadoutWea
             a[i].mount !== b[i].mount ||
             a[i].aim !== b[i].aim ||
             (a[i].delay ?? 0) !== (b[i].delay ?? 0) ||
-            (a[i].instanceId ?? "") !== (b[i].instanceId ?? "")
+            (a[i].instanceId ?? "") !== (b[i].instanceId ?? "") ||
+            (!a[i].instanceId && !etchedBarrelsEqual(a[i].etched, b[i].etched))
         ) {
             return false;
         }
@@ -97,7 +108,7 @@ export function snapAndClampAim(mountDeg: number, rawAimDeg: number, fine = fals
 /** Find the mirrored symmetric partner index of `weapons[index]`, or null if none / self-symmetric. */
 export function findSymmetricPartner(weapons: readonly LoadoutWeapon[], index: number): number | null {
     const w = weapons[index];
-    if (!w || w.mount === undefined) return null;
+    if (!w || w.mount === undefined || w.kind === "etched") return null;
     const def = WEAPON_BY_ID[w.kind];
     if (!def || def.mountType === "body") return null;
     if (isSelfSymmetricAngle(w.mount)) return null;
@@ -610,8 +621,8 @@ export class WeaponEditorModel {
         kind: WeaponId,
         rarity: Rarity,
         preferredMount = 0,
-        inst?: { readonly instanceId: string; readonly wear: number },
-        partnerInst?: { readonly instanceId: string; readonly wear: number },
+        inst?: WeaponAttachMeta,
+        partnerInst?: WeaponAttachMeta,
     ): { added: boolean; count: number; limitReached?: boolean } {
         const def = WEAPON_BY_ID[kind];
         if (!def) return { added: false, count: 0 };
@@ -642,24 +653,24 @@ export class WeaponEditorModel {
             return { added: false, count: 0, limitReached: true };
         }
 
-        const allowPair = this.symmetry && (!inst || !!partnerInst);
-        const slot = findNearestFreeMount(this.weapons, kind, rarity, preferredMount, allowPair);
+        const effectiveRarity: Rarity = kind === "etched" ? 0 : rarity;
+        const allowPair = kind !== "etched" && this.symmetry && (!inst || !!partnerInst);
+        const slot = findNearestFreeMount(this.weapons, kind, effectiveRarity, preferredMount, allowPair);
         let addedCount = 0;
         this.applyDiscrete(() => {
-            const makeItem = (mount: number, meta?: { readonly instanceId: string; readonly wear: number }): LoadoutWeapon => {
+            const makeItem = (mount: number, meta?: WeaponAttachMeta): LoadoutWeapon => {
                 const base: LoadoutWeapon =
-                    def.mountType === "barrel" ? { kind, rarity, mount, aim: mount } : { kind, rarity, mount };
-                if (meta) {
-                    base.instanceId = meta.instanceId;
-                    base.wear = meta.wear;
-                }
+                    def.mountType === "barrel" ? { kind, rarity: effectiveRarity, mount, aim: mount } : { kind, rarity: effectiveRarity, mount };
+                if (meta?.instanceId) base.instanceId = meta.instanceId;
+                if (meta?.wear !== undefined) base.wear = meta.wear;
+                if (meta?.etched !== undefined) base.etched = cloneEtchedBarrel(meta.etched);
                 return base;
             };
 
             const primaryIdx = this.weapons.length;
             this.weapons.push(makeItem(slot.mount, inst));
             addedCount = 1;
-            if (slot.pair && (!inst || partnerInst)) {
+            if (slot.pair && kind !== "etched" && (!inst || partnerInst)) {
                 this.weapons.push(makeItem(mirrorAngle(slot.mount), partnerInst));
                 addedCount = 2;
             }
@@ -676,8 +687,8 @@ export class WeaponEditorModel {
         rarity: Rarity,
         mountDeg: number,
         withPartner = false,
-        inst?: { readonly instanceId: string; readonly wear: number },
-        partnerInst?: { readonly instanceId: string; readonly wear: number },
+        inst?: WeaponAttachMeta,
+        partnerInst?: WeaponAttachMeta,
     ): { added: boolean; count: number; limitReached?: boolean } {
         const def = WEAPON_BY_ID[kind];
         if (!def) return { added: false, count: 0 };
@@ -688,8 +699,10 @@ export class WeaponEditorModel {
             return { added: false, count: 0, limitReached: true };
         }
 
+        const effectiveRarity: Rarity = kind === "etched" ? 0 : rarity;
         const mount = normalizeUnsignedAngleDeg(Math.round(mountDeg));
         const pair =
+            kind !== "etched" &&
             withPartner &&
             (!inst || !!partnerInst) &&
             !isSelfSymmetricAngle(mount) &&
@@ -697,13 +710,12 @@ export class WeaponEditorModel {
 
         let addedCount = 0;
         this.applyDiscrete(() => {
-            const makeItem = (m: number, meta?: { readonly instanceId: string; readonly wear: number }): LoadoutWeapon => {
+            const makeItem = (m: number, meta?: WeaponAttachMeta): LoadoutWeapon => {
                 const base: LoadoutWeapon =
-                    def.mountType === "barrel" ? { kind, rarity, mount: m, aim: m } : { kind, rarity, mount: m };
-                if (meta) {
-                    base.instanceId = meta.instanceId;
-                    base.wear = meta.wear;
-                }
+                    def.mountType === "barrel" ? { kind, rarity: effectiveRarity, mount: m, aim: m } : { kind, rarity: effectiveRarity, mount: m };
+                if (meta?.instanceId) base.instanceId = meta.instanceId;
+                if (meta?.wear !== undefined) base.wear = meta.wear;
+                if (meta?.etched !== undefined) base.etched = cloneEtchedBarrel(meta.etched);
                 return base;
             };
 
@@ -727,8 +739,8 @@ export class WeaponEditorModel {
         kind: WeaponId,
         rarity: Rarity,
         mirrorPartner = false,
-        inst?: { readonly instanceId: string; readonly wear: number },
-        partnerInst?: { readonly instanceId: string; readonly wear: number },
+        inst?: WeaponAttachMeta,
+        partnerInst?: WeaponAttachMeta,
     ): boolean {
         const old = this.weapons[index];
         const def = WEAPON_BY_ID[kind];
@@ -739,19 +751,22 @@ export class WeaponEditorModel {
         }
         if (old.mount === undefined) return false;
 
+        const effectiveRarity: Rarity = kind === "etched" ? 0 : rarity;
         return this.applyDiscrete(() => {
-            const partnerIdx = mirrorPartner && this.symmetry && (!inst || !!partnerInst) ? findSymmetricPartner(this.weapons, index) : null;
-            const buildReplacement = (prev: LoadoutWeapon, meta?: { readonly instanceId: string; readonly wear: number }): LoadoutWeapon => {
+            const partnerIdx =
+                kind !== "etched" && mirrorPartner && this.symmetry && (!inst || !!partnerInst)
+                    ? findSymmetricPartner(this.weapons, index)
+                    : null;
+            const buildReplacement = (prev: LoadoutWeapon, meta?: WeaponAttachMeta): LoadoutWeapon => {
                 const m = normalizeUnsignedAngleDeg(prev.mount ?? 0);
-                if (def.mountType !== "barrel") return { kind, rarity, mount: m };
+                if (def.mountType !== "barrel") return { kind, rarity: effectiveRarity, mount: m };
                 const aim =
                     prev.aim !== undefined ? clampAimToMount(m, prev.aim, this.maxAimDeg) : m;
-                const next: LoadoutWeapon = { kind, rarity, mount: m, aim };
-                if (def.kind !== "drone" && prev.delay) next.delay = prev.delay;
-                if (meta) {
-                    next.instanceId = meta.instanceId;
-                    next.wear = meta.wear;
-                }
+                const next: LoadoutWeapon = { kind, rarity: effectiveRarity, mount: m, aim };
+                if (kind !== "etched" && def.kind !== "drone" && prev.delay) next.delay = prev.delay;
+                if (meta?.instanceId) next.instanceId = meta.instanceId;
+                if (meta?.wear !== undefined) next.wear = meta.wear;
+                if (meta?.etched !== undefined) next.etched = cloneEtchedBarrel(meta.etched);
                 return next;
             };
             this.weapons[index] = buildReplacement(old, inst);
@@ -781,14 +796,24 @@ export class WeaponEditorModel {
     }
 
     public duplicateSelected(
-        inst?: { readonly instanceId: string; readonly wear: number },
-        partnerInst?: { readonly instanceId: string; readonly wear: number },
+        inst?: WeaponAttachMeta,
+        partnerInst?: WeaponAttachMeta,
     ): { added: boolean; count: number; limitReached?: boolean } {
         if (this.selectedIndex === null) return { added: false, count: 0 };
         const src = this.weapons[this.selectedIndex];
         if (!src) return { added: false, count: 0 };
         const def = WEAPON_BY_ID[src.kind];
         if (!def || def.mountType === "body") return { added: false, count: 0 };
+        if (src.kind === "etched") {
+            // Owned programmable barrels are unique and cannot be mounted twice; Sandbox duplicates clone the etched payload without instanceId.
+            if (src.instanceId) return { added: false, count: 0 };
+            return this.addWeapon(
+                "etched",
+                0,
+                src.mount ?? 0,
+                src.etched ? { etched: cloneEtchedBarrel(src.etched) } : inst,
+            );
+        }
         const delay = src.delay;
         const res = this.addWeapon(src.kind, src.rarity, src.mount ?? 0, inst, partnerInst);
         if (res.added && delay && this.selectedIndex !== null && this.weapons[this.selectedIndex]) {
@@ -797,9 +822,38 @@ export class WeaponEditorModel {
         return res;
     }
 
+    /** Update the Sandbox etched payload of a mounted programmable barrel (undoable, strips any instanceId). */
+    public updateEtched(index: number, etched: EtchedBarrel): boolean {
+        const w = this.weapons[index];
+        if (!w || w.kind !== "etched") return false;
+        return this.applyDiscrete(() => {
+            w.etched = cloneEtchedBarrel(etched);
+            delete w.instanceId;
+            return true;
+        });
+    }
+
+    /** Re-hydrate owned mounted programmable barrels from the latest account snapshot without touching undo history. */
+    public syncOwnedEtched(owned: readonly OwnedEtchedBarrel[]): boolean {
+        const byId = new Map<string, OwnedEtchedBarrel>();
+        for (const b of owned) byId.set(b.id, b);
+        let changed = false;
+        for (const w of this.weapons) {
+            if (w.kind !== "etched" || !w.instanceId) continue;
+            const found = byId.get(w.instanceId);
+            if (!found) continue;
+            const next: EtchedBarrel = { quality: found.quality, stats: found.stats, program: found.program };
+            if (!etchedBarrelsEqual(w.etched, next)) {
+                w.etched = cloneEtchedBarrel(next);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     public setWeaponRarity(index: number, rarity: Rarity): boolean {
         const w = this.weapons[index];
-        if (!w || w.rarity === rarity) return false;
+        if (!w || w.kind === "etched" || w.rarity === rarity) return false;
         return this.applyDiscrete(() => {
             const partnerIdx = this.symmetry ? findSymmetricPartner(this.weapons, index) : null;
             w.rarity = rarity;
@@ -862,7 +916,7 @@ export class WeaponEditorModel {
 
     public setWeaponDelay(index: number, delayPct: number): boolean {
         const w = this.weapons[index];
-        if (!w || w.mount === undefined) return false;
+        if (!w || w.mount === undefined || w.kind === "etched") return false;
         const def = WEAPON_BY_ID[w.kind];
         if (!def || def.mountType !== "barrel" || def.kind === "drone") return false;
         const clamped = Math.max(0, Math.min(MAX_FIRE_DELAY_PCT, Math.round(delayPct)));

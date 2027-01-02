@@ -20,9 +20,8 @@ export const SPIRAL_BOSS_INTERVAL = 5;
 export const SPIRAL_XP_RATE = 0.3;
 
 /**
- * Unlockable starting waves. Clearing Boss wave 5k unlocks entry 5k + 1 up to Wave 51;
- * beyond Wave 50, every 10 cleared waves unlocks the next entry up to Wave 101.
- * No checkpoint lands directly on a Boss wave so Boss encounters always follow regular waves.
+ * Preset quick-jump checkpoints shown alongside `maxStart` in the dock wave selector.
+ * Players can still pick any integer starting wave in `1..maxStartWave(best)`.
  */
 export const SPIRAL_START_CHECKPOINTS: readonly number[] = Object.freeze([
     1, 6, 11, 16, 21, 26, 31, 36, 41, 46, 51, 61, 71, 81, 91, 101,
@@ -196,8 +195,17 @@ export const PERKS: Readonly<Record<string, { name: { zh: string; en: string }; 
     Object.freeze(PERK_CATALOG);
 
 /**
- * Valid starting wave options up to `maxStart` (used by client UI to reconstruct
- * selectable checkpoints from `SpiralState.maxStart`). Always includes 1 and is strictly increasing.
+ * Highest selectable starting wave for a player's (or party minimum's) highest cleared wave `best`.
+ * Returns `max(1, floor(best * 2 / 3))`, keeping the starting wave below the cleared record once past Wave 1.
+ */
+export function maxStartWave(best: number): number {
+    if (!Number.isFinite(best) || best <= 0) return 1;
+    return Math.max(1, Math.floor((Math.floor(best) * 2) / 3));
+}
+
+/**
+ * Quick-select starting wave presets up to `maxStart`: checkpoints `<= maxStart` plus `maxStart`
+ * itself (deduplicated, strictly increasing, always starting at 1 and ending at `maxStart`).
  */
 export function startOptions(maxStart: number): number[] {
     const limit = Number.isFinite(maxStart) ? Math.max(1, Math.floor(maxStart)) : 1;
@@ -207,17 +215,18 @@ export function startOptions(maxStart: number): number[] {
         if (w <= limit) out.push(w);
         else break;
     }
-    return out.length > 0 ? out : [1];
+    if (out.length === 0) out.push(1);
+    if (out[out.length - 1] < limit) out.push(limit);
+    return out;
 }
 
 /**
- * Valid starting waves unlocked by a player's (or party minimum's) highest cleared wave `best`.
- * Clearing Boss wave 5k unlocks starting at wave 5k + 1 (and every 10 waves past 50).
+ * Quick-select starting waves for a player's (or party minimum's) highest cleared wave `best`.
+ * Its last item is `maxStartWave(best)`; any integer wave in `1..maxStart` is selectable.
  * Guaranteed invariant: `startOptions(startWaves(best).at(-1)!)` deep-equals `startWaves(best)`.
  */
 export function startWaves(best: number): number[] {
-    if (!Number.isFinite(best) || best < 0) return [1];
-    return startOptions(Math.floor(best) + 1);
+    return startOptions(maxStartWave(best));
 }
 
 /**

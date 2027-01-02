@@ -45,7 +45,7 @@ abstract class Sector extends Move {
         this.mark(`sector:${Math.round(half*180/Math.PI)}`,this.origin,radius,this.angle,this.warn);
     }
     protected sweepSector(radius: number,half: number,hit: number,push=0) {
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const a = this.mob.aim(tank);
             if (distance(this.origin,at(tank))>radius || Math.cos(a-this.angle)<Math.cos(half)) continue;
             if (this.hit(tank,hit) && push) tank.applyExternalKnockback(push*Math.cos(a),push*Math.sin(a));
@@ -155,7 +155,7 @@ class Triple extends Burst {
     protected look = "triple";
     public override get warn() { return this.spec.warn; }
     private get span() { return Math.max(this.mob.attackRange(ballista.length),this.mob.attackRange(ballista.range)) - this.mob.sizeDelta; }
-    protected override inRange() { return this.zone.targets.includes(this.target) && this.mob.visible(this.target,this.mob.attackRange(ballista.range)) && this.mob.clearPath(this.origin,at(this.target)); }
+    protected override inRange() { return this.mob.foes.includes(this.target) && this.mob.visible(this.target,this.mob.attackRange(ballista.range)) && this.mob.clearPath(this.origin,at(this.target)); }
     protected override begin() { this.prepareNext(); }
     protected override prepareNext() {
         const a = this.mob.positionData.angle = this.heading(), r = this.size("bolt"), from = this.edge(a,r);
@@ -227,7 +227,7 @@ export class Caltrops {
 function broadside(mob: Mob,zone: Fields) {
     const { half } = rules.archer, range = mob.attackRange(rules.archer.range), p = at(mob);
     let nearest: LivingEntity | undefined, best: number = Infinity;
-    for (const tank of zone.targets) {
+    for (const tank of mob.foes) {
         if (!mob.visible(tank,range) || Math.abs(Math.sin(mob.aim(tank)-mob.positionData.angle))<Math.cos(half)) continue;
         const d = distance(p,at(tank));
         if (d<best && mob.clearPath(p,at(tank))) { nearest = tank; best = d; }

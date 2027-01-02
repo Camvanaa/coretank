@@ -21,7 +21,7 @@ const bodyCache = new Map<Rarity, DummyBodyLook>();
 
 /** Parse `dummy:<rarity>` or `dummy:<rarity>:<tag1>:<tag2>...`; returns null for other names. */
 export function parseDummyName(name: string | null | undefined): DummyTag | null {
-    if (!name || !name.startsWith("dummy:")) return null;
+    if (!name || name.charCodeAt(0) !== 100 /* 'd' */ || !name.startsWith("dummy:")) return null;
     const cached = tagCache.get(name);
     if (cached !== undefined) return cached;
     const parts = name.split(":");

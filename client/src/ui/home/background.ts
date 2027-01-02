@@ -84,8 +84,8 @@ export class HomeBackground {
         this.fadeFrom = -Infinity;
     }
 
-    /** `still` while something covers the page. Returns whether it painted, which other moving parts keep pace with. */
-    public paint(ctx: CanvasRenderingContext2D, zone: ZoneId | null, w: number, h: number, dpr: number, now: number, still: boolean): boolean {
+    /** `still` while something covers the page; `hideBarrels` omits drifting barrels for scene-based editors. */
+    public paint(ctx: CanvasRenderingContext2D, zone: ZoneId | null, w: number, h: number, dpr: number, now: number, still: boolean, hideBarrels = false): boolean {
         const { canvas } = ctx;
         const ep = canvasEpoch();
         if (this.lastEpoch !== ep) {
@@ -107,18 +107,18 @@ export class HomeBackground {
         }
         const fade = 1 - (now - this.fadeFrom) / FADE_MS;
         // Resizing clears the canvas; loading zones invalidates landmarks once
-        const picture = `${scene}|${canvas.width}x${canvas.height}|${landmarksRevision()}|${ep}`;
+        const picture = `${scene}|${canvas.width}x${canvas.height}|${landmarksRevision()}|${ep}|${hideBarrels ? 0 : 1}`;
         const due = now - this.paintedAt >= (coarse.matches ? FRAME_TOUCH_MS : FRAME_MS);
         const recovering = this.renderer.isGroundRecovering;
         if (!recovering && picture === this.painted && fade <= 0 && (still || calm || !due)) return false;
         this.paintedAt = now;
 
-        const time = calm ? 0 : now;
+        const time = calm || hideBarrels ? 0 : now;
         if (zone) {
             const { x, y } = quietSpot(zone);
             const scale = ZOOM * Math.max(w / 1920, h / 1080);
             this.renderer.drawBackdrop(ctx, zone, x + Math.cos(time / 18_000) * 420, y + Math.sin(time / 23_000) * 260, dpr, scale);
-            this.drawBarrels(ctx, w, h, dpr, time / 1000);
+            if (!hideBarrels) this.drawBarrels(ctx, w, h, dpr, time / 1000);
         } else this.drawGrid(ctx, w, h, dpr, time);
         this.painted = fade > 0 || this.renderer.isGroundRecovering ? "" : picture;
 
@@ -148,8 +148,12 @@ export class HomeBackground {
     private barrels(): BarrelStack[] {
         const from = account?.barrels ?? [];
         if (this.shown?.from === from) return this.shown.best;
+        const orderOf = (kind: string) => {
+            const idx = WEAPONS.findIndex((x) => x.id === kind);
+            return idx >= 0 ? idx : WEAPONS.length;
+        };
         const sorted = [...from].filter((b) => b.count > 0).sort((a, b) => b.rarity - a.rarity
-            || WEAPONS.findIndex((x) => x.id === a.kind) - WEAPONS.findIndex((x) => x.id === b.kind));
+            || orderOf(a.kind) - orderOf(b.kind));
         const first = sorted.filter((b, i) => sorted.findIndex((x) => x.kind === b.kind) === i);
         const best = [...first, ...sorted.filter((b) => !first.includes(b))].slice(0, FLOATERS.length);
         this.shown = { from, best };

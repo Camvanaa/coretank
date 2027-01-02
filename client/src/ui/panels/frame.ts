@@ -1,21 +1,22 @@
-import type { Account, CraftSummary } from "../../../../shared/src/account";
+import type { Account } from "../../../../shared/src/account";
 import type { Rarity, WeaponId } from "../../../../shared/src";
-import { account, errorText } from "../../account";
+import { account, errorText, type AccountResult } from "../../account";
 import { t, type MessageKey } from "../../i18n";
 import { closeButton, el, isTouch, setShown, setText } from "../arena/dom";
 import { SILHOUETTES } from "../arena/icons";
 import { icon } from "../home/parts";
+import { releaseCellLabels } from "../components/cellLabel";
 import { Tooltip } from "./tooltip";
 
-export type PanelId = "bag" | "craft" | "shop" | "book" | "lore" | "account" | "changelog";
+export type PanelId = "bag" | "craft" | "etch" | "shop" | "book" | "lore" | "account" | "changelog";
 export type PanelSlideOrigin = "left" | "bottom";
 
 /** Top-row buttons slide out from the left edge; bottom-left column buttons slide up from the bottom edge. */
 export function panelSlideOrigin(id: PanelId): PanelSlideOrigin {
-    return id === "bag" || id === "craft" ? "bottom" : "left";
+    return id === "bag" || id === "craft" || id === "etch" ? "bottom" : "left";
 }
 
-/** Compact white search input with an inline magnifying-glass icon, matching florr's inventory and gallery. */
+/** Compact white search input with an inline magnifying-glass icon. */
 export function createSearchField(input: HTMLInputElement): HTMLElement {
     return el("label", "pn-search-wrap", {}, [icon(SILHOUETTES.search, "pn-search-ico"), input]);
 }
@@ -24,9 +25,11 @@ export interface PanelHost {
     /** In a match: the panel stands beside the buttons and the game goes on next to it. */
     readonly live: boolean;
     readonly playerName?: () => string;
-    submit(action: string, body: object): Promise<{ account: Account; summary?: CraftSummary }>;
+    submit(action: string, body: object): Promise<AccountResult>;
     /** The weapon tab of the hangar, on this barrel. */
-    openHangar(kind: WeaponId, rarity: Rarity): void;
+    openHangar(kind: WeaponId, rarity: Rarity, instanceId?: string): void;
+    /** Opens the Program Editor for an owned programmable barrel. */
+    openProgramEditor?(barrelId: string): void;
     close(): void;
 }
 
@@ -101,8 +104,15 @@ export abstract class Panel {
     /** When it has been put on the page. */
     public opened(): void {}
 
+    /** Optional snapshot of transient UI state (scroll, search, selection) for return-to-origin restoration. */
+    public captureState?(): unknown;
+
+    /** Restores a snapshot returned by `captureState()`. */
+    public restoreState?(state: unknown): void;
+
     public closed(): void {
         this.tip.hide();
+        releaseCellLabels(this.root);
         window.clearTimeout(this.noteTimer);
     }
 

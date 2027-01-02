@@ -34,9 +34,10 @@ function separate(body: LivingEntity, nx: number, ny: number, distance: number, 
 /** The normal points from the first body to the second. A wall can prevent one from yielding. */
 function splitOverlap(first: LivingEntity, second: LivingEntity, nx: number, ny: number, depth: number, a: number, b: number) {
     const share = depth / (a + b);
-    const blocked = separate(first, -nx, -ny, share * a);
-    const rest = separate(second, nx, ny, b ? share * b + blocked : 0);
-    if (a && rest) separate(first, -nx, -ny, rest);
+    let firstBlocked = separate(first, -nx, -ny, share * a);
+    const rest = separate(second, nx, ny, b ? share * b + firstBlocked : 0);
+    if (a && rest) firstBlocked += separate(first, -nx, -ny, rest);
+    return { firstBlocked: firstBlocked > SEPARATION_EPSILON, secondBlocked: rest > SEPARATION_EPSILON };
 }
 
 /** Two bodies part at once, each by its share. Returns the direction from the first to the second if they overlapped. */
@@ -47,8 +48,8 @@ export function shedOverlap(first: LivingEntity, second: LivingEntity, a: number
     const depth = first.physicsData.values.size + second.physicsData.values.size - distance;
     if (depth <= 0) return;
     const nx = distance ? dx / distance : 1, ny = distance ? dy / distance : 0;
-    splitOverlap(first, second, nx, ny, depth, a, b);
-    return { nx, ny };
+    const sep = splitOverlap(first, second, nx, ny, depth, a, b);
+    return { nx, ny, ...sep };
 }
 
 /** Redirect only this step. The next step still aims down the advertised lane. */
@@ -65,12 +66,21 @@ function pass(mob: Mob, nx: number, ny: number) {
 
 /** Don't walk back into the space just recovered. Two mobs travelling together can keep going. */
 function yieldStep(mob: Mob, nx: number, ny: number, other: number) {
+    if (mob.kind === "boulder") return;
     const v = mob.velocity;
     // Converging swarm members each yield half, so they can still advance as a group.
-    const closing = (v.x * nx + v.y * ny - Math.max(0, other)) * (mob.inSwarm ? .5 : 1);
-    if (closing > 0 && mob.kind !== "boulder") {
-        v.x -= nx * closing;
-        v.y -= ny * closing;
+    const closing = ((v.x + mob.contactKbX) * nx + (v.y + mob.contactKbY) * ny - Math.max(0, other)) * (mob.inSwarm ? .5 : 1);
+    if (closing <= 0) return;
+    const kbIn = Math.max(0, mob.contactKbX * nx + mob.contactKbY * ny);
+    const dropKb = Math.min(kbIn, closing);
+    if (dropKb > 0) {
+        mob.contactKbX -= nx * dropKb;
+        mob.contactKbY -= ny * dropKb;
+    }
+    const dropV = closing - dropKb;
+    if (dropV > 0) {
+        v.x -= nx * dropV;
+        v.y -= ny * dropV;
     }
 }
 
@@ -90,8 +100,10 @@ export function resolveMobContact(first: Mob, second: Mob) {
     }
     if (a && first.charging) pass(first, nx, ny);
     if (b && second.charging) pass(second, -nx, -ny);
-    if (a) yieldStep(first, nx, ny, second.velocity.x * nx + second.velocity.y * ny);
-    if (b) yieldStep(second, -nx, -ny, -first.velocity.x * nx - first.velocity.y * ny);
+    const firstAlong = (first.velocity.x + first.contactKbX) * nx + (first.velocity.y + first.contactKbY) * ny;
+    const secondAlong = (second.velocity.x + second.contactKbX) * nx + (second.velocity.y + second.contactKbY) * ny;
+    if (a) yieldStep(first, nx, ny, secondAlong);
+    if (b) yieldStep(second, -nx, -ny, -firstAlong);
     // At rest a minimum step on tiny overlaps would keep jostling a packed swarm.
     if (depth > 2 + 1e-7) {
         const fraction = first.clearingCharge || second.clearingCharge ? .8 : .25;
@@ -99,19 +111,70 @@ export function resolveMobContact(first: Mob, second: Mob) {
     }
 }
 
+/** Cancel inward driving velocity first, routing any remaining rebound into the fast-decaying contact channel. */
+function applyHullImpulse(body: LivingEntity, nx: number, ny: number, impulse: number) {
+    if (impulse <= 0) return;
+    const v = body.velocity;
+    const vn = v.x * nx + v.y * ny;
+    const cancel = vn < 0 ? Math.min(-vn, impulse) : 0;
+    if (cancel > 0) {
+        v.x += nx * cancel;
+        v.y += ny * cancel;
+    }
+    const kb = impulse - cancel;
+    if (kb > 0) body.addContactKnockback(nx * kb, ny * kb);
+}
+
 export function resolveHullContact(tank: LivingEntity, mob: HullTarget) {
     if (!tank.hash || !mob.hash || tank.deletionAnimation || mob.deletionAnimation) return;
     if (!mob.physicsData.values.pushFactor) return; // Sandstorm and Antlion
+    const f = tank.physicsData.values.absorbtionFactor;
+    const R = tank.physicsData.values.size, T = f / R ** 2;
     const give = "orders" in mob && mob.orders ? 0 : mob.hullAbsorption / catalog.contact.give;
-    resolveContact(tank, mob, tank.physicsData.values.absorbtionFactor, give / mob.physicsData.values.size ** 2, "hull");
+    const O = give / mob.physicsData.values.size ** 2;
+    if (!T && !O) return;
+    const p = tank.positionData.values, q = mob.positionData.values;
+    const dx = p.x - q.x, dy = p.y - q.y, distance = Math.sqrt(dx * dx + dy * dy);
+    const depth = R + mob.physicsData.values.size - distance;
+    if (depth <= 0) return;
+    const nx = distance ? dx / distance : -1, ny = distance ? dy / distance : 0;
+    let a = T / (T + O), b = 1 - a;
+    const sep = splitOverlap(tank, mob, -nx, -ny, depth, a, b);
+    const tankFree = a > 0 && !sep.firstBlocked;
+    const mobFree = b > 0 && !sep.secondBlocked;
+    if (!tankFree && !mobFree) return;
+    if (!mobFree) { a = 1; b = 0; }
+    else if (!tankFree) { a = 0; b = 1; }
+    const vx = tank.velocity.x + tank.contactKbX, vy = tank.velocity.y + tank.contactKbY;
+    const wx = mob.velocity.x + mob.contactKbX, wy = mob.velocity.y + mob.contactKbY;
+    const normal = (wx - vx) * nx + (wy - vy) * ny;
+    const closing = Math.max(0, normal);
+    const { restitution, kick } = catalog.contact;
+    const opening = distance > 0 ? kick * (a * f + b) : 0;
+    const impulse = Math.max(0, normal + closing * restitution + opening);
+    if (impulse <= 0) return;
+    if (a > 0) applyHullImpulse(tank, nx, ny, impulse * a);
+    if (O > 0 && b > 0) {
+        const mobImpulse = impulse * b;
+        // Dummies never yield. A rolling body carries the impulse in its own motion instead of contact knockback.
+        const m = mob as Mob;
+        if (m.onHullPush) {
+            m.velocity.x -= nx * mobImpulse;
+            m.velocity.y -= ny * mobImpulse;
+            m.onHullPush(-nx, -ny, mobImpulse);
+        } else {
+            m.addContactKnockback(-nx * mobImpulse, -ny * mobImpulse);
+        }
+    }
 }
 
 /** A bolt tests its flight segment after moving. Use the incoming side for its single hit. */
 export function resolveRoundContact(tank: TankBody, round: Mob, from?: { x: number; y: number }) {
     const mass = (catalog.roundContact.mass * round.physicsData.values.size) ** 2;
-    // applyPhysics replaces the tank's previous velocity with this tick's stride.
-    const velocity = tank.dash?.running ? tank.dash.stride : tank.velocity;
-    resolveContact(tank, round, tank.externalKnockbackFactor, 1 / mass, from || round.isSingleHit ? "single" : "round", velocity, from);
+    const stride = tank.dashStride;
+    const vx = stride ? stride.x : tank.velocity.x + tank.contactKbX;
+    const vy = stride ? stride.y : tank.velocity.y + tank.contactKbY;
+    resolveRound(tank, round, tank.externalKnockbackFactor, 1 / mass, from || round.isSingleHit ? "single" : "round", vx, vy, from);
 }
 
 /** A plate passes the impulse to its owner. A surviving payload remains armed. */
@@ -119,52 +182,48 @@ export function resolvePlateRebound(hit: RoundRebound) {
     const { tank, round } = hit;
     if (!tank.hash || !round.hash || tank.deletionAnimation || round.deletionAnimation) return;
     const mass = (catalog.roundContact.mass * round.physicsData.values.size) ** 2;
-    const velocity = tank.dash?.running ? tank.dash.stride : tank.velocity;
-    resolveContact(tank, round, tank.externalKnockbackFactor, 1 / mass, "round", velocity, undefined, hit);
+    const stride = tank.dashStride;
+    const vx = stride ? stride.x : tank.velocity.x + tank.contactKbX;
+    const vy = stride ? stride.y : tank.velocity.y + tank.contactKbY;
+    resolveRound(tank, round, tank.externalKnockbackFactor, 1 / mass, "round", vx, vy, undefined, hit);
 }
 
 /** Inverse masses divide both the overlap and the rebound. The normal points towards the tank. */
-function resolveContact(tank: LivingEntity, other: HullTarget, f: number, O: number, kind: "hull" | "round" | "single",
-    v: { x: number; y: number } = tank.velocity, q: { x: number; y: number } = other.positionData.values, plate?: RoundRebound) {
+function resolveRound(tank: LivingEntity, round: Mob, f: number, O: number, kind: "round" | "single",
+    vx: number, vy: number, q: { x: number; y: number } = round.positionData.values, plate?: RoundRebound) {
     const R = tank.physicsData.values.size, T = f / R ** 2;
     if (!T && !O) return;
     const p = tank.positionData.values;
-    const { x, y } = p, dx = x - q.x, dy = y - q.y, distance = Math.sqrt(dx * dx + dy * dy);
+    const dx = p.x - q.x, dy = p.y - q.y, distance = Math.sqrt(dx * dx + dy * dy);
     const nx = plate ? -plate.nx : distance ? dx / distance : -1, ny = plate ? -plate.ny : distance ? dy / distance : 0;
-    const depth = plate ? plate.separation - dx*nx - dy*ny : R + other.physicsData.values.size - distance;
-    if (kind === "hull" && depth <= 0) return;
+    const depth = plate ? plate.separation - dx * nx - dy * ny : R + round.physicsData.values.size - distance;
     let a = T / (T + O), b = 1 - a;
-    const w = other.velocity;
-    const normal = (w.x - v.x) * nx + (w.y - v.y) * ny;
-    const closing = Math.max(0, normal);
-    if (kind !== "single") {
-        if (plate && depth > 0) splitOverlap(tank, other, -nx, -ny, depth, a, b);
-        const separated = plate ? depth > 0 : shedOverlap(tank, other, a, b);
-        if (separated && (p.x - x) * nx + (p.y - y) * ny < depth * a - SEPARATION_EPSILON) {
-            f = a = 0;
-            b = 1;
-        }
-        const rebound = 2 * closing * b;
-        if (O && rebound) {
-            // Dummies never yield. A rolling body carries the impulse in its own motion instead of pushX/Y.
-            const mob = other as Mob;
-            if (kind === "hull") {
-                mob.drag(-nx * rebound, -ny * rebound, !mob.onHullPush);
-                mob.onHullPush?.(-nx, -ny, rebound);
-            } else if (mob.kind === "mine" || mob.isDrone()) mob.drag(-nx * rebound, -ny * rebound);
-            else {
-                const wx = w.x - nx * rebound, wy = w.y - ny * rebound;
-                const stopped = Math.hypot(wx, wy) <= SEPARATION_EPSILON;
-                const x = stopped ? -nx : wx, y = stopped ? -ny : wy;
-                mob.deflect(Math.atan2(w.x * y - w.y * x, w.x * x + w.y * y));
-                // deflect rotates w in place at its original speed. Only the difference decays.
-                mob.drag(wx - w.x, wy - w.y);
-            }
+    const w = round.velocity;
+    const normal = (w.x + round.contactKbX - vx) * nx + (w.y + round.contactKbY - vy) * ny;
+    if (kind !== "single" && depth > 0) {
+        const sep = splitOverlap(tank, round, -nx, -ny, depth, a, b);
+        const tankFree = a > 0 && !sep.firstBlocked;
+        const roundFree = b > 0 && !sep.secondBlocked;
+        if (!tankFree && !roundFree) return;
+        if (!tankFree) { a = 0; b = 1; }
+        else if (!roundFree) { a = 1; b = 0; }
+    }
+    const { restitution, kick } = catalog.roundContact;
+    const opening = distance > 0 ? kick * (a * f + b) : 0;
+    const impulse = Math.max(0, normal + Math.max(0, normal) * restitution + opening);
+    const rebound = impulse * b;
+    if (kind !== "single" && O && rebound) {
+        if (round.kind === "mine" || round.isDrone()) round.drag(-nx * rebound, -ny * rebound);
+        else {
+            const wx = w.x - nx * rebound, wy = w.y - ny * rebound;
+            const stopped = Math.hypot(wx, wy) <= SEPARATION_EPSILON;
+            const rx = stopped ? -nx : wx, ry = stopped ? -ny : wy;
+            round.deflect(Math.atan2(w.x * ry - w.y * rx, w.x * rx + w.y * ry));
+            // deflect rotates w in place at its original speed. Only the difference decays.
+            round.drag(wx - w.x, wy - w.y);
         }
     }
-    const push = 2 * closing * a + (distance > 0 && normal >= 0 ? catalog.contact.kick * f : 0);
-    tank.velocity.x += nx * push;
-    tank.velocity.y += ny * push;
+    applyHullImpulse(tank, nx, ny, impulse * a);
 }
 
 /** A stationary plate with two usable faces. Keep the arrival side even for a dash across the whole plate. */
@@ -188,9 +247,7 @@ export function resolveCableContact(body: LivingEntity, nx: number, ny: number, 
         body.positionData.y = y;
         return false;
     }
-    const v = body.velocity, closing = Math.min(0, v.x * nx + v.y * ny);
-    v.x -= nx * closing;
-    v.y -= ny * closing;
+    body.cancelInwardVelocity(nx, ny);
     return true;
 }
 
@@ -206,35 +263,52 @@ export function resolveShieldContact(shield: ShieldEntity, body: LivingEntity) {
 }
 
 function push(tank: LivingEntity, mob: LivingEntity, b: number, nx: number, ny: number, depth: number) {
-    const p = tank.positionData.values, q = mob.positionData.values, v = tank.velocity, w = mob.velocity;
+    const p = tank.positionData.values, q = mob.positionData.values;
     let a = tank.physicsData.values.absorbtionFactor;
+    const vTotX = tank.velocity.x + tank.contactKbX, vTotY = tank.velocity.y + tank.contactKbY;
+    const wTotX = mob.velocity.x + mob.contactKbX, wTotY = mob.velocity.y + mob.contactKbY;
     // A tank pinned against the shore cannot yield along this normal. Let the attacker
     // give way instead: resolving two oblique pushes in order would slide it sideways.
-    if (b && v.x * nx + v.y * ny <= 0 && w.x * nx + w.y * ny < 0) {
+    if (b && vTotX * nx + vTotY * ny <= 0 && wTotX * nx + wTotY * ny < 0) {
         const wall = tank.game.arena.shores?.contact(p.x, p.y, tank.physicsData.values.size);
         if (wall && wall.nx * nx + wall.ny * ny > 0) a = 0;
     }
     if (a + b === 0) return;
-    if (depth > 0) splitOverlap(tank, mob, nx, ny, depth, a, b);
-    const closing = (v.x - w.x) * nx + (v.y - w.y) * ny;
+    let tankFree = a > 0, mobFree = b > 0;
+    if (depth > 0) {
+        const sep = splitOverlap(tank, mob, nx, ny, depth, a, b);
+        if (sep.firstBlocked) tankFree = false;
+        if (sep.secondBlocked) mobFree = false;
+    }
+    if (!tankFree && !mobFree) return;
+    if (!tankFree) a = 0;
+    else if (!mobFree) b = 0;
+    const closing = (vTotX - wTotX) * nx + (vTotY - wTotY) * ny;
     if (closing > 0) {
         const impulse = closing / (a + b);
-        v.x -= nx * impulse * a;
-        v.y -= ny * impulse * a;
-        w.x += nx * impulse * b;
-        w.y += ny * impulse * b;
+        const isBoulder = "onHullPush" in mob && !!(mob as Mob).onHullPush;
+        const applyPartner = (amount: number) => {
+            if (isBoulder) {
+                mob.velocity.x += nx * amount;
+                mob.velocity.y += ny * amount;
+            } else if (mob.entityTags & EntityTags.isTank) {
+                applyHullImpulse(mob, nx, ny, amount);
+            } else {
+                mob.addContactKnockback(nx * amount, ny * amount);
+            }
+        };
+        if (a > 0) applyHullImpulse(tank, -nx, -ny, impulse * a);
+        if (b > 0) applyPartner(impulse * b);
         // A wall can stop either body from following the other. Remove that part of
         // the shared speed from its partner as well, before either of them moves.
-        const speed = v.x * nx + v.y * ny;
+        const speed = (tank.velocity.x + tank.contactKbX) * nx + (tank.velocity.y + tank.contactKbY) * ny;
         if (speed < 0 && b && resolveSolidWalls(tank, p.x, p.y, false)) {
-            const stopped = Math.max(0, v.x * nx + v.y * ny - speed);
-            w.x += nx * stopped;
-            w.y += ny * stopped;
+            const stopped = Math.max(0, (tank.velocity.x + tank.contactKbX) * nx + (tank.velocity.y + tank.contactKbY) * ny - speed);
+            if (stopped > 0) applyPartner(stopped);
         } else if (speed > 0 && a && b && resolveSolidWalls(mob, q.x, q.y, false)) {
-            const stopped = Math.max(0, speed - w.x * nx - w.y * ny);
-            v.x -= nx * stopped;
-            v.y -= ny * stopped;
+            const stopped = Math.max(0, speed - (mob.velocity.x + mob.contactKbX) * nx - (mob.velocity.y + mob.contactKbY) * ny);
+            if (stopped > 0) applyHullImpulse(tank, -nx, -ny, stopped);
         }
-        if ("onHullPush" in mob) (mob as Mob).onHullPush?.(nx, ny, impulse * b);
+        if (isBoulder) (mob as Mob).onHullPush!(nx, ny, impulse * b);
     }
 }

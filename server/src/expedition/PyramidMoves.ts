@@ -279,7 +279,7 @@ class ScarabWheel extends Formation {
             const a = at(unit);
             const b = offset(line.from, line.angle, Math.min(step * speed, line.length));
             if (!unit.clearPath(a, b) || !unit.advanceTo(b)) continue;
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 const reach = Math.max(line.width/2,unit.physicsData.size+tank.physicsData.size);
                 if (struck.has(tank)) continue;
                 const from = ramFrom(unit,tank,a,b,reach);
@@ -381,7 +381,7 @@ class BandageBind extends SuperSkill {
         const slamRadius = this.reachFor(this.spec.slamRadius);
         if (age < pullTicks) {
             const from = this.origin;
-            for (const tank of this.zone.targets) {
+            for (const tank of this.mob.foes) {
                 if (!alive(tank) || tank.isPhased()) continue;
                 const p = at(tank);
                 const d = distance(from, p);
@@ -437,7 +437,7 @@ class CoffinPull extends Move {
         }
 
         if (age < lasts) {
-            for (const tank of this.zone.targets) {
+            for (const tank of this.mob.foes) {
                 if (!alive(tank) || tank.isPhased()) continue;
                 const p = at(tank);
                 const d = distance(from, p);
@@ -449,7 +449,7 @@ class CoffinPull extends Move {
         }
 
         if (this.epic) {
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 const p = at(tank);
                 const d = distance(from, p);
                 if (d > length || (d > 1e-6 && Math.cos(toward(from, p) - this.heading) < cosHalf)) continue;
@@ -489,7 +489,7 @@ class TombDevour extends SuperSkill {
         const from = this.origin;
 
         if (age < pullTicks) {
-            for (const tank of this.zone.targets) {
+            for (const tank of this.mob.foes) {
                 if (!alive(tank) || tank.isPhased()) continue;
                 const p = at(tank);
                 const d = distance(from, p);
@@ -563,8 +563,8 @@ class SunBeam extends Move {
             beam.physicsData.size = reach;
             if (reach > 0) {
                 const line: Lane = { from, angle, length: reach, width };
-                const swept = this.sweeps[i].crossed(this.zone.targets,line);
-                for (const tank of this.zone.targets.slice()) {
+                const swept = this.sweeps[i].crossed(this.mob.foes,line);
+                for (const tank of this.mob.foes.slice()) {
                     if (!this.struck.has(tank) && (inside(line, at(tank)) || swept.has(tank)) && this.hit(tank, hit, from)) {
                         this.struck.add(tank);
                     }
@@ -639,8 +639,8 @@ class SolarCross extends SuperSkill {
             beam.physicsData.size = reach;
             if (reach > 0) {
                 const line: Lane = { from, angle, length: reach, width };
-                const swept = this.sweeps[i].crossed(this.zone.targets,line);
-                for (const tank of this.zone.targets.slice()) {
+                const swept = this.sweeps[i].crossed(this.mob.foes,line);
+                for (const tank of this.mob.foes.slice()) {
                     if (!this.struck.has(tank) && (inside(line, at(tank)) || swept.has(tank)) && this.hit(tank, hit, from)) {
                         this.struck.add(tank);
                     }
@@ -793,7 +793,7 @@ class JackalTriple extends SuperSkill {
     }
 
     private showMark(index: number): boolean {
-        if (!alive(this.prey) || !this.zone.targets.includes(this.prey)) return false;
+        if (!alive(this.prey) || !this.mob.foes.includes(this.prey)) return false;
         const { away, length, width, warn } = this.spec;
         const picked = pickAmbushSpot(
             this.mob,
@@ -971,7 +971,7 @@ class TimeDilation extends Move {
         if (age < lasts) {
             const p = this.centre;
             const r = this.radius;
-            for (const tank of this.zone.targets) {
+            for (const tank of this.mob.foes) {
                 if (!alive(tank) || tank.isPhased()) continue;
                 const q = at(tank);
                 const d = distance(p, q);
@@ -1034,7 +1034,7 @@ class HourglassCollapse extends SuperSkill {
         if (age < lasts) {
             const p = this.centre;
             const r = this.radius;
-            for (const tank of this.zone.targets) {
+            for (const tank of this.mob.foes) {
                 if (!alive(tank) || tank.isPhased()) continue;
                 const q = at(tank);
                 const d = distance(p, q);
@@ -1058,7 +1058,7 @@ class HourglassCollapse extends SuperSkill {
             return true;
         }
         if (age < lasts + outerWarn) return true;
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const q = at(tank);
             const d = distance(this.centre, q);
             if (d >= this.innerRadius && d <= this.radius) {

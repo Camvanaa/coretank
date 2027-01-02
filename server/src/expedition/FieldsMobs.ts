@@ -103,7 +103,7 @@ export class Harvester extends Mob {
     private choose() {
         const last = this.attacker;
         this.attacker = undefined;
-        const target = last && this.zone.targets.includes(last) && this.nearest(this.sightRange(catalog.harvester.range), [last]) ||
+        const target = last && this.foes.includes(last) && this.nearest(this.sightRange(catalog.harvester.range), [last]) ||
             this.aggressive && (this.seek(catalog.aggression.harvester) ?? this.spiralPursuitTarget(this.game.tick));
         if (target) {
             const way = this.free(this.aim(target));
@@ -155,7 +155,7 @@ class Snarevine extends Mob {
     private reaches(target: LivingEntity, range: number) {
         const { x, y } = this.positionData.values, to = target.positionData.values;
         if (this.moves || this.ordinary) return this.visible(target, range) && this.clearPath(this.positionData.values, to);
-        return !target.isPhased() && this.zone.targets.includes(target) && !!this.nearest(range, [target]) && !this.zone.map.walls.crosses(x, y, to.x, to.y) && !this.zone.domeGrid.between(this.positionData.values, to);
+        return !target.isPhased() && this.foes.includes(target) && !!this.nearest(range, [target]) && !this.zone.map.walls.crosses(x, y, to.x, to.y) && !this.zone.domeGrid.between(this.positionData.values, to);
     }
 
     /** One prick is enough: held against the thorns, a small tank would not survive the vine. */
@@ -202,7 +202,7 @@ class Snarevine extends Mob {
             return;
         }
         const { prey } = this;
-        if (prey.isPhased() || !this.zone.targets.includes(prey)) return this.release(this.pace(rest));
+        if (prey.isPhased() || !this.foes.includes(prey)) return this.release(this.pace(rest));
         if (!this.holding) {
             if (tick < this.due) return;
             if (!this.reaches(prey, range)) return this.release(warn);
@@ -377,6 +377,7 @@ class Boulder extends Mob {
             rawDamage: this.damagePerTick * catalog.boulder.mobs, attackerDamageBoost: 0,
             attackerSuppression: this._effects?.summary.suppression ?? 0,
             targetVulnerability: entity._effects?.summary.vulnerability ?? 0, targetDefensePoints: 0, targetForcefieldReduction: 0,
+            extraVulnerability: entity.programCurses?.bonus("melee"),
         });
         entity.receiveDamage(this, finalDamage, { preMitigationDamage });
     }

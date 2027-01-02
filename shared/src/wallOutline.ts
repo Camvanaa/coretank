@@ -102,6 +102,15 @@ export class WallOutline {
         return false;
     }
 
+    /** Candidate edges for a swept strip. A long edge can belong to several buckets. */
+    forEachEdgeInBox(x: number, y: number, reach: number, visit: (edge: WallEdge) => void): void {
+        const right = this.col(x + reach), bottom = this.row(y + reach);
+        for (let r = this.row(y - reach); r <= bottom; r++) for (let c = this.col(x - reach); c <= right; c++) {
+            const bucket = this.buckets[r * this.cols + c];
+            if (bucket) for (const edge of bucket) visit(edge);
+        }
+    }
+
     /** Whether an edge is at most this far away, on either side of it. */
     near(x: number, y: number, reach: number): boolean {
         const right = this.col(x + reach), bottom = this.row(y + reach);
@@ -157,6 +166,23 @@ export class WallOutline {
     freeWay(ax: number, ay: number, bx: number, by: number): number {
         const wall = this.entry(ax, ay, bx, by);
         return wall ? Math.hypot(wall.x - ax, wall.y - ay) / (Math.hypot(bx - ax, by - ay) || 1) : 1;
+    }
+
+    /** Fractions of a segment at terrain boundaries, including exits. Bucket duplicates are harmless. */
+    appendCrossings(x: number, y: number, dx: number, dy: number, cuts: number[]) {
+        const left = this.col(dx < 0 ? x + dx : x), right = this.col(dx < 0 ? x : x + dx);
+        const top = this.row(dy < 0 ? y + dy : y), bottom = this.row(dy < 0 ? y : y + dy);
+        for (let r = top; r <= bottom; r++) for (let c = left; c <= right; c++) {
+            const bucket = this.buckets[r * this.cols + c];
+            if (!bucket) continue;
+            for (const { ax, ay, bx, by } of bucket) {
+                const ex = bx - ax, ey = by - ay, cross = dx * ey - dy * ex;
+                if (!cross) continue;
+                const t = ((ax - x) * ey - (ay - y) * ex) / cross;
+                const u = ((ax - x) * dy - (ay - y) * dx) / cross;
+                if (t > 0 && t < 1 && u >= 0 && u <= 1) cuts.push(t);
+            }
+        }
     }
 
     /** Distance along `(cos, sin)` until leaving the current bucket when its 3×3 neighborhood is wall-free for `radius`. */

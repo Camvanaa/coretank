@@ -1,5 +1,6 @@
 import { VisualEventKind } from "../../../../../shared/src";
 import { NameFlags } from "../../../Const/Enums";
+import type { Entity } from "../../../Native/Entity";
 import { NameGroup } from "../../../Native/FieldGroups";
 import { wallsBetween } from "../../../Physics/SolidWalls";
 import { canHitInArea, isShot, livingInCircle } from "../../../coretank/abilities/area";
@@ -45,6 +46,17 @@ export class Net extends Bullet {
         this.distance += (this.distance + this.velocity.magnitude) * (range - 1);
     }
 
+    public override applyProgramLifetime(addTicks: number, setTicks: number | null): void {
+        if (this.baseAccel > 0) {
+            if (setTicks !== null) this.distance = Math.max(1, setTicks) * this.baseAccel;
+            else if (addTicks !== 0) this.distance = Math.max(this.baseAccel, this.distance + addTicks * this.baseAccel);
+        } else if (setTicks !== null) {
+            this.lifeLength = Math.max(1, setTicks);
+        } else if (addTicks !== 0) {
+            this.lifeLength = Math.max(1, addTicks);
+        }
+    }
+
     public override applyPhysics() {
         if (this.windSpeed !== 1) {
             const step = this.velocity.magnitude;
@@ -69,7 +81,10 @@ export class Net extends Bullet {
         return true;
     }
 
-    public override onSolidWallContact() { this.open(); }
+    public override onSolidWallContact(_team?: Entity | null, nx = 0, ny = 0) {
+        if (this.tryProgramBounce(nx, ny)) return;
+        this.open();
+    }
 
     public override tick(tick: number) {
         super.tick(tick);

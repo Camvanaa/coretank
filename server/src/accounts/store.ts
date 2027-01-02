@@ -57,17 +57,56 @@ import { parseWorldEvent, sanitizeAnnounceName, type WorldBusEvent } from "./wor
 import { craftRoll, warpRoll } from "../secureRandom";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import type { Account, BestiaryEntry, CoreUnit, CraftSummary, OwnedDraft, Session, SquadMember, WeaponInstance } from "../../../shared/src/account";
+import type {
+    Account,
+    BestiaryEntry,
+    CircuitInstance,
+    CircuitStack,
+    CoreUnit,
+    CraftSummary,
+    EtchBatchSkipCounts,
+    EtchHistoryEntry,
+    InscribeResultItem,
+    InscribeSummary,
+    OwnedDraft,
+    OwnedEtchedBarrel,
+    Session,
+    SquadMember,
+    WeaponInstance,
+} from "../../../shared/src/account";
 import type { CompactLoadout } from "../../../shared/src/loadout/schema";
 import { EXPEDITION, parentZone, pool, type BossKind, type Species } from "../../../shared/src/catalog/expedition";
-import { CHAPTERS, TEXT_COLLECTION_POINTS } from "../../../shared/src/catalog/story";
+import { CHAPTERS, TEXT_COLLECTION_POINTS, type ChapterId } from "../../../shared/src/catalog/story";
 import { currentStep, storyPoints, textId, textPoint, textReward, zoneOpen, zoneTextsComplete, type StoryProgress, type StorySteps } from "../../../shared/src/story";
 import { checkpointsOf } from "../../../shared/src/zoneMap";
 import type { ZoneId } from "../../../shared/src/layeredMap";
+import type { SpiralRanks } from "../../../shared/src/spiral";
 import { CodecError, decodeCompactLoadout } from "../../../shared/src/loadout/codec";
 import { refillWeapons } from "../../../shared/src/loadout/match";
 import { angularDistanceDeg } from "../../../shared/src/loadout/geometry";
-import { maxAimDeviationDeg, validateOwned } from "../../../shared/src/loadout/validate";
+import {
+    ETCHED_MAX_PROGRAM_LENGTH,
+    isInscribableWeapon,
+    maxAimDeviationDeg,
+    validateOwned,
+    validateProgramEntry,
+} from "../../../shared/src/loadout/validate";
+import { programFP } from "../../../shared/src/program/cost";
+import {
+    ETCH_DISMANTLE_ALLOY,
+    ETCH_ESSENCE_COST,
+    ETCH_MERGE_COUNT,
+    ETCH_REFORGE_BATCH_COUNT,
+    ETCH_REFORGE_ESSENCE_COST,
+    mergeEtchedBarrel,
+    nextEtchPity,
+    normalizePendingEtchStats,
+    planEtchBatchMerge,
+    rollEtchedStats,
+    rollEtchQuality,
+    rollInscription,
+} from "../../../shared/src/program/etch";
+import type { CircuitVariant, EtchQuality, EtchedStats, ProgramEntry } from "../../../shared/src/program/types";
 
 const migrations = [
     `CREATE TABLE accounts (id TEXT PRIMARY KEY, created INTEGER NOT NULL) STRICT;
@@ -347,6 +386,70 @@ const migrations = [
      DROP TABLE temp.cp_fallback;
      DROP TABLE temp.cp_map;
      DELETE FROM passages;`,
+    // v28: Programmable barrels, inscribed circuits, limited circuit instances, etch pity & history.
+    `ALTER TABLE accounts ADD COLUMN etch_pity INTEGER NOT NULL DEFAULT 0 CHECK (etch_pity >= 0);
+     CREATE TABLE etched_barrels (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL REFERENCES accounts(id),
+        quality INTEGER NOT NULL CHECK (quality BETWEEN 1 AND 6),
+        stats TEXT NOT NULL,
+        pending_stats TEXT,
+        program TEXT NOT NULL DEFAULT '[]',
+        locked INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),
+        created INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX etched_barrels_owner ON etched_barrels(owner, quality DESC, created DESC);
+     CREATE TABLE circuits (
+        owner TEXT NOT NULL REFERENCES accounts(id),
+        kind TEXT NOT NULL,
+        rarity INTEGER NOT NULL CHECK (rarity BETWEEN 0 AND 7),
+        variant INTEGER NOT NULL DEFAULT 0 CHECK (variant BETWEEN 0 AND 4),
+        count INTEGER NOT NULL CHECK (count >= 0),
+        PRIMARY KEY (owner, kind, rarity, variant)
+     ) STRICT;
+     CREATE TABLE circuit_instances (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL REFERENCES accounts(id),
+        kind TEXT NOT NULL,
+        variant INTEGER NOT NULL DEFAULT 0 CHECK (variant BETWEEN 0 AND 4),
+        wear REAL NOT NULL,
+        stat_trak INTEGER NOT NULL DEFAULT 0 CHECK (stat_trak IN (0, 1)),
+        kills INTEGER NOT NULL DEFAULT 0 CHECK (kills >= 0),
+        barrel TEXT,
+        created INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX circuit_instances_owner ON circuit_instances(owner, created DESC);
+     CREATE INDEX circuit_instances_barrel ON circuit_instances(barrel) WHERE barrel IS NOT NULL;
+     CREATE TABLE etch_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner TEXT NOT NULL REFERENCES accounts(id),
+        action TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        time INTEGER NOT NULL
+     ) STRICT;
+     CREATE INDEX etch_history_owner_id ON etch_history(owner, id DESC);`,
+    // v29: The name a player went by and when, for the list of the best Spiral waves. The login name stays private.
+    `ALTER TABLE spiral_progress ADD COLUMN name TEXT NOT NULL DEFAULT '';
+     ALTER TABLE spiral_progress ADD COLUMN reached INTEGER NOT NULL DEFAULT 0;
+     CREATE INDEX spiral_progress_rank ON spiral_progress(best_wave DESC, reached);`,
+    // v30: Track spawned display name and active-chat flag on admitted connections for cross-zone whisper and invite lookup.
+    `ALTER TABLE admissions ADD COLUMN name TEXT NOT NULL DEFAULT '';
+     ALTER TABLE admissions ADD COLUMN playing INTEGER NOT NULL DEFAULT 0;`,
+    // v31: Chapter 7 ('guards', 6 Bosses) inserted before First Forge; preserve First Forge access without backfilling rewards.
+    `INSERT INTO story (owner, zone, steps, kills)
+     SELECT owner, 'guards', 6, 0
+     FROM (
+        SELECT owner FROM story
+        WHERE zone IN ('fields', 'wastes', 'ruins', 'stormheights', 'frozensea', 'citadel')
+          AND steps >= 5
+        GROUP BY owner
+        HAVING COUNT(*) = 6
+        UNION
+        SELECT owner FROM story
+        WHERE zone = 'firstforge' AND steps > 0
+     )
+     WHERE 1
+     ON CONFLICT(owner, zone) DO UPDATE SET steps = max(steps, 6), kills = 0;`,
 ];
 
 const unitProgress = `SELECT u.id, u.core, u.temper, u.temper_unlocked, u.owner, u.nodes,
@@ -412,14 +515,103 @@ export interface Passage {
     ability: AbilityRest;
 }
 
-/** Hydrate authoritative server wear onto weapons matching owned instances; keep regular mounts up to owned barrel count. */
-export function ownedWeapons(account: Pick<Account, "barrels" | "weaponInstances">, weapons: CompactLoadout["weapons"]) {
+const SQLITE_IN_CHUNK = 400;
+
+function parsePendingStatsCell(raw: unknown): EtchedStats[] | undefined {
+    if (raw === null || raw === undefined) return undefined;
+    return normalizePendingEtchStats(JSON.parse(String(raw)));
+}
+
+function parseUniqueIdList(raw: unknown): string[] {
+    if (!Array.isArray(raw) || raw.length === 0) throw new AccountError("badRequest");
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const v of raw) {
+        if (typeof v !== "string" || v.length === 0 || seen.has(v)) {
+            throw new AccountError("badRequest");
+        }
+        seen.add(v);
+        ids.push(v);
+    }
+    return ids;
+}
+
+const VARIANT_TO_CODE: Readonly<Record<CircuitVariant, number>> = {
+    hit: 1,
+    timer: 2,
+    expire: 3,
+    double: 4,
+};
+
+const CODE_TO_VARIANT: readonly (CircuitVariant | undefined)[] = [
+    undefined,
+    "hit",
+    "timer",
+    "expire",
+    "double",
+];
+
+function variantToCode(variant?: CircuitVariant): number {
+    return variant ? VARIANT_TO_CODE[variant] : 0;
+}
+
+function codeToVariant(code: number): CircuitVariant | undefined {
+    return CODE_TO_VARIANT[code];
+}
+
+const etchedIds = (weapons: CompactLoadout["weapons"]): string[] =>
+    weapons.flatMap((w) => w.kind === "etched" && w.instanceId ? [w.instanceId] : []);
+
+function stripHydratedWeapons(weapons: CompactLoadout["weapons"]): CompactLoadout["weapons"] {
+    return weapons.map((w) => {
+        if (w.kind === "etched") {
+            const copy = { ...w };
+            delete copy.etched;
+            delete copy.wear;
+            return copy;
+        }
+        if (w.instanceId && w.wear !== undefined) {
+            const copy = { ...w };
+            delete copy.wear;
+            return copy;
+        }
+        return w;
+    });
+}
+
+/**
+ * Hydrate authoritative server wear onto weapons matching owned inventory; keep regular mounts up to owned barrel count.
+ * A programmable barrel keeps the program that it was mounted with, as nothing checks the fire points of a living tank again.
+ */
+export function ownedWeapons(
+    account: Pick<Account, "barrels" | "weaponInstances" | "etched">,
+    weapons: CompactLoadout["weapons"],
+) {
     const remaining = account.barrels.map(b => b.count);
     const instances = new Map<string, WeaponInstance>();
     for (const inst of account.weaponInstances ?? []) instances.set(inst.id, inst);
+    const etchedMap = new Map<string, OwnedEtchedBarrel>();
+    for (const barrel of account.etched ?? []) etchedMap.set(barrel.id, barrel);
     const usedInst = new Set<string>();
+    const usedEtched = new Set<string>();
     const out: CompactLoadout["weapons"] = [];
     for (const w of weapons) {
+        if (w.kind === "etched") {
+            const barrel = w.instanceId ? etchedMap.get(w.instanceId) : undefined;
+            if (barrel && !usedEtched.has(barrel.id)) {
+                usedEtched.add(barrel.id);
+                const next: CompactLoadout["weapons"][number] = {
+                    kind: "etched",
+                    rarity: 0,
+                    instanceId: barrel.id,
+                    etched: w.etched ?? { quality: barrel.quality, stats: barrel.stats, program: barrel.program },
+                };
+                if (w.mount !== undefined) next.mount = w.mount;
+                if (w.aim !== undefined) next.aim = w.aim;
+                out.push(next);
+            }
+            continue;
+        }
         if (WEAPON_BY_ID[w.kind]?.exclusive === "case") {
             const inst = w.instanceId ? instances.get(w.instanceId) : undefined;
             if (inst && inst.kind === w.kind && !usedInst.has(inst.id)) {
@@ -437,19 +629,38 @@ export function ownedWeapons(account: Pick<Account, "barrels" | "weaponInstances
 function hydrateLoadoutWeapons(
     weapons: CompactLoadout["weapons"],
     instances: readonly WeaponInstance[] | undefined,
+    etchedBarrels?: readonly OwnedEtchedBarrel[] | undefined,
 ): CompactLoadout["weapons"] {
-    if (!instances?.length) return weapons;
     const byId = new Map<string, WeaponInstance>();
-    for (const inst of instances) byId.set(inst.id, inst);
+    for (const inst of instances ?? []) byId.set(inst.id, inst);
+    const etchedById = new Map<string, OwnedEtchedBarrel>();
+    for (const barrel of etchedBarrels ?? []) etchedById.set(barrel.id, barrel);
     return weapons.map((w) => {
-        if (!w.instanceId) return w;
-        const inst = byId.get(w.instanceId);
-        if (!inst || inst.kind !== w.kind) return w;
-        return { ...w, rarity: inst.rarity, wear: inst.wear };
+        if (w.kind === "etched") {
+            const copy = { ...w };
+            delete copy.etched;
+            delete copy.wear;
+            const barrel = copy.instanceId ? etchedById.get(copy.instanceId) : undefined;
+            if (barrel) {
+                copy.etched = { quality: barrel.quality, stats: barrel.stats, program: barrel.program };
+            }
+            return copy;
+        }
+        let next = w;
+        if (next.etched !== undefined) {
+            next = { ...next };
+            delete next.etched;
+        }
+        if (!next.instanceId) return next;
+        const inst = byId.get(next.instanceId);
+        if (!inst || inst.kind !== next.kind) return next;
+        return { ...next, rarity: inst.rarity, wear: inst.wear };
     });
 }
 
 const DAY = 86400000;
+/** Places on the list of the best Spiral waves. */
+const SPIRAL_RANKS = 50;
 export { AccountError };
 const digest = (key: string) => createHash("sha256").update(key).digest("hex");
 
@@ -486,7 +697,8 @@ export class AccountStore {
         });
         this.backfillStoryTextPoints();
         this.squads = new Squads({ db: this.db, now: this.now, transaction: (run, write) => this.transaction(run, write),
-            owner: key => this.owner(key), loadout: owner => this.activeLoadout(owner), canEnter: (owner, zone) => this.canEnter(owner, zone) });
+            owner: key => this.owner(key), loadout: owner => this.activeLoadout(owner), canEnter: (owner, zone) => this.canEnter(owner, zone),
+            level: owner => this.highestLevel(owner) });
     }
 
     close(): void {
@@ -533,7 +745,7 @@ export class AccountStore {
         this.db.prepare("UPDATE accounts SET started=1, warp_vouchers=300 WHERE id=?").run(id);
         const unit = this.addCore(id, "mars");
         for (const [kind, spec] of Object.entries(WEAPON_BY_ID)) {
-            if (spec.exclusive) continue;
+            if (spec.exclusive || kind === "etched") continue;
             this.addBarrels(id, kind, 0, 12);
             this.addBarrels(id, kind, 3, 8);
             this.addBarrels(id, kind, 4, 8);
@@ -549,8 +761,8 @@ export class AccountStore {
         });
         this.db.prepare("UPDATE accounts SET active_loadout=? WHERE id=?").run(loadoutId, id);
         const steps: StorySteps = {};
-        for (const [zone, chapter] of Object.entries(CHAPTERS)) {
-            if (chapter) this.writeSteps(id, zone as ZoneId, steps, chapter.steps.length);
+        for (const [chapterId, chapter] of Object.entries(CHAPTERS)) {
+            if (chapter) this.writeSteps(id, chapterId as ChapterId, steps, chapter.steps.length);
         }
         for (const zone of EXPEDITION.enabled) {
             if (EXPEDITION.solo.includes(zone) || parentZone(zone)) continue;
@@ -587,13 +799,76 @@ export class AccountStore {
         }));
     }
 
-    private inventory(id: string): Pick<Account, "cores" | "barrels" | "weaponInstances"> {
+    private readEtchedBarrels(owner: string, ids?: readonly string[]): OwnedEtchedBarrel[] {
+        if (ids && !ids.length) return [];
+        const rows = this.db.prepare(
+            `SELECT id, quality, stats, pending_stats, program, locked, created
+             FROM etched_barrels WHERE owner=?${ids ? ` AND id IN (${ids.map(() => "?")})` : ""} ORDER BY quality DESC, created DESC`,
+        ).all(owner, ...(ids ?? []));
+        return rows.map((r) => {
+            const barrel: OwnedEtchedBarrel = {
+                id: String(r.id),
+                quality: Number(r.quality) as EtchQuality,
+                stats: JSON.parse(String(r.stats)) as EtchedStats,
+                program: JSON.parse(String(r.program)) as ProgramEntry[],
+                locked: Boolean(r.locked),
+                createdAt: Number(r.created),
+            };
+            const pendingStats = parsePendingStatsCell(r.pending_stats);
+            if (pendingStats) barrel.pendingStats = pendingStats;
+            return barrel;
+        });
+    }
+
+    private readCircuits(owner: string): CircuitStack[] {
+        const rows = this.db.prepare(
+            `SELECT kind, rarity, variant, count FROM circuits
+             WHERE owner=? AND count>0 ORDER BY kind, rarity, variant`,
+        ).all(owner);
+        return rows.map((r) => {
+            const variant = codeToVariant(Number(r.variant));
+            return {
+                kind: String(r.kind) as WeaponId,
+                rarity: Number(r.rarity) as Rarity,
+                ...(variant !== undefined ? { variant } : {}),
+                count: Number(r.count),
+            };
+        });
+    }
+
+    private readCircuitInstances(owner: string): CircuitInstance[] {
+        const rows = this.db.prepare(
+            `SELECT id, kind, variant, wear, stat_trak, kills, barrel, created
+             FROM circuit_instances WHERE owner=? ORDER BY wear ASC, created DESC`,
+        ).all(owner);
+        return rows.map((r) => {
+            const variant = codeToVariant(Number(r.variant));
+            return {
+                id: String(r.id),
+                kind: String(r.kind) as WeaponId,
+                ...(variant !== undefined ? { variant } : {}),
+                wear: clampWear(Number(r.wear)),
+                statTrak: Boolean(r.stat_trak),
+                kills: Number(r.kills),
+                barrel: r.barrel === null || r.barrel === undefined ? null : String(r.barrel),
+                createdAt: Number(r.created),
+            };
+        });
+    }
+
+    private inventory(id: string): Pick<Account, "cores" | "barrels" | "weaponInstances" | "etched"> {
         const cores = this.db.prepare(`${unitProgress} WHERE u.owner=? ORDER BY u.rowid`)
             .all(id).map(readUnit);
         const barrels = this.db.prepare(`SELECT kind, rarity, count, pity FROM barrels
             WHERE owner=? AND count>0 ORDER BY kind, rarity`).all(id);
         const weaponInstances = this.readWeaponInstances(id);
-        return { cores, barrels: barrels as unknown as Account["barrels"], weaponInstances };
+        const etched = this.readEtchedBarrels(id);
+        return {
+            cores,
+            barrels: barrels as unknown as Account["barrels"],
+            weaponInstances,
+            ...(etched.length ? { etched } : {}),
+        };
     }
 
     private readWarpState(owner: string): WarpAccountState {
@@ -663,10 +938,13 @@ export class AccountStore {
     private snapshot(id: string): Account {
         const user = this.db.prepare("SELECT username FROM credentials WHERE owner=?").get(id);
         const row = this.db.prepare(
-            "SELECT started, alloy, alloy_sub, essence, warp_vouchers, claimed_day, active_loadout FROM accounts WHERE id=?",
+            "SELECT started, alloy, alloy_sub, essence, warp_vouchers, claimed_day, active_loadout, etch_pity FROM accounts WHERE id=?",
         ).get(id)!;
         const nextCheckIn = row.claimed_day === null ? null : (Number(row.claimed_day) + 1) * DAY;
         const inventory = this.inventory(id);
+        const circuits = this.readCircuits(id);
+        const circuitInstances = this.readCircuitInstances(id);
+        const etchPity = Number(row.etch_pity ?? 0);
         const warp = this.readWarpState(id);
         const loadouts = this.db.prepare("SELECT id,draft FROM loadouts WHERE owner=? ORDER BY rowid").all(id).map(row => {
             const rawDraft: OwnedDraft = JSON.parse(String(row.draft));
@@ -675,12 +953,16 @@ export class AccountStore {
             const draft: OwnedDraft & { talents: string[] } = {
                 ...rawDraft,
                 talents,
-                weapons: hydrateLoadoutWeapons(rawDraft.weapons, inventory.weaponInstances),
+                weapons: hydrateLoadoutWeapons(rawDraft.weapons, inventory.weaponInstances, inventory.etched),
             };
             const errors = validateOwned(draft, inventory).errors;
             return { ...draft, id: String(row.id), errors, power: unit ? powerRating(unit.level, draft.weapons) : 0 };
         });
-        return { id, pvpAlloy:this.pvpToday(id,this.now()), pvpCap:ECONOMY.pvp.dailyCap, started: Boolean(row.started), ...inventory, loadouts,
+        return { id, pvpAlloy:this.pvpToday(id,this.now()), pvpCap:ECONOMY.pvp.dailyCap, started: Boolean(row.started), ...inventory,
+            ...(etchPity > 0 ? { etchPity } : {}),
+            ...(circuits.length ? { circuits } : {}),
+            ...(circuitInstances.length ? { circuitInstances } : {}),
+            loadouts,
             activeLoadout: row.active_loadout as string | null,
             alloy: Number(row.alloy), alloySub: Number(row.alloy_sub), essence: Number(row.essence),
             warpVouchers: Number(row.warp_vouchers), warp,
@@ -749,9 +1031,35 @@ export class AccountStore {
                 if (passage.ticket !== ticket || (parent && passage.from !== parent)) return null;
                 login = this.recordLogin(owner, page, attempt);
             }
-            this.db.prepare("INSERT INTO admissions VALUES (?,?,?)").run(owner, login, service);
+            this.db.prepare("INSERT INTO admissions (owner,login,service) VALUES (?,?,?)").run(owner, login, service);
             return login;
         });
+    }
+
+    setAdmissionPlayer(login: number, name: string, playing: boolean) {
+        if (!Number.isSafeInteger(login) || login <= 0) return;
+        this.db.prepare("UPDATE admissions SET name=?, playing=? WHERE login=?").run(name, playing ? 1 : 0, login);
+    }
+
+    findOnlinePlayersByName(name: string, excludeOwner = "", excludeService = ""): { owner: string; name: string; service: string }[] {
+        if (!name) return [];
+        const rows = excludeService
+            ? this.db.prepare("SELECT owner, name, service FROM admissions WHERE playing=1 AND name=? AND owner!=? AND service!=?").all(name, excludeOwner, excludeService)
+            : this.db.prepare("SELECT owner, name, service FROM admissions WHERE playing=1 AND name=? AND owner!=?").all(name, excludeOwner);
+        return rows.map(r => ({ owner: String(r.owner), name: String(r.name), service: String(r.service) }));
+    }
+
+    findOnlinePlayerByOwner(owner: string): { owner: string; name: string; service: string } | undefined {
+        if (!owner) return undefined;
+        const r = this.db.prepare("SELECT owner, name, service FROM admissions WHERE owner=? AND playing=1").get(owner);
+        return r ? { owner: String(r.owner), name: String(r.name), service: String(r.service) } : undefined;
+    }
+
+    listOnlinePlayers(excludeOwner = "", excludeService = ""): { owner: string; name: string; service: string }[] {
+        const rows = excludeService
+            ? this.db.prepare("SELECT owner, name, service FROM admissions WHERE playing=1 AND name!='' AND owner!=? AND service!=?").all(excludeOwner, excludeService)
+            : this.db.prepare("SELECT owner, name, service FROM admissions WHERE playing=1 AND name!='' AND owner!=?").all(excludeOwner);
+        return rows.map(r => ({ owner: String(r.owner), name: String(r.name), service: String(r.service) }));
     }
 
     release(login: number) {
@@ -835,9 +1143,9 @@ export class AccountStore {
     private chapters(owner: string) {
         const steps: StorySteps = {}, kills: StoryProgress["kills"] = {};
         for (const row of this.db.prepare("SELECT zone, steps, kills FROM story WHERE owner=?").all(owner)) {
-            const zone = row.zone as ZoneId;
-            steps[zone] = Number(row.steps);
-            kills[zone] = Number(row.kills);
+            const chapter = row.zone as ChapterId;
+            steps[chapter] = Number(row.steps);
+            kills[chapter] = Number(row.kills);
         }
         return { steps, kills };
     }
@@ -884,19 +1192,19 @@ export class AccountStore {
         }, false);
     }
 
-    private writeSteps(owner: string, zone: ZoneId, steps: StorySteps, done: number) {
-        steps[zone] = done;
+    private writeSteps(owner: string, chapter: ChapterId, steps: StorySteps, done: number) {
+        steps[chapter] = done;
         this.db.prepare(`INSERT INTO story (owner,zone,steps) VALUES (?,?,?)
-            ON CONFLICT(owner,zone) DO UPDATE SET steps=excluded.steps, kills=0`).run(owner, zone, done);
+            ON CONFLICT(owner,zone) DO UPDATE SET steps=excluded.steps, kills=0`).run(owner, chapter, done);
         this.syncStoryPoints(owner, steps);
     }
 
-    setStorySteps(owner: string, zone: ZoneId, done: number) {
-        const chapter = CHAPTERS[zone];
-        if (!chapter || !Number.isInteger(done) || done < 0 || done > chapter.steps.length) throw new AccountError("badRequest");
+    setStorySteps(owner: string, chapter: ChapterId, done: number) {
+        const entry = CHAPTERS[chapter];
+        if (!entry || !Number.isInteger(done) || done < 0 || done > entry.steps.length) throw new AccountError("badRequest");
         return this.transaction(() => {
             const { steps } = this.chapters(owner);
-            this.writeSteps(owner, zone, steps, done);
+            this.writeSteps(owner, chapter, steps, done);
             return steps;
         });
     }
@@ -907,15 +1215,15 @@ export class AccountStore {
         return exists ? this.award(unit, reward.xp) : 0;
     }
 
-    completeStep(owner: string, unit: string, zone: ZoneId, expected: number) {
+    completeStep(owner: string, unit: string, chapter: ChapterId, expected: number) {
         return this.transaction(() => {
-            const { steps, kills } = this.chapters(owner), step = currentStep(zone, steps);
-            if (!step || (steps[zone] ?? 0) !== expected) {
-                return { applied: false, steps, kills: kills[zone] ?? 0, rewarded: false, xp: 0 };
+            const { steps, kills } = this.chapters(owner), step = currentStep(chapter, steps);
+            if (!step || (steps[chapter] ?? 0) !== expected) {
+                return { applied: false, steps, kills: kills[chapter] ?? 0, rewarded: false, xp: 0 };
             }
-            this.writeSteps(owner, zone, steps, expected + 1);
+            this.writeSteps(owner, chapter, steps, expected + 1);
             // An administrator can rewind a chapter, but cannot claim the same reward again.
-            const ref = `${zone}:${expected + 1}`;
+            const ref = `${chapter}:${expected + 1}`;
             const paid = this.db.prepare("SELECT 1 FROM alloy_ledger WHERE owner=? AND reason='story' AND reference=?").get(owner, ref);
             const xp = paid ? 0 : this.storyReward(owner, unit, "story", ref, step);
             return { applied: true, steps, kills: 0, rewarded: !paid, xp };
@@ -973,13 +1281,23 @@ export class AccountStore {
             ? (this.db.prepare(`SELECT kind, rarity, count FROM barrels WHERE owner=? AND kind IN (${kinds.map(() => "?")})`)
                 .all(owner, ...kinds) as unknown as Account["barrels"])
             : [];
-        const weaponInstances = draft.weapons.some(w => !!w.instanceId) ? this.readWeaponInstances(owner) : [];
-        if (!unit || validateOwned(draft, { cores: [readUnit(unit)], barrels, weaponInstances }).errors.length) return;
-        const hydrated = hydrateLoadoutWeapons(draft.weapons, weaponInstances);
+        const weaponInstances = draft.weapons.some(w => !!w.instanceId && w.kind !== "etched") ? this.readWeaponInstances(owner) : [];
+        const etched = this.readEtchedBarrels(owner, etchedIds(draft.weapons));
+        const hydrated = hydrateLoadoutWeapons(draft.weapons, weaponInstances, etched);
+        if (!unit || validateOwned({ ...draft, weapons: hydrated }, { cores: [readUnit(unit)], barrels, weaponInstances, etched }).errors.length) return;
         const weapons = hydrated.map(({ kind, rarity, mount, aim, wear }) => ({
             kind, rarity, mount, aim, ...(wear !== undefined ? { wear } : {}),
         }));
         return { core: draft.core, level: Number(unit.level), weapons };
+    }
+
+    /** Highest core level of an account, matching `unitProgress` (1 before any core is owned). */
+    private highestLevel(owner: string): number {
+        const row = this.db.prepare(
+            `SELECT coalesce(max(CASE WHEN u.level = ${DEFAULT_TANK_LEVEL} THEN a.shared_level ELSE u.level END), 1) AS level
+             FROM core_units u JOIN accounts a ON a.id=u.owner WHERE u.owner=?`,
+        ).get(owner);
+        return Number(row?.level ?? 1);
     }
 
     chooseLoadout(key: string, id: string | null): Account {
@@ -1177,7 +1495,7 @@ export class AccountStore {
             return { error: firstErr ?? { code: "INVALID_LOADOUT_SHAPE" as const, params: {} } };
         }
         const { name, core, power, talents } = saved;
-        const weapons = hydrateLoadoutWeapons(saved.weapons, account.weaponInstances);
+        const weapons = hydrateLoadoutWeapons(saved.weapons, account.weaponInstances, account.etched);
         return { build: { name, core, weapons, power, ownedId: id, unitId: unit.id,
             level: combatLevel(unit.level), temper: unit.temper ?? 0, talents } };
     }
@@ -1369,7 +1687,10 @@ export class AccountStore {
                 const base = Array.isArray(draft.talents) ? draft.talents : unit.talents;
                 const next = computeNext(base);
                 if (inUse === loadoutId && action !== "buy") {
-                    this.checkLiveTalentConstraints(draft, unit, next);
+                    const hydratedDraft = draft.weapons.some(w => w.kind === "etched")
+                        ? { ...draft, weapons: hydrateLoadoutWeapons(draft.weapons, undefined, this.readEtchedBarrels(owner, etchedIds(draft.weapons))) }
+                        : draft;
+                    this.checkLiveTalentConstraints(hydratedDraft, unit, next);
                 }
                 const updated: OwnedDraft = { ...draft, talents: next };
                 this.db.prepare("UPDATE loadouts SET draft=? WHERE owner=? AND id=?").run(JSON.stringify(updated), owner, loadoutId);
@@ -1383,7 +1704,10 @@ export class AccountStore {
                 if (!row) throw new AccountError("item");
                 const draft: OwnedDraft = JSON.parse(String(row.draft));
                 if (draft.unit === id) {
-                    this.checkLiveTalentConstraints(draft, unit, next);
+                    const hydratedDraft = draft.weapons.some(w => w.kind === "etched")
+                        ? { ...draft, weapons: hydrateLoadoutWeapons(draft.weapons, undefined, this.readEtchedBarrels(owner, etchedIds(draft.weapons))) }
+                        : draft;
+                    this.checkLiveTalentConstraints(hydratedDraft, unit, next);
                 }
             }
             this.db.prepare("UPDATE core_units SET nodes=? WHERE id=?").run(JSON.stringify(next), id);
@@ -1474,6 +1798,7 @@ export class AccountStore {
             for (const item of items) {
                 if (item.type === "barrel") {
                     if (
+                        item.kind === "etched" ||
                         !Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, item.kind) ||
                         !Number.isInteger(item.rarity) || item.rarity < 0 || item.rarity > 7 ||
                         !Number.isSafeInteger(item.count) || item.count <= 0
@@ -1614,6 +1939,24 @@ export class AccountStore {
         }, false);
     }
 
+    /** The best waves of all accounts, and the place of the one that asks. */
+    spiralRanks(key: string): SpiralRanks {
+        const owner = this.owner(key);
+        return this.transaction(() => {
+            const rows = this.db.prepare(`SELECT owner, name, best_wave FROM spiral_progress WHERE best_wave > 0
+                ORDER BY best_wave DESC, reached, rowid LIMIT ?`).all(SPIRAL_RANKS);
+            const total = Number(this.db.prepare("SELECT count(*) AS n FROM spiral_progress WHERE best_wave > 0").get()!.n);
+            const mine = this.db.prepare(`SELECT best_wave, 1 + (SELECT count(*) FROM spiral_progress o WHERE o.best_wave > p.best_wave
+                OR o.best_wave = p.best_wave AND (o.reached < p.reached OR o.reached = p.reached AND o.rowid < p.rowid)) AS rank
+                FROM spiral_progress p WHERE owner=? AND best_wave > 0`).get(owner);
+            return {
+                rows: rows.map((row, i) => ({ rank: i + 1, name: String(row.name), wave: Number(row.best_wave), self: row.owner === owner })),
+                own: mine ? { rank: Number(mine.rank), wave: Number(mine.best_wave) } : null,
+                total,
+            };
+        }, false);
+    }
+
     /** Owners that already have a committed wave-clear claim for `(runId, wave)`. */
     spiralWaveClaimedOwners(runId: string, wave: number): Set<string> {
         const out = new Set<string>();
@@ -1633,7 +1976,7 @@ export class AccountStore {
     recordSpiralWaveClear(
         runId: string,
         wave: number,
-        grants: readonly { owner: string; loot: readonly { kind: string; rarity: number; count: number }[] }[]
+        grants: readonly { owner: string; name?: string; loot: readonly { kind: string; rarity: number; count: number }[] }[]
     ): Map<string, { applied: boolean; best: number }> {
         if (!runId || !Number.isSafeInteger(wave) || wave <= 0) throw new AccountError("badRequest");
         const out = new Map<string, { applied: boolean; best: number }>();
@@ -1646,11 +1989,14 @@ export class AccountStore {
             }
             const claim = this.db.prepare("INSERT OR IGNORE INTO spiral_claims (run_id, wave, owner, claimed_at) VALUES (?, ?, ?, ?)");
             const saveBest = this.db.prepare(
-                "INSERT INTO spiral_progress (owner, best_wave) VALUES (?, ?) ON CONFLICT(owner) DO UPDATE SET best_wave = max(best_wave, excluded.best_wave)"
+                `INSERT INTO spiral_progress (owner, best_wave, name, reached) VALUES (?, ?, ?, ?) ON CONFLICT(owner) DO UPDATE SET
+                    reached = CASE WHEN excluded.best_wave > best_wave THEN excluded.reached ELSE reached END,
+                    name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE name END,
+                    best_wave = max(best_wave, excluded.best_wave)`
             );
             const readBest = this.db.prepare("SELECT best_wave FROM spiral_progress WHERE owner=?");
             const seen = new Set<string>();
-            for (const { owner, loot } of grants) {
+            for (const { owner, name = "", loot } of grants) {
                 if (!owner || seen.has(owner)) continue;
                 seen.add(owner);
                 const applied = !!claim.run(runId, wave, owner, now).changes;
@@ -1662,7 +2008,7 @@ export class AccountStore {
                         }
                         this.addBarrels(owner, item.kind, item.rarity, item.count);
                     }
-                    saveBest.run(owner, wave);
+                    saveBest.run(owner, wave, name, now);
                 }
                 const row = readBest.get(owner);
                 out.set(owner, { applied, best: row ? Number(row.best_wave) : 0 });
@@ -1672,7 +2018,7 @@ export class AccountStore {
     }
 
     private addBarrels(id: string, kind: string, rarity: number, count: number): void {
-        if (!Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, kind)) throw new AccountError("item");
+        if (kind === "etched" || !Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, kind)) throw new AccountError("item");
         this.db.prepare(`INSERT INTO barrels (owner,kind,rarity,count) VALUES (?,?,?,?)
             ON CONFLICT(owner,kind,rarity) DO UPDATE SET count=count+excluded.count`).run(id, kind, rarity, count);
     }
@@ -1708,13 +2054,17 @@ export class AccountStore {
             if (unit !== null && (typeof unit !== "string" || !/^[0-9a-f]{32}$/.test(unit))) throw new AccountError("item");
             const hasExplicitTalents = "talents" in raw && raw.talents !== undefined;
             if (hasExplicitTalents && !Array.isArray(raw.talents)) throw new AccountError("item");
-            // Only pass CompactLoadout fields into the wire decoder (strip unit/id and redundant client wear on instances).
+            // Only pass CompactLoadout fields into the wire decoder (strip client-supplied etched and redundant instance wear).
             const wireWeapons = Array.isArray(raw.weapons)
                 ? raw.weapons.map((w) => {
-                      if (!w || typeof w !== "object" || !("instanceId" in w) || !w.instanceId) return w;
-                      const copy = { ...w };
-                      delete copy.wear;
-                      return copy;
+                      if (!w || typeof w !== "object" || Array.isArray(w)) return w;
+                      if ("etched" in w || (w.instanceId && "wear" in w)) {
+                          const copy = { ...w };
+                          delete copy.etched;
+                          if (copy.instanceId) delete copy.wear;
+                          return copy;
+                      }
+                      return w;
                   })
                 : raw.weapons;
             let decoded: CompactLoadout;
@@ -1734,6 +2084,12 @@ export class AccountStore {
                 throw new AccountError("item");
             }
             const account = this.snapshot(owner);
+            const ownedEtchedIds = new Set((account.etched ?? []).map((b) => b.id));
+            for (const w of decoded.weapons) {
+                if (w.kind === "etched" && (!w.instanceId || !ownedEtchedIds.has(w.instanceId))) {
+                    throw new AccountError("item");
+                }
+            }
             const existing = id !== undefined ? account.loadouts.find(l => l.id === id) : undefined;
             const unitObj = account.cores.find(u => u.id === unit && u.core === decoded.core);
             let talents: string[];
@@ -1750,9 +2106,14 @@ export class AccountStore {
             } else {
                 talents = [...(unitObj?.talents ?? [])];
             }
-            const draft: OwnedDraft = { unit, name: decoded.name, core: decoded.core, weapons: decoded.weapons, talents };
+            const storedWeapons = stripHydratedWeapons(decoded.weapons);
+            const draft: OwnedDraft = { unit, name: decoded.name, core: decoded.core, weapons: storedWeapons, talents };
+            const hydratedDraft: OwnedDraft = {
+                ...draft,
+                weapons: hydrateLoadoutWeapons(storedWeapons, account.weaponInstances, account.etched),
+            };
             // Keep incomplete conversions editable, never malformed designs.
-            if (validateOwned(draft, account).errors.some(e => !["MISSING_BARREL", "MISSING_UNIT", "FP_EXCEEDED",
+            if (validateOwned(hydratedDraft, account).errors.some(e => !["MISSING_BARREL", "MISSING_UNIT", "FP_EXCEEDED",
                 "TOO_MANY_FUNCTION_PIECES", "TOO_MANY_OF_KIND"].includes(e.code))) {
                 throw new AccountError("item");
             }
@@ -1872,7 +2233,7 @@ export class AccountStore {
                 const weapons = refillWeapons(loadout.weapons, before.barrels, after.barrels);
                 if (weapons === loadout.weapons) continue;
                 const { unit, name, core, id, errors, talents } = loadout;
-                const draft: OwnedDraft = { unit, name, core, weapons, talents };
+                const draft: OwnedDraft = { unit, name, core, weapons: stripHydratedWeapons(weapons), talents };
                 const next = validateOwned(draft, after);
                 if (next.errors.some(e => !errors.some(old => old.code === e.code))) {
                     (summary.unfit ??= []).push(name);
@@ -2526,5 +2887,917 @@ export class AccountStore {
                 "UPDATE weapon_instances SET kills=kills+? WHERE owner=? AND id=? AND stat_trak=1",
             ).run(delta, owner, instanceId);
         });
+    }
+
+    private addCircuits(
+        owner: string,
+        kind: WeaponId,
+        rarity: Rarity,
+        variant: CircuitVariant | undefined,
+        count: number,
+    ): void {
+        const code = variantToCode(variant);
+        this.db.prepare(
+            `INSERT INTO circuits (owner, kind, rarity, variant, count) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(owner, kind, rarity, variant) DO UPDATE SET count=count+excluded.count`,
+        ).run(owner, kind, rarity, code, count);
+    }
+
+    private takeCircuits(
+        owner: string,
+        kind: WeaponId,
+        rarity: Rarity,
+        variant: CircuitVariant | undefined,
+        count: number,
+    ): void {
+        const code = variantToCode(variant);
+        if (!Number.isSafeInteger(count) || count <= 0 || !this.db.prepare(
+            "UPDATE circuits SET count=count-? WHERE owner=? AND kind=? AND rarity=? AND variant=? AND count>=?",
+        ).run(count, owner, kind, rarity, code, count).changes) throw new AccountError("item");
+        this.db.prepare("DELETE FROM circuits WHERE owner=? AND kind=? AND rarity=? AND variant=? AND count=0")
+            .run(owner, kind, rarity, code);
+    }
+
+    private recordEtchHistory(
+        owner: string,
+        action: string,
+        detail: Record<string, unknown>,
+        time = this.now(),
+    ): void {
+        this.db.prepare("INSERT INTO etch_history (owner, action, detail, time) VALUES (?, ?, ?, ?)")
+            .run(owner, action, JSON.stringify(detail), time);
+    }
+
+    /** Reads all saved loadouts once and returns max mounted barrel stack counts and referenced instance ids. */
+    private usedLoadoutResources(owner: string): { barrels: Map<string, number>; instances: Set<string> } {
+        const rows = this.db.prepare("SELECT draft FROM loadouts WHERE owner=?").all(owner);
+        const barrels = new Map<string, number>();
+        const instances = new Set<string>();
+        for (const row of rows) {
+            const draft: OwnedDraft = JSON.parse(String(row.draft));
+            const perLoadout = new Map<string, number>();
+            for (const w of draft.weapons) {
+                if (w.instanceId) instances.add(w.instanceId);
+                if (w.kind !== "etched" && !w.instanceId) {
+                    const k = `${w.kind}:${w.rarity}`;
+                    perLoadout.set(k, (perLoadout.get(k) ?? 0) + 1);
+                }
+            }
+            for (const [k, c] of perLoadout) {
+                if (c > (barrels.get(k) ?? 0)) barrels.set(k, c);
+            }
+        }
+        return { barrels, instances };
+    }
+
+    private fetchOwnedEtchedRows(
+        owner: string,
+        ids: readonly string[],
+    ): { id: string; quality: EtchQuality; stats: EtchedStats; program: ProgramEntry[]; locked: boolean; hasPending: boolean }[] {
+        const out: { id: string; quality: EtchQuality; stats: EtchedStats; program: ProgramEntry[]; locked: boolean; hasPending: boolean }[] = [];
+        for (let i = 0; i < ids.length; i += SQLITE_IN_CHUNK) {
+            const slice = ids.slice(i, i + SQLITE_IN_CHUNK);
+            const rows = this.db.prepare(
+                `SELECT id, quality, stats, program, locked, pending_stats FROM etched_barrels
+                 WHERE owner=? AND id IN (${slice.map(() => "?").join(",")})`,
+            ).all(owner, ...slice);
+            for (const r of rows) {
+                out.push({
+                    id: String(r.id),
+                    quality: Number(r.quality) as EtchQuality,
+                    stats: JSON.parse(String(r.stats)) as EtchedStats,
+                    program: JSON.parse(String(r.program)) as ProgramEntry[],
+                    locked: Boolean(r.locked),
+                    hasPending: parsePendingStatsCell(r.pending_stats) !== undefined,
+                });
+            }
+        }
+        if (out.length !== ids.length) throw new AccountError("item");
+        return out;
+    }
+
+    private classifyEtchedMutable(
+        row: { readonly id: string; readonly locked: boolean; readonly hasPending: boolean },
+        usedInstances: ReadonlySet<string>,
+    ): "ok" | "locked" | "inUse" | "pendingReforge" {
+        if (row.locked) return "locked";
+        if (row.hasPending) return "pendingReforge";
+        if (usedInstances.has(row.id)) return "inUse";
+        return "ok";
+    }
+
+    private deleteOwnedEtched(owner: string, ids: readonly string[]): void {
+        for (let i = 0; i < ids.length; i += SQLITE_IN_CHUNK) {
+            const slice = ids.slice(i, i + SQLITE_IN_CHUNK);
+            this.db.prepare(
+                `DELETE FROM etched_barrels WHERE owner=? AND id IN (${slice.map(() => "?").join(",")})`,
+            ).run(owner, ...slice);
+        }
+    }
+
+    /** Returns every inscribed circuit mounted in the given barrels back to inventory in aggregated writes. */
+    private returnBarrelsProgramsToInventory(
+        owner: string,
+        items: readonly { readonly id: string; readonly program: readonly ProgramEntry[] }[],
+    ): void {
+        if (!items.length) return;
+        const stacks = new Map<string, { kind: WeaponId; rarity: Rarity; variant?: CircuitVariant; count: number }>();
+        const barrelIds: string[] = [];
+        for (const item of items) {
+            barrelIds.push(item.id);
+            for (const entry of item.program) {
+                if ("barrel" in entry && !entry.instance) {
+                    const k = `${entry.barrel}:${entry.rarity}:${entry.variant ?? ""}`;
+                    const cur = stacks.get(k);
+                    if (cur) cur.count++;
+                    else stacks.set(k, { kind: entry.barrel, rarity: entry.rarity, variant: entry.variant, count: 1 });
+                }
+            }
+        }
+        for (const s of stacks.values()) {
+            this.addCircuits(owner, s.kind, s.rarity, s.variant, s.count);
+        }
+        for (let i = 0; i < barrelIds.length; i += SQLITE_IN_CHUNK) {
+            const slice = barrelIds.slice(i, i + SQLITE_IN_CHUNK);
+            this.db.prepare(
+                `UPDATE circuit_instances SET barrel=NULL WHERE owner=? AND barrel IN (${slice.map(() => "?").join(",")})`,
+            ).run(owner, ...slice);
+        }
+    }
+
+    /** Returns every inscribed circuit mounted in `barrelId` back to the account's circuit stock or unmounted instances. */
+    private returnBarrelProgramToInventory(
+        owner: string,
+        barrelId: string,
+        program: readonly ProgramEntry[],
+    ): void {
+        this.returnBarrelsProgramsToInventory(owner, [{ id: barrelId, program }]);
+    }
+
+    /** Etches `1` or `10` programmable barrels (1 Essence each, 10-roll pity for quality IV+). */
+    etch(key: string, countRaw: unknown): { account: Account; results: OwnedEtchedBarrel[]; pityAfter: number } {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const acct = this.db.prepare("SELECT started, etch_pity FROM accounts WHERE id=?").get(owner);
+            if (!acct?.started) throw new AccountError("choose");
+            const count: 1 | 10 | null = countRaw === 10 ? 10 : countRaw === 1 ? 1 : null;
+            if (!count) throw new AccountError("badRequest");
+
+            const now = this.now();
+            const cost = count * ETCH_ESSENCE_COST;
+            this.changeEssence(owner, -cost, "etch", String(count), now);
+
+            let pity = Number(acct.etch_pity ?? 0);
+            const results: OwnedEtchedBarrel[] = [];
+            const insert = this.db.prepare(
+                `INSERT INTO etched_barrels (id, owner, quality, stats, program, locked, created)
+                 VALUES (?, ?, ?, ?, '[]', 0, ?)`,
+            );
+            for (let i = 0; i < count; i++) {
+                const quality = rollEtchQuality(pity, this.warpRng);
+                pity = nextEtchPity(pity, quality);
+                const stats = rollEtchedStats(quality, this.warpRng);
+                const id = this.random(16).toString("hex");
+                insert.run(id, owner, quality, JSON.stringify(stats), now);
+                results.push({ id, quality, stats, program: [], locked: false, createdAt: now });
+            }
+
+            this.db.prepare("UPDATE accounts SET etch_pity=? WHERE id=?").run(pity, owner);
+            this.recordEtchHistory(owner, "etch", {
+                count,
+                cost,
+                pityAfter: pity,
+                ids: results.map((r) => r.id),
+                qualities: results.map((r) => r.quality),
+            }, now);
+            return { account: this.snapshot(owner), results, pityAfter: pity };
+        });
+    }
+
+    /** Reforges a programmable barrel's stats 1 or 10 times (1 Essence each), saving candidate stats until picked. */
+    etchReforge(
+        key: string,
+        id: string,
+        countRaw?: unknown,
+    ): { account: Account; id: string; currentStats: EtchedStats; pendingStats: EtchedStats[] } {
+        const count = countRaw === undefined ? 1 : countRaw;
+        if (count !== 1 && count !== ETCH_REFORGE_BATCH_COUNT) throw new AccountError("badRequest");
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const acct = this.db.prepare("SELECT started FROM accounts WHERE id=?").get(owner);
+            if (!acct?.started) throw new AccountError("choose");
+            const row = this.db.prepare(
+                "SELECT quality, stats, pending_stats FROM etched_barrels WHERE id=? AND owner=?",
+            ).get(id, owner);
+            if (!row) throw new AccountError("item");
+            if (parsePendingStatsCell(row.pending_stats) !== undefined) {
+                throw new AccountError("pendingReforge");
+            }
+
+            const now = this.now();
+            const cost = count * ETCH_REFORGE_ESSENCE_COST;
+            this.changeEssence(owner, -cost, "etchReforge", count === 1 ? id : `${id}:${count}`, now);
+            const quality = Number(row.quality) as EtchQuality;
+            const currentStats = JSON.parse(String(row.stats)) as EtchedStats;
+            const pendingStats: EtchedStats[] = [];
+            for (let i = 0; i < count; i++) {
+                pendingStats.push(rollEtchedStats(quality, this.warpRng));
+            }
+            this.db.prepare("UPDATE etched_barrels SET pending_stats=? WHERE id=? AND owner=?")
+                .run(JSON.stringify(pendingStats), id, owner);
+            this.recordEtchHistory(owner, "reforge", { id, quality, count, cost }, now);
+            return { account: this.snapshot(owner), id, currentStats, pendingStats };
+        });
+    }
+
+    /** Resolves a pending reforge by keeping `"old"` stats or adopting `"new"` candidate at `index` (default 0 for single). */
+    etchReforgePick(
+        key: string,
+        id: string,
+        pickRaw: string,
+        indexRaw?: unknown,
+    ): { account: Account; id: string; pick: "new" | "old"; index?: number; stats: EtchedStats; programCleared?: boolean } {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            if (pickRaw !== "new" && pickRaw !== "old") throw new AccountError("badRequest");
+            const row = this.db.prepare(
+                "SELECT stats, pending_stats, program FROM etched_barrels WHERE id=? AND owner=?",
+            ).get(id, owner);
+            if (!row) throw new AccountError("item");
+            const candidates = parsePendingStatsCell(row.pending_stats);
+            if (!candidates?.length) throw new AccountError("badRequest");
+
+            const currentStats = JSON.parse(String(row.stats)) as EtchedStats;
+            let finalStats = currentStats;
+            let programCleared = false;
+            let chosenIndex: number | undefined;
+
+            if (pickRaw === "new") {
+                if (indexRaw === undefined) {
+                    if (candidates.length !== 1) throw new AccountError("badRequest");
+                    chosenIndex = 0;
+                } else {
+                    if (typeof indexRaw !== "number" || !Number.isInteger(indexRaw) || indexRaw < 0 || indexRaw >= candidates.length) {
+                        throw new AccountError("badRequest");
+                    }
+                    chosenIndex = indexRaw;
+                }
+                finalStats = candidates[chosenIndex];
+                const program = JSON.parse(String(row.program)) as ProgramEntry[];
+                if (programFP(program) > finalStats.capacity) {
+                    this.returnBarrelProgramToInventory(owner, id, program);
+                    this.db.prepare("UPDATE etched_barrels SET stats=?, pending_stats=NULL, program='[]' WHERE id=? AND owner=?")
+                        .run(JSON.stringify(finalStats), id, owner);
+                    programCleared = true;
+                } else {
+                    this.db.prepare("UPDATE etched_barrels SET stats=?, pending_stats=NULL WHERE id=? AND owner=?")
+                        .run(JSON.stringify(finalStats), id, owner);
+                }
+            } else {
+                this.db.prepare("UPDATE etched_barrels SET pending_stats=NULL WHERE id=? AND owner=?")
+                    .run(id, owner);
+            }
+
+            this.recordEtchHistory(owner, "reforge-pick", {
+                id,
+                pick: pickRaw,
+                ...(chosenIndex !== undefined ? { index: chosenIndex, total: candidates.length } : {}),
+                ...(programCleared ? { programCleared: true } : {}),
+            });
+            return {
+                account: this.snapshot(owner),
+                id,
+                pick: pickRaw,
+                ...(chosenIndex !== undefined ? { index: chosenIndex } : {}),
+                stats: finalStats,
+                ...(programCleared ? { programCleared: true } : {}),
+            };
+        });
+    }
+
+    /**
+     * Merges programmable barrels 3→1:
+     * - Single mode (`!batch`): strictly requires 3 unlocked, unused, same-quality (< 6) barrels.
+     * - Batch mode (`batch === true`): groups eligible `< 6` barrels by quality, merges complete triples (keeping stronger remainders),
+     *   and skips locked / in-use / pending-reforge / tier-VI barrels with counts reported in `skipped`.
+     */
+    etchMerge(
+        key: string,
+        idsRaw: unknown,
+        batchRaw?: unknown,
+    ): {
+        account: Account;
+        result?: OwnedEtchedBarrel;
+        results: OwnedEtchedBarrel[];
+        consumed: number;
+        skipped: EtchBatchSkipCounts;
+    } {
+        if (batchRaw !== undefined && typeof batchRaw !== "boolean") throw new AccountError("badRequest");
+        const isBatch = batchRaw === true;
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const acct = this.db.prepare("SELECT started FROM accounts WHERE id=?").get(owner);
+            if (!acct?.started) throw new AccountError("choose");
+
+            const ids = parseUniqueIdList(idsRaw);
+            if (!isBatch && ids.length !== ETCH_MERGE_COUNT) throw new AccountError("badRequest");
+            const rows = this.fetchOwnedEtchedRows(owner, ids);
+            const usedInstances = this.usedLoadoutResources(owner).instances;
+
+            const skipped: EtchBatchSkipCounts = { locked: 0, inUse: 0, pendingReforge: 0, maxQuality: 0, remainder: 0 };
+            const eligible: typeof rows = [];
+
+            if (!isBatch) {
+                const quality = rows[0].quality;
+                if (quality >= 6) throw new AccountError("badRequest");
+                for (const r of rows) {
+                    if (r.quality !== quality) throw new AccountError("badRequest");
+                    const state = this.classifyEtchedMutable(r, usedInstances);
+                    if (state !== "ok") throw new AccountError(state);
+                    eligible.push(r);
+                }
+            } else {
+                for (const r of rows) {
+                    if (r.quality >= 6) {
+                        skipped.maxQuality = (skipped.maxQuality ?? 0) + 1;
+                        continue;
+                    }
+                    const state = this.classifyEtchedMutable(r, usedInstances);
+                    if (state !== "ok") {
+                        skipped[state]++;
+                        continue;
+                    }
+                    eligible.push(r);
+                }
+            }
+
+            const plan = planEtchBatchMerge(eligible);
+            skipped.remainder = plan.remainder.length;
+            const now = this.now();
+            const created: OwnedEtchedBarrel[] = [];
+            const byQuality: Record<string, number> = {};
+
+            if (plan.totalConsumed > 0) {
+                const toConsume = plan.groups.flatMap((g) => g.consume);
+                this.returnBarrelsProgramsToInventory(owner, toConsume);
+                this.deleteOwnedEtched(owner, toConsume.map((b) => b.id));
+
+                const insert = this.db.prepare(
+                    `INSERT INTO etched_barrels (id, owner, quality, stats, program, locked, created)
+                     VALUES (?, ?, ?, ?, '[]', 0, ?)`,
+                );
+                for (const group of plan.groups) {
+                    byQuality[String(group.toQuality)] = (byQuality[String(group.toQuality)] ?? 0) + group.mergeCount;
+                    for (let i = 0; i < group.mergeCount; i++) {
+                        const merged = mergeEtchedBarrel(group.fromQuality, this.warpRng)!;
+                        const newId = this.random(16).toString("hex");
+                        insert.run(newId, owner, merged.quality, JSON.stringify(merged.stats), now);
+                        created.push({
+                            id: newId,
+                            quality: merged.quality,
+                            stats: merged.stats,
+                            program: [],
+                            locked: false,
+                            createdAt: now,
+                        });
+                    }
+                }
+
+                const hasSkipped = skipped.locked + skipped.inUse + skipped.pendingReforge + (skipped.maxQuality ?? 0) + (skipped.remainder ?? 0) > 0;
+                if (created.length === 1 && plan.groups.length === 1) {
+                    const g = plan.groups[0];
+                    this.recordEtchHistory(owner, "merge", {
+                        fromIds: g.consume.map((b) => b.id),
+                        fromQuality: g.fromQuality,
+                        id: created[0].id,
+                        quality: created[0].quality,
+                        ...(hasSkipped ? { skipped } : {}),
+                    }, now);
+                } else {
+                    this.recordEtchHistory(owner, "merge", {
+                        batch: true,
+                        consumed: plan.totalConsumed,
+                        created: created.length,
+                        byQuality,
+                        ...(hasSkipped ? { skipped } : {}),
+                    }, now);
+                }
+            }
+
+            return {
+                account: this.snapshot(owner),
+                ...(created.length === 1 ? { result: created[0] } : {}),
+                results: created,
+                consumed: plan.totalConsumed,
+                skipped,
+            };
+        });
+    }
+
+    /**
+     * Dismantles one (`{ id }`) or multiple (`{ ids }`) unlocked, unused programmable barrels for 30,000 Alloy each.
+     * In batch mode, locked / in-use / pending-reforge barrels are automatically skipped and reported in `skipped`.
+     */
+    etchDismantle(
+        key: string,
+        body: Record<string, unknown>,
+    ): { account: Account; alloy: number; dismantled: number; skipped: EtchBatchSkipCounts } {
+        const isSingle = body.ids === undefined;
+        const ids = parseUniqueIdList(isSingle ? [body.id] : body.ids);
+
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const rows = this.fetchOwnedEtchedRows(owner, ids);
+            const usedInstances = this.usedLoadoutResources(owner).instances;
+            const skipped: EtchBatchSkipCounts = { locked: 0, inUse: 0, pendingReforge: 0 };
+            const eligible: typeof rows = [];
+
+            for (const r of rows) {
+                const state = this.classifyEtchedMutable(r, usedInstances);
+                if (state !== "ok") {
+                    if (isSingle) throw new AccountError(state);
+                    skipped[state]++;
+                    continue;
+                }
+                eligible.push(r);
+            }
+
+            let totalAlloy = 0;
+            if (eligible.length > 0) {
+                this.returnBarrelsProgramsToInventory(owner, eligible);
+                this.deleteOwnedEtched(owner, eligible.map((b) => b.id));
+                const now = this.now();
+                totalAlloy = eligible.length * ETCH_DISMANTLE_ALLOY;
+                const ref = eligible.length === 1 ? `${eligible[0].quality}:${eligible[0].id}` : `batch:${eligible.length}`;
+                this.changeAlloy(owner, totalAlloy, "etchDismantle", ref, now);
+                const hasSkipped = skipped.locked + skipped.inUse + skipped.pendingReforge > 0;
+                if (eligible.length === 1) {
+                    this.recordEtchHistory(owner, "dismantle", {
+                        id: eligible[0].id,
+                        quality: eligible[0].quality,
+                        alloy: totalAlloy,
+                        ...(hasSkipped ? { skipped } : {}),
+                    }, now);
+                } else {
+                    const qualities: Record<string, number> = {};
+                    for (const b of eligible) {
+                        const qk = String(b.quality);
+                        qualities[qk] = (qualities[qk] ?? 0) + 1;
+                    }
+                    this.recordEtchHistory(owner, "dismantle", {
+                        batch: true,
+                        count: eligible.length,
+                        qualities,
+                        alloy: totalAlloy,
+                        ...(hasSkipped ? { skipped } : {}),
+                    }, now);
+                }
+            }
+
+            return { account: this.snapshot(owner), alloy: totalAlloy, dismantled: eligible.length, skipped };
+        });
+    }
+
+    /** Locks or unlocks one (`{ id, locked }`) or multiple (`{ ids, locked }`) owned programmable barrels. */
+    etchLock(
+        key: string,
+        body: Record<string, unknown>,
+    ): { account: Account; updated: number } {
+        const { locked } = body;
+        if (typeof locked !== "boolean") throw new AccountError("badRequest");
+        const ids = parseUniqueIdList(body.ids === undefined ? [body.id] : body.ids);
+
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            // Verify every requested id exists and belongs to `owner` before updating.
+            this.fetchOwnedEtchedRows(owner, ids);
+            const flag = locked ? 1 : 0;
+            for (let i = 0; i < ids.length; i += SQLITE_IN_CHUNK) {
+                const slice = ids.slice(i, i + SQLITE_IN_CHUNK);
+                this.db.prepare(
+                    `UPDATE etched_barrels SET locked=? WHERE owner=? AND id IN (${slice.map(() => "?").join(",")})`,
+                ).run(flag, owner, ...slice);
+            }
+            return { account: this.snapshot(owner), updated: ids.length };
+        });
+    }
+
+    /**
+     * Inscribes regular barrels (`{ kind, rarity, count: 1 | 10 | "all" }`), a limited Weapon Case instance (`{ instanceId }`),
+     * or a batch (`{ stacks, instanceIds }`) into projectile circuits in one atomic transaction.
+     */
+    inscribe(
+        key: string,
+        body: Record<string, unknown>,
+    ): { account: Account; results: InscribeResultItem[]; summary: InscribeSummary } {
+        const hasBatch = body.stacks !== undefined || body.instanceIds !== undefined;
+        const hasInstance = "instanceId" in body && body.instanceId !== undefined;
+        const hasSingleRegular = body.kind !== undefined || body.rarity !== undefined || body.count !== undefined;
+
+        if (hasBatch && (hasInstance || hasSingleRegular)) throw new AccountError("badRequest");
+
+        const stackSpecs: { kind: WeaponId; rarity: Rarity; count: number | "all" }[] = [];
+        let instanceIds: string[] = [];
+
+        if (hasBatch) {
+            if (body.stacks !== undefined) {
+                if (!Array.isArray(body.stacks)) throw new AccountError("badRequest");
+                const seenStack = new Set<string>();
+                for (const raw of body.stacks) {
+                    if (!raw || typeof raw !== "object") throw new AccountError("badRequest");
+                    const item = raw as Record<string, unknown>;
+                    const kindRaw = item.kind;
+                    const rarityRaw = item.rarity;
+                    const countRaw = item.count === undefined ? "all" : item.count;
+                    if (typeof kindRaw !== "string" || !Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, kindRaw)) {
+                        throw new AccountError("item");
+                    }
+                    if (!isInscribableWeapon(kindRaw) || WEAPON_BY_ID[kindRaw].exclusive === "case") {
+                        throw new AccountError("badRequest");
+                    }
+                    if (typeof rarityRaw !== "number" || !Number.isInteger(rarityRaw) || rarityRaw < 0 || rarityRaw > 7) {
+                        throw new AccountError("badRequest");
+                    }
+                    const validCount = countRaw === "all" || (typeof countRaw === "number" && Number.isSafeInteger(countRaw) && countRaw > 0);
+                    if (!validCount) throw new AccountError("badRequest");
+                    const sk = `${kindRaw}:${rarityRaw}`;
+                    if (seenStack.has(sk)) throw new AccountError("badRequest");
+                    seenStack.add(sk);
+                    stackSpecs.push({ kind: kindRaw as WeaponId, rarity: rarityRaw as Rarity, count: countRaw as number | "all" });
+                }
+            }
+            if (body.instanceIds !== undefined) {
+                if (!Array.isArray(body.instanceIds)) throw new AccountError("badRequest");
+                if (body.instanceIds.length > 0) instanceIds = parseUniqueIdList(body.instanceIds);
+            }
+            if (stackSpecs.length === 0 && instanceIds.length === 0) throw new AccountError("badRequest");
+        } else if (hasInstance) {
+            if (typeof body.instanceId !== "string" || body.instanceId.length === 0) {
+                throw new AccountError("badRequest");
+            }
+            if (body.kind !== undefined || body.rarity !== undefined || (body.count !== undefined && body.count !== 1)) {
+                throw new AccountError("badRequest");
+            }
+            instanceIds = [body.instanceId];
+        } else {
+            const kindRaw = body.kind;
+            const rarityRaw = body.rarity;
+            const countRaw = body.count;
+            if (typeof kindRaw !== "string" || !Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, kindRaw)) {
+                throw new AccountError("item");
+            }
+            if (!isInscribableWeapon(kindRaw) || WEAPON_BY_ID[kindRaw].exclusive === "case") {
+                throw new AccountError("badRequest");
+            }
+            if (typeof rarityRaw !== "number" || !Number.isInteger(rarityRaw) || rarityRaw < 0 || rarityRaw > 7) {
+                throw new AccountError("badRequest");
+            }
+            if (countRaw !== 1 && countRaw !== 10 && countRaw !== "all") {
+                throw new AccountError("badRequest");
+            }
+            stackSpecs.push({ kind: kindRaw as WeaponId, rarity: rarityRaw as Rarity, count: countRaw });
+        }
+
+        if (instanceIds.length > 0) {
+            // Flush queued StatTrak kills before potentially moving instances into circuit_instances.
+            this.flushWeaponKills(this.owner(key));
+        }
+
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const acct = this.db.prepare("SELECT started FROM accounts WHERE id=?").get(owner);
+            if (!acct?.started) throw new AccountError("choose");
+            const now = this.now();
+            const used = this.usedLoadoutResources(owner);
+
+            // Validate regular stacks up front.
+            const resolvedStacks: { kind: WeaponId; rarity: Rarity; count: number }[] = [];
+            const readBarrel = this.db.prepare("SELECT count FROM barrels WHERE owner=? AND kind=? AND rarity=?");
+            for (const spec of stackSpecs) {
+                const row = readBarrel.get(owner, spec.kind, spec.rarity);
+                const have = Number(row?.count ?? 0);
+                const needed = used.barrels.get(`${spec.kind}:${spec.rarity}`) ?? 0;
+                const avail = Math.max(0, have - needed);
+                if (spec.count === "all") {
+                    if (have <= 0) throw new AccountError("item");
+                    if (avail <= 0) throw new AccountError("inUse");
+                    resolvedStacks.push({ kind: spec.kind, rarity: spec.rarity, count: avail });
+                } else {
+                    if (have < spec.count) throw new AccountError("item");
+                    if (avail < spec.count) throw new AccountError("inUse");
+                    resolvedStacks.push({ kind: spec.kind, rarity: spec.rarity, count: spec.count });
+                }
+            }
+
+            // Validate limited instances up front.
+            const resolvedInstances: { id: string; kind: WeaponId; rarity: Rarity; wear: number; statTrak: boolean; kills: number }[] = [];
+            if (instanceIds.length > 0) {
+                const byId = new Map<string, typeof resolvedInstances[number]>();
+                for (let i = 0; i < instanceIds.length; i += SQLITE_IN_CHUNK) {
+                    const slice = instanceIds.slice(i, i + SQLITE_IN_CHUNK);
+                    const rows = this.db.prepare(
+                        `SELECT id, kind, rarity, wear, stat_trak, kills, locked FROM weapon_instances
+                         WHERE owner=? AND id IN (${slice.map(() => "?").join(",")})`,
+                    ).all(owner, ...slice);
+                    for (const row of rows) {
+                        const id = String(row.id);
+                        const kind = String(row.kind);
+                        if (!isInscribableWeapon(kind) || WEAPON_BY_ID[kind].exclusive !== "case") {
+                            throw new AccountError("badRequest");
+                        }
+                        if (Number(row.locked)) throw new AccountError("locked");
+                        if (used.instances.has(id)) throw new AccountError("inUse");
+                        byId.set(id, {
+                            id,
+                            kind,
+                            rarity: Number(row.rarity) as Rarity,
+                            wear: clampWear(Number(row.wear)),
+                            statTrak: Boolean(row.stat_trak),
+                            kills: Number(row.kills),
+                        });
+                    }
+                }
+                if (byId.size !== instanceIds.length) throw new AccountError("item");
+                for (const id of instanceIds) resolvedInstances.push(byId.get(id)!);
+            }
+
+            const totalAttempted =
+                resolvedStacks.reduce((sum, s) => sum + s.count, 0) + resolvedInstances.length;
+            const keepDetailedResults = !hasBatch && totalAttempted <= 10;
+
+            let totalSucceeded = 0;
+            let totalLost = 0;
+            let totalKept = 0;
+            const variantTotals: Partial<Record<CircuitVariant, number>> = {};
+            const results: InscribeResultItem[] = [];
+
+            // Execute regular stack rolls with aggregated DB writes per (kind, rarity, variant).
+            for (const stack of resolvedStacks) {
+                let consumed = 0;
+                const circuitCounts = new Map<CircuitVariant | undefined, number>();
+                for (let i = 0; i < stack.count; i++) {
+                    const rolled = rollInscription(stack.rarity, this.warpRng);
+                    if (rolled.success) {
+                        consumed++;
+                        totalSucceeded++;
+                        circuitCounts.set(rolled.variant, (circuitCounts.get(rolled.variant) ?? 0) + 1);
+                        if (rolled.variant) variantTotals[rolled.variant] = (variantTotals[rolled.variant] ?? 0) + 1;
+                        if (keepDetailedResults) {
+                            results.push({
+                                kind: stack.kind,
+                                rarity: stack.rarity,
+                                limited: false,
+                                success: true,
+                                lost: false,
+                                ...(rolled.variant !== undefined ? { variant: rolled.variant } : {}),
+                            });
+                        }
+                    } else if (rolled.lost) {
+                        consumed++;
+                        totalLost++;
+                        if (keepDetailedResults) {
+                            results.push({ kind: stack.kind, rarity: stack.rarity, limited: false, success: false, lost: true });
+                        }
+                    } else {
+                        totalKept++;
+                        if (keepDetailedResults) {
+                            results.push({ kind: stack.kind, rarity: stack.rarity, limited: false, success: false, lost: false });
+                        }
+                    }
+                }
+                if (consumed > 0) this.takeBarrels(owner, stack.kind, stack.rarity, consumed);
+                for (const [variant, qty] of circuitCounts) {
+                    this.addCircuits(owner, stack.kind, stack.rarity, variant, qty);
+                }
+            }
+
+            // Execute limited instance rolls.
+            const deleteInstanceIds: string[] = [];
+            const insertCircuitInst = this.db.prepare(
+                `INSERT INTO circuit_instances (id, owner, kind, variant, wear, stat_trak, kills, barrel, created)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+            );
+            let singleLimitedHistory: Record<string, unknown> | null = null;
+            for (const inst of resolvedInstances) {
+                const rolled = rollInscription(inst.rarity, this.warpRng);
+                let circuitId: string | undefined;
+                if (rolled.success) {
+                    circuitId = this.random(16).toString("hex");
+                    deleteInstanceIds.push(inst.id);
+                    insertCircuitInst.run(
+                        circuitId, owner, inst.kind, variantToCode(rolled.variant),
+                        inst.wear, inst.statTrak ? 1 : 0, inst.kills, now,
+                    );
+                    totalSucceeded++;
+                    if (rolled.variant) variantTotals[rolled.variant] = (variantTotals[rolled.variant] ?? 0) + 1;
+                } else if (rolled.lost) {
+                    deleteInstanceIds.push(inst.id);
+                    totalLost++;
+                } else {
+                    totalKept++;
+                }
+                if (keepDetailedResults) {
+                    results.push({
+                        kind: inst.kind,
+                        rarity: inst.rarity,
+                        limited: true,
+                        success: rolled.success,
+                        lost: rolled.lost,
+                        ...(rolled.variant !== undefined ? { variant: rolled.variant } : {}),
+                        ...(circuitId !== undefined ? { circuitId } : {}),
+                        wear: inst.wear,
+                        statTrak: inst.statTrak,
+                        kills: inst.kills,
+                    });
+                }
+                if (resolvedStacks.length === 0 && resolvedInstances.length === 1) {
+                    singleLimitedHistory = {
+                        limited: true,
+                        sourceId: inst.id,
+                        ...(circuitId !== undefined ? { circuitId } : {}),
+                        kind: inst.kind,
+                        rarity: inst.rarity,
+                        attempted: 1,
+                        succeeded: rolled.success ? 1 : 0,
+                        lost: !rolled.success && rolled.lost ? 1 : 0,
+                        kept: !rolled.success && !rolled.lost ? 1 : 0,
+                        ...(rolled.variant !== undefined ? { variant: rolled.variant } : {}),
+                        wear: inst.wear,
+                        statTrak: inst.statTrak,
+                        kills: inst.kills,
+                    };
+                }
+            }
+            for (let i = 0; i < deleteInstanceIds.length; i += SQLITE_IN_CHUNK) {
+                const slice = deleteInstanceIds.slice(i, i + SQLITE_IN_CHUNK);
+                this.db.prepare(
+                    `DELETE FROM weapon_instances WHERE owner=? AND id IN (${slice.map(() => "?").join(",")})`,
+                ).run(owner, ...slice);
+            }
+
+            const hasVariants = Object.keys(variantTotals).length > 0;
+            const summary: InscribeSummary = {
+                attempted: totalAttempted,
+                succeeded: totalSucceeded,
+                lost: totalLost,
+                kept: totalKept,
+                ...(hasVariants ? { variants: variantTotals } : {}),
+            };
+
+            if (singleLimitedHistory) {
+                this.recordEtchHistory(owner, "inscribe", singleLimitedHistory, now);
+            } else if (resolvedStacks.length === 1 && resolvedInstances.length === 0) {
+                this.recordEtchHistory(owner, "inscribe", {
+                    limited: false,
+                    kind: resolvedStacks[0].kind,
+                    rarity: resolvedStacks[0].rarity,
+                    attempted: summary.attempted,
+                    succeeded: summary.succeeded,
+                    lost: summary.lost,
+                    kept: summary.kept,
+                    ...(hasVariants ? { variantCounts: variantTotals } : {}),
+                }, now);
+            } else {
+                this.recordEtchHistory(owner, "inscribe", {
+                    batch: true,
+                    kinds: resolvedStacks.length + resolvedInstances.length,
+                    stackCount: resolvedStacks.length,
+                    limitedCount: resolvedInstances.length,
+                    attempted: summary.attempted,
+                    succeeded: summary.succeeded,
+                    lost: summary.lost,
+                    kept: summary.kept,
+                    ...(hasVariants ? { variantCounts: variantTotals } : {}),
+                }, now);
+            }
+
+            return { account: this.snapshot(owner), results, summary };
+        });
+    }
+
+    /** Atomically swaps a programmable barrel's program with circuit inventory, enforcing capacity and authoritative wear. */
+    programSave(
+        key: string,
+        id: string,
+        programRaw: unknown,
+    ): { account: Account; barrel: OwnedEtchedBarrel } {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const row = this.db.prepare(
+                "SELECT quality, stats, pending_stats, program, locked, created FROM etched_barrels WHERE id=? AND owner=?",
+            ).get(id, owner);
+            if (!row) throw new AccountError("item");
+            if (!Array.isArray(programRaw) || programRaw.length > ETCHED_MAX_PROGRAM_LENGTH) {
+                throw new AccountError("badRequest");
+            }
+
+            const seenInstances = new Set<string>();
+            const parsed: ProgramEntry[] = [];
+            for (const rawEntry of programRaw) {
+                if (validateProgramEntry(rawEntry) !== null) throw new AccountError("badRequest");
+                const entry = rawEntry as ProgramEntry;
+                if ("circuit" in entry) {
+                    parsed.push({ circuit: entry.circuit });
+                    continue;
+                }
+                const isLimited = WEAPON_BY_ID[entry.barrel].exclusive === "case";
+                if (isLimited) {
+                    if (entry.rarity !== CASE_SUPER_RARITY || !entry.instance || seenInstances.has(entry.instance)) {
+                        throw new AccountError("badRequest");
+                    }
+                    seenInstances.add(entry.instance);
+                    parsed.push({
+                        barrel: entry.barrel,
+                        rarity: CASE_SUPER_RARITY,
+                        ...(entry.variant !== undefined ? { variant: entry.variant } : {}),
+                        instance: entry.instance,
+                    });
+                } else {
+                    if (entry.instance !== undefined || entry.wear !== undefined) {
+                        throw new AccountError("badRequest");
+                    }
+                    parsed.push({
+                        barrel: entry.barrel,
+                        rarity: entry.rarity,
+                        ...(entry.variant !== undefined ? { variant: entry.variant } : {}),
+                    });
+                }
+            }
+
+            const stats = JSON.parse(String(row.stats)) as EtchedStats;
+            if (programFP(parsed) > stats.capacity) {
+                throw new AccountError("capacityExceeded");
+            }
+
+            const oldProgram = JSON.parse(String(row.program)) as ProgramEntry[];
+            this.returnBarrelProgramToInventory(owner, id, oldProgram);
+
+            const finalProgram: ProgramEntry[] = [];
+            const readInstance = this.db.prepare(
+                "SELECT id, kind, variant, wear, barrel FROM circuit_instances WHERE id=? AND owner=?",
+            );
+            const mountInstance = this.db.prepare(
+                "UPDATE circuit_instances SET barrel=? WHERE id=? AND owner=? AND barrel IS NULL",
+            );
+            for (const entry of parsed) {
+                if ("circuit" in entry) {
+                    finalProgram.push(entry);
+                    continue;
+                }
+                if (entry.instance) {
+                    const inst = readInstance.get(entry.instance, owner);
+                    if (!inst) throw new AccountError("item");
+                    if (inst.barrel !== null && inst.barrel !== undefined) throw new AccountError("inUse");
+                    const dbVariant = codeToVariant(Number(inst.variant));
+                    if (String(inst.kind) !== entry.barrel || dbVariant !== entry.variant) {
+                        throw new AccountError("badRequest");
+                    }
+                    if (!mountInstance.run(id, entry.instance, owner).changes) throw new AccountError("inUse");
+                    finalProgram.push({
+                        barrel: entry.barrel,
+                        rarity: CASE_SUPER_RARITY,
+                        ...(dbVariant !== undefined ? { variant: dbVariant } : {}),
+                        instance: String(inst.id),
+                        wear: clampWear(Number(inst.wear)),
+                    });
+                } else {
+                    this.takeCircuits(owner, entry.barrel, entry.rarity, entry.variant, 1);
+                    finalProgram.push(entry);
+                }
+            }
+
+            this.db.prepare("UPDATE etched_barrels SET program=? WHERE id=? AND owner=?")
+                .run(JSON.stringify(finalProgram), id, owner);
+
+            const pendingStats = parsePendingStatsCell(row.pending_stats);
+            const barrel: OwnedEtchedBarrel = {
+                id,
+                quality: Number(row.quality) as EtchQuality,
+                stats,
+                program: finalProgram,
+                locked: Boolean(row.locked),
+                createdAt: Number(row.created),
+                ...(pendingStats ? { pendingStats } : {}),
+            };
+            return { account: this.snapshot(owner), barrel };
+        });
+    }
+
+    /** Returns recent programmable barrel history entries (etch, reforge, merge, dismantle, inscribe). */
+    etchHistory(key: string, limitRaw?: unknown): EtchHistoryEntry[] {
+        return this.transaction(() => {
+            const owner = this.owner(key);
+            const limit = typeof limitRaw === "number" && Number.isFinite(limitRaw)
+                ? Math.max(1, Math.min(200, Math.trunc(limitRaw)))
+                : 60;
+            const rows = this.db.prepare(
+                "SELECT action, detail, time FROM etch_history WHERE owner=? ORDER BY id DESC LIMIT ?",
+            ).all(owner, limit);
+            return rows.map((r) => ({
+                action: String(r.action),
+                detail: JSON.parse(String(r.detail)) as Record<string, unknown>,
+                time: Number(r.time),
+            }));
+        }, false);
     }
 }

@@ -23,6 +23,7 @@ import { InputFlags, PhysicsFlags } from "../../../Const/Enums";
 import { TankDefinition } from "../../../Const/TankDefinitions";
 import { AIState, Inputs } from "../../AI";
 import { BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import { CameraEntity } from "../../../Native/Camera";
 
 import { secondaryGun } from "./secondaryGun";
@@ -44,8 +45,8 @@ export default class Minion extends Drone implements BarrelBase {
     /** The inputs for when to shoot or not. */
     public inputs = new Inputs();
 
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
-        super(barrel, tank, tankDefinition, shootAngle);
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, origin?: Origin) {
+        super(barrel, tank, tankDefinition, shootAngle, origin);
 
         this.inputs = this.ai.inputs;
         this.usePosAngle = false;

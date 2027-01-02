@@ -4,6 +4,7 @@ import { NameGroup } from "../../../Native/FieldGroups";
 import type { Entity } from "../../../Native/Entity";
 import { wallsBetween } from "../../../Physics/SolidWalls";
 import { alongLine, canHitInArea, isShot, livingInBox, livingInCircle, livingOnLine } from "../../../coretank/abilities/area";
+import type { HitKind } from "../../../coretank/damage";
 import { triggerDendroCoresInCircle, triggerDendroCoresOnSegment } from "../../../coretank/elementCombat";
 import type { ActiveTether } from "../../../coretank/abilities/types";
 import { computeProjectileAttackMultiplier, pastShields } from "../../../coretank/shields/absorption";
@@ -30,7 +31,7 @@ export abstract class StormShot extends Bullet {
         return this.allowed && !this.game.arena.domeGrid?.at(x, y) && !this.game.arena.shortcutAt(x, y);
     }
 
-    protected place(kind: string, size: number, width = 0, region = "storm", unlimited = false) {
+    protected place(kind: string, size: number, width = 0, region = "storm") {
         if (!this.canPlaceAt()) return false;
         this.grounded = true;
         this.setVelocity(0, 0);
@@ -41,7 +42,7 @@ export abstract class StormShot extends Bullet {
         this.physicsData.size = size;
         this.physicsData.width = width;
         this.hasCustomCollision = true;
-        this.owner.placeWeaponGround(this, unlimited);
+        this.owner.placeWeaponGround(this);
         return true;
     }
 
@@ -56,10 +57,10 @@ export abstract class StormShot extends Bullet {
 
     protected target(unit: LivingEntity) { return !isShot(unit) && canHitInArea(this, unit) && clear(this, unit); }
 
-    protected hit(unit: LivingEntity, share: number) {
+    protected hit(unit: LivingEntity, share: number, kind: HitKind = "projectile") {
         if (unit.blocksHit(this, { isWeapon: true })) return null;
         const threat = share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this);
-        return this.strike(unit, share * pastShields(unit, this, threat));
+        return this.strike(unit, share * pastShields(unit, this, threat), undefined, false, kind);
     }
 }
 
@@ -90,8 +91,40 @@ export class Ranged extends StormShot {
 
     protected override extendFlight(range: number) { this.remaining *= range; }
 
+    public override applyProgramLifetime(addTicks: number, setTicks: number | null): void {
+        if (this.baseAccel > 0) {
+            if (setTicks !== null) this.remaining = Math.max(1, setTicks) * this.baseAccel;
+            else if (addTicks !== 0) this.remaining = Math.max(this.baseAccel, this.remaining + addTicks * this.baseAccel);
+        } else if (setTicks !== null) {
+            this.lifeLength = Math.max(1, setTicks);
+        } else if (addTicks !== 0) {
+            this.lifeLength = Math.max(1, addTicks);
+        }
+    }
+
     protected step(distance: number) {
         this.setVelocity(this.movementAngle, distance / this.windSpeed);
+    }
+
+    /** A throw has a fixed destination: pay actual distance, keeping the landing point unchanged. */
+    public paceThrow(step: (age: number) => number) {
+        const move = this.applyPhysics;
+        this.applyPhysics = () => {
+            if (this.grounded) return move.call(this);
+            const speed = this.baseAccel;
+            this.baseAccel *= step(this.game.tick - this.spawnTick);
+            move.call(this);
+            this.baseAccel = speed;
+        };
+    }
+
+    /** Range pays for the native step. Guide the actual velocity after thrust, lateral spread or return steering. */
+    public override guideFlight(steer: (speed: number) => void): void {
+        const step = this.step;
+        this.step = distance => {
+            step.call(this, distance);
+            if (distance && (this.velocity.x || this.velocity.y)) steer(this.velocity.magnitude);
+        };
     }
 
     public override applyPhysics() {
@@ -101,6 +134,7 @@ export class Ranged extends StormShot {
         if (!this.wall && !this.deletionAnimation) {
             const distance = Math.min(this.remaining, this.baseAccel * this.windSpeed);
             this.step(distance);
+            if (!this.hash) return;
             this.flown += distance;
             this.remaining -= distance;
         }
@@ -115,7 +149,11 @@ export class Ranged extends StormShot {
     }
 
     // The wall resolver writes the corrected contact position after this callback.
-    public override onSolidWallContact(_team?: Entity | null, _nx = 0, _ny = 0) { this.wall = true; this.setVelocity(0, 0); }
+    public override onSolidWallContact(_team?: Entity | null, nx = 0, ny = 0) {
+        if (this.tryProgramBounce(nx, ny)) return;
+        this.wall = true;
+        this.setVelocity(0, 0);
+    }
     protected end() { this.destroy(); }
 }
 
@@ -132,6 +170,8 @@ export class Rail extends Ranged {
 }
 
 export class CapacitorBall extends Ranged {
+    public override detonateInPlace() { this.discharge(); }
+
     public override tryCustomImpact(unit: LivingEntity) {
         if (unit.isShield() || isShot(unit)) return false;
         this.discharge();
@@ -148,7 +188,7 @@ export class CapacitorBall extends Ranged {
         if (this.owner.isPhased()) return this.destroy(false);
         const { x, y } = this.positionData.values, { radius } = this.barrelEntity.definition.bullet.capacitor!;
         triggerDendroCoresInCircle(this.game, this, x, y, radius, this.game.tick, { element: "lightning" });
-        for (const unit of livingInCircle(this.game, x, y, radius, u => this.target(u))) this.hit(unit, 1);
+        for (const unit of livingInCircle(this.game, x, y, radius, u => this.target(u))) this.hit(unit, 1, "explosion");
         this.game.emitVisualEvent({ kind: VisualEventKind.Discharge, x, y, radius, color: 0x80d9ff, durationMs: 320 });
         this.destroy();
     }
@@ -190,6 +230,10 @@ export class Pin extends Ranged {
     public override tick(tick: number) {
         if (!this.grounded) return super.tick(tick);
         if (!this.allowed || this.deletionAnimation) return this.destroy(false);
+        if (this.hasProgramTick && this.program) {
+            this.program.onTick(tick);
+            if (!this.hash || this.deletionAnimation) return;
+        }
         const prey = this.prey;
         if (prey) {
             if (!alive(prey) || TankBody.isTank(prey) && prey.relocation !== this.relocation) this.prey = undefined;
@@ -211,7 +255,7 @@ export class Pin extends Ranged {
         this.game.emitVisualEvent({ kind: VisualEventKind.Thunderbolt, x, y, radius, color, durationMs: 280 });
         triggerDendroCoresInCircle(this.game, this, x, y, radius, this.game.tick, { element: "lightning" });
         for (const unit of livingInCircle(this.game, x, y, radius, u => this.target(u))) {
-            this.strike(unit, 1 - direct, this.healthData.health, true);
+            this.strike(unit, 1 - direct, this.healthData.health, true, "explosion");
         }
         let next: Pin | undefined, closest = link;
         for (const other of livingInCircle(this.game, x, y, link, u => u !== this && u instanceof Pin && u.grounded && u.allowed &&
@@ -338,7 +382,10 @@ export class WireSlug extends Ranged {
         (source as WireSlug).link = (target as WireSlug).link = undefined;
     }
 
-    public override onSolidWallContact() { this.cut(); super.onSolidWallContact(); }
+    public override onSolidWallContact(team?: Entity | null, nx = 0, ny = 0) {
+        super.onSolidWallContact(team, nx, ny);
+        if (this.wall) this.cut();
+    }
     public override onPassiveDeath() { this.cut(); }
     public override destroy(animate = true) { this.cut(); super.destroy(animate); }
     public override delete() { this.cut(); super.delete(); }

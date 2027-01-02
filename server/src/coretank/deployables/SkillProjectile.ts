@@ -301,6 +301,7 @@ export class SkillProjectile extends LivingEntity {
             attackerPhased: atkSummary?.isPhased ?? false,
             attackerShieldbreaker: atkSummary?.hasShieldbreaker ?? false,
             targetVulnerability: other.effects.summary.vulnerability,
+            extraVulnerability: other.programCurses?.bonus("projectile"),
             targetDefensePoints: other.getEffectiveDefensePoints(),
             targetForcefieldReduction: other.getForcefieldReduction(),
             targetPhased: other.effects.summary.isPhased,

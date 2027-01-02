@@ -32,7 +32,7 @@ abstract class CitadelMob extends Mob {
     /** Whether a tank is so near that it matters what happens here. */
     protected get isWatched() {
         const { x, y } = this.positionData.values, { enter } = catalog.spawn;
-        return this.zone.targets.some(({ positionData: { values: p } }) => withinSpawnRange(p.x - x, p.y - y, enter));
+        return this.foes.some(({ positionData: { values: p } }) => withinSpawnRange(p.x - x, p.y - y, enter));
     }
 
     /** Whether no wall is between this and a unit. */
@@ -170,7 +170,7 @@ export class Mirror extends Mob {
 
     protected override act(tick: number) {
         if (!this.hasGlass) return;
-        if (!this.attacker || !alive(this.attacker) || tick >= this.forgets || !this.zone.targets.includes(this.attacker)) {
+        if (!this.attacker || !alive(this.attacker) || tick >= this.forgets || !this.foes.includes(this.attacker)) {
             this.attacker = undefined;
             return super.act(tick);
         }
@@ -211,7 +211,7 @@ export class Wraith extends CitadelMob {
     }
 
     public override shouldCollideWith(other: ObjectEntity) {
-        return !this.from && !this.moves?.charging || !this.zone.targets.includes(other as LivingEntity);
+        return !this.from && !this.moves?.charging || !this.foes.includes(other as LivingEntity);
     }
 
     protected override get tankContactDamage(): number {
@@ -266,7 +266,7 @@ export class Wraith extends CitadelMob {
             return this.rest();
         }
         if (this.target) {
-            if (!alive(this.target) || !this.zone.targets.includes(this.target)) {
+            if (!alive(this.target) || !this.foes.includes(this.target)) {
                 this.skill?.cancel();
                 return this.stopDash();
             }
@@ -304,7 +304,7 @@ export class Wraith extends CitadelMob {
                 return this.move(0, 0);
             }
         }
-        this.show(tick < this.shownUntil || this.zone.targets.some(tank => apart(this, tank) <= this.reachFor(near)));
+        this.show(tick < this.shownUntil || this.foes.some(tank => apart(this, tank) <= this.reachFor(near)));
         if (target && apart(this, target) > dashRange) {
             this.move(this.positionData.angle = this.aim(target), catalog.species.wraith.drift);
             return;
@@ -334,13 +334,13 @@ export class Wraith extends CitadelMob {
     /** Test the path actually travelled, after slows and walls, including its last step. */
     private strike(from: VectorAbstract) {
         const { x, y } = this.positionData.values;
-        for (const tank of this.zone.targets) {
+        for (const tank of this.foes) {
             if (this.struck.has(tank) || tank.isPhased() || !alive(tank)) continue;
             const pos = tank.positionData.values, reach = this.physicsData.values.size + tank.physicsData.values.size;
             if (alongLine(from.x, from.y, x, y, pos.x, pos.y).away > reach) continue;
             if (!this.canStrike(tank,from)) continue;
             this.struck.add(tank);
-            this.blow(tank, this.skill ? catalog.superSkills.wraith.hit * catalog.damage[this.rarity] : catalog.wraith.harm * this.damagePerTick);
+            this.blow(tank, this.skill ? catalog.superSkills.wraith.hit * catalog.damage[this.rarity] : catalog.wraith.harm * this.damagePerTick, this, 1, undefined, "melee");
         }
     }
 
@@ -377,7 +377,7 @@ class Catapult extends CitadelMob {
         if (tick < this.nextAttack || tick < this.retryAt) return;
         if (!this.looking(tick) && !(this.ordinary && (tick === this.nextAttack || tick === this.retryAt))) return;
         if (this.moves) {
-            const prey = this.nearest(far,this.zone.targets.filter(t=>this.visible(t,far) && apart(this,t)>=near &&
+            const prey = this.nearest(far,this.foes.filter(t=>this.visible(t,far) && apart(this,t)>=near &&
                 !this.zone.domeGrid.between(this.positionData.values,t.positionData.values)));
             if (!prey || this.jammed) return;
             if (this.moves.volley(prey)==="retry") { this.retryAt = tick+catalog.aggression.retry; return; }
@@ -386,7 +386,7 @@ class Catapult extends CitadelMob {
             return;
         }
         if (away>far) return;
-        const prey = away >= near ? target : this.nearest(far, this.zone.targets.filter(tank => apart(this, tank) >= near));
+        const prey = away >= near ? target : this.nearest(far, this.foes.filter(tank => apart(this, tank) >= near));
         if (!prey) return;
         const flight = this.lobTicks(catalog.catapult.flight, catalog.catapult.range[1], apart(this, prey));
         if (!this.startWarning(prey, flight)) return;
@@ -440,8 +440,8 @@ export class Stone extends CitadelMob {
         if (t < 1) return;
         if (this.harmless || this.zone.map.walls.isWall(to.x,to.y) || solidContact(this.game,to.x,to.y,0)) return this.destroy(false);
         this.game.emitVisualEvent({ kind: VisualEventKind.BlastRing, ...to, radius, color: 0xd9d4e6, durationMs: 360 });
-        for (const tank of this.zone.targets.slice()) {
-            if (apart(this, tank) <= radius + tank.physicsData.values.size) this.blow(tank, harm * this.damagePerTick * catalog.roundHarm * blastShare(this, radius, falloff, tank));
+        for (const tank of this.foes.slice()) {
+            if (apart(this, tank) <= radius + tank.physicsData.values.size) this.blow(tank, harm * this.damagePerTick * catalog.roundHarm * blastShare(this, radius, falloff, tank), this, 1, undefined, "explosion");
         }
         this.destroy(false);
     }
@@ -471,7 +471,7 @@ export class Cluster extends CitadelMob {
     public override shouldCollideWith(other: ObjectEntity) { return other.refraction === "never"; }
 
     /** The nearest tank that it has in sight. */
-    public inSight(range: number) { return this.nearest(range, this.zone.targets.filter(tank => apart(this, tank) < range && this.sees(tank))); }
+    public inSight(range: number) { return this.nearest(range, this.foes.filter(tank => apart(this, tank) < range && this.sees(tank))); }
 
     protected override act(tick: number) {
         // Nobody near, nobody shoots
@@ -493,7 +493,7 @@ export class Cluster extends CitadelMob {
                 vulnMul * critMul *
                 playerElementResistanceFactor(shot, this, shotEl, null) *
                 playerElementDamageFactor(shot, this, shotEl) *
-                elementalVulnerabilityFactor(this, shotEl);
+                elementalVulnerabilityFactor(this, shotEl, "projectile");
             for (const piece of this.pieces) if (!alive(piece)) this.pieces.delete(piece);
             if (shot.refraction === "once" && this.pieces.size <= most - 2) for (const piece of shot.refract(angle, share)) {
                 this.pieces.add(piece);
@@ -656,7 +656,7 @@ class Prism extends CitadelMob {
     /** Hits the tanks on a line, each only once in a beam. */
     private strike(from: Mob, angle: number, length: number, harm: number) {
         const { x, y } = from.positionData.values;
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.foes.slice()) {
             const { x: tx, y: ty } = tank.positionData.values, reach = catalog.prism.width / 2 + tank.physicsData.values.size;
             if (this.struck.has(tank) || alongLine(x, y, x + length * Math.cos(angle), y + length * Math.sin(angle), tx, ty).away > reach) continue;
             if (!this.canStrike(tank,from.positionData.values)) continue;

@@ -40,6 +40,8 @@ export const enum ServerBound {
     PassageCommit = 0x11,
     Spiral = 0x12,
     Ack = 0x13,
+    SquadInviteByName = 0x14,
+    ChatPeers = 0x15,
 }
 
 export const enum ClientBound {
@@ -76,6 +78,10 @@ export const enum ClientBound {
     Tuning = 0x21,
     Story = 0x22,
     Spiral = 0x23,
+    // 0x24 is ElementState.
+    ProgramHud = 0x25,
+    Batch = 0x26,
+    ChatPeers = 0x27,
 }
 
 export const enum InputFlags {

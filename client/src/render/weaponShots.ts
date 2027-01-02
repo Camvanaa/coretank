@@ -6,8 +6,8 @@ import { ANTHILL_SHOT_BUILDERS } from "./anthillGear";
 import { PYRAMID_SHOT_BUILDERS } from "./pyramidGear";
 import { CASE_SHOT_BUILDERS } from "./caseGear";
 
-/** The other weapons strike without anything that flies. */
-export type ShotLook = Exclude<LookId, "laser" | "flamethrower" | "arccoil" | "repairbeam" | "shieldplate" | "sonichorn" | "windtunnel">;
+/** Etched barrels use the circuit's projectile; the other exclusions have no flying shot. */
+export type ShotLook = Exclude<LookId, "etched" | "laser" | "flamethrower" | "arccoil" | "repairbeam" | "shieldplate" | "sonichorn" | "windtunnel">;
 
 const PI = Math.PI;
 const none = { outline: "none" } as const;

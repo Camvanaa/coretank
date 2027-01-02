@@ -8,6 +8,7 @@ import type LivingEntity from "../../Live";
 import type ObjectEntity from "../../Object";
 import type Barrel from "../Barrel";
 import type { BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import type Bullet from "./Bullet";
 import { FrozenShot } from "./FrozenShots";
 import { Wind } from "./StormDefense";
@@ -22,6 +23,7 @@ export abstract class FrozenGround extends FrozenShot {
     protected abstract update(tick: number): void;
 
     protected clipMuzzle() {
+        if (this.customOrigin) return;
         const { x, y } = this.owner.positionData.values, to = this.positionData.values;
         const t = Math.min(freeWay(this.game, x, y, to.x, to.y), this.game.arena.shores?.freeWay(x, y, to.x, to.y) ?? 1);
         if (t < 1) {
@@ -31,8 +33,8 @@ export abstract class FrozenGround extends FrozenShot {
         }
     }
 
-    protected land(kind: string, radius: number, width = 0, unlimited = false) {
-        if (!this.place(kind, radius, width, "frozen", unlimited)) {
+    protected land(kind: string, radius: number, width = 0) {
+        if (!this.place(kind, radius, width, "frozen")) {
             this.destroy(false);
             return false;
         }
@@ -43,7 +45,7 @@ export abstract class FrozenGround extends FrozenShot {
     public beforeContacts(tick: number) {
         const { x, y } = this.positionData.values;
         if (!this.allowed || this.deletionAnimation || this.healthData.health <= 0 || this.game.arena.domeGrid?.at(x, y) ||
-            this.game.arena.shortcutAt(x, y) || solidContact(this.game, x, y, 0)) return this.destroy(false);
+            this.game.arena.shortcutAt(x, y) || !this.program?.passesWalls && solidContact(this.game, x, y, 0)) return this.destroy(false);
         this.update(tick);
     }
 
@@ -52,6 +54,7 @@ export abstract class FrozenGround extends FrozenShot {
     public override tick(tick: number) {
         if (!this.hash || !this.allowed) return this.destroy(false);
         if (!this.grounded) super.tick(tick);
+        else if (this.hasProgramTick && this.program) this.program.onTick(tick);
     }
     public override delete() { this.game.entities.weaponAreas.delete(this); super.delete(); }
 }
@@ -59,6 +62,14 @@ export abstract class FrozenGround extends FrozenShot {
 export class DrillRound extends FrozenGround {
     private readonly rules = this.barrelEntity.definition.bullet.drill!;
     private due = 0;
+    private guide?: (speed: number) => void;
+
+    public get burrowing() { return !this.due; }
+    public override guideFlight(steer: (speed: number) => void) { this.guide = steer; }
+    public override bend(angle: number) {
+        if (!this.grounded) super.bend(angle);
+        else if (!this.due && this.program) this.setMovementAngle(this.movementAngle + angle);
+    }
 
     constructor(...args: ConstructorParameters<typeof Bullet>) {
         super(...args);
@@ -67,18 +78,34 @@ export class DrillRound extends FrozenGround {
 
     public override open() { this.land("drill", this.physicsData.size); }
 
+    public override detonateInPlace() {
+        this.burst(this.rules.radius);
+        this.destroy(false);
+    }
+
     protected update(tick: number) {
         if (this.due) {
             this.physicsData.width = Math.max(0, this.due - tick);
-            if (tick >= this.due) {
-                this.burst(this.rules.radius);
-                this.destroy(false);
-            }
+            if (tick >= this.due) this.detonateInPlace();
             return;
         }
-        const { x, y } = this.positionData.values, step = Math.min(this.remaining, this.baseAccel);
+        const { x, y } = this.positionData.values;
+        let step = Math.min(this.remaining, this.baseAccel);
+        if (this.guide && step > 0) {
+            // Burrowing uses a line sweep in beforeContacts instead of normal physics.
+            this.setVelocity(this.movementAngle, step);
+            this.guide(step);
+            if (!this.hash) return;
+            step = this.velocity.magnitude;
+            this.setVelocity(0, 0);
+        }
         const c = Math.cos(this.movementAngle), s = Math.sin(this.movementAngle), bx = x + c * step, by = y + s * step;
-        const clear = Math.min(freeWay(this.game, x, y, bx, by), this.game.arena.shores?.freeWay(x, y, bx, by) ?? 1);
+        const clear = this.program?.passesWalls ? this.game.arena.domeGrid?.freeWay(x, y, bx, by, this.physicsData.size) ?? 1
+            : Math.min(freeWay(this.game, x, y, bx, by), this.game.arena.shores?.freeWay(x, y, bx, by) ?? 1);
+        if (this.program?.passesWalls && clear < 1) {
+            this.domeStopped = true;
+            return this.destroy(false);
+        }
         let distance = clear < 1 ? Math.max(0, step * clear - .01) : step;
         // Pass under the leading edge of the hull before surfacing, so the blast can start behind its shield.
         const along = (p: { x: number; y: number }) => (p.x - x) * c + (p.y - y) * s;
@@ -104,9 +131,9 @@ export class FogCanister extends FrozenGround {
     private elapsed = 0;
     private opened = 0;
 
-    constructor(barrel: Barrel, tank: BarrelBase, def: TankDefinition | null, angle: number, private readonly to: { x: number; y: number }) {
-        super(barrel, tank, def, angle);
-        this.flight = Math.max(1, Math.ceil(Math.hypot(to.x - this.from.x, to.y - this.from.y) / this.baseAccel));
+    constructor(barrel: Barrel, tank: BarrelBase, def: TankDefinition | null, angle: number, private readonly to: { x: number; y: number }, origin?: Origin) {
+        super(barrel, tank, def, angle, origin);
+        this.flight = Math.max(1, Math.ceil(Math.hypot(to.x - this.from.x, to.y - this.from.y) / Math.max(1, this.baseAccel)));
         this.positionData.flags |= PositionFlags.canMoveThroughWalls;
         this.styleData.zIndex = TOP;
     }
@@ -117,16 +144,26 @@ export class FogCanister extends FrozenGround {
 
     public override tick(tick: number) {
         if (!this.allowed || this.deletionAnimation) return this.destroy(false);
+        if (this.hasProgramTick && this.program) {
+            this.program.onTick(tick);
+            if (!this.hash || this.deletionAnimation) return;
+        }
         if (this.grounded) return;
         // The cursor fixes the landing point; wind changes arrival time without moving the target.
-        if (tick > this.spawnTick) this.elapsed += this.windSpeed;
+        if (tick > this.spawnTick) this.elapsed += this.windSpeed * (this.barrelEntity.programPace?.step(tick - this.spawnTick) ?? 1);
         const t = Math.min(1, this.elapsed / this.flight);
         fly(this, this.from, this.to, t, this.size);
         if (t < 1) return;
+        this.impact();
+    }
+
+    public impact() {
         const { x, y } = this.to;
         if (this.game.arena.walls?.isWall(x, y) || solidContact(this.game, x, y, 0)) return this.destroy(false);
-        this.opened = tick;
-        this.land("fog", this.rules.radius, this.rules.ticks, true);
+        this.opened = this.game.tick;
+        this.program?.markLanded();
+        if (!this.hash) return;
+        this.land("fog", this.rules.radius, this.rules.ticks);
     }
 
     protected update(tick: number) {
@@ -154,6 +191,11 @@ export class FogCanister extends FrozenGround {
 }
 
 export class ProximityMine extends FrozenGround {
+    public override detonateInPlace() {
+        this.burst(this.rules.radius);
+        this.destroy(false);
+    }
+
     private readonly rules = this.barrelEntity.definition.bullet.mine!;
     private ready = 0;
     private expires = 0;
@@ -171,9 +213,9 @@ export class ProximityMine extends FrozenGround {
 
     protected override end() {
         if (!this.canPlaceAt()) return this.destroy(false);
-        const { arm, duration, limit } = this.rules;
-        this.owner.reserveGround(limit, (u): u is ProximityMine => u instanceof ProximityMine && u.barrelEntity === this.barrelEntity);
+        const { arm, duration } = this.rules;
         if (!this.land("mine", this.physicsData.size)) return;
+        this.program?.markDeployed(this.game.tick);
         this.physicsData.sides = 1;
         this.physicsData.absorbtionFactor = this.physicsData.pushFactor = 0;
         this.ready = this.game.tick + Math.ceil(arm * SERVER_TPS);

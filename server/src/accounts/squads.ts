@@ -46,6 +46,8 @@ export interface SquadStore {
     /** The account of an access key. */
     owner: (key: string) => string;
     canEnter: (owner: string, zone: SquadZone) => boolean;
+    /** Highest core level of an account (shared level once any core reaches 45). */
+    level: (owner: string) => number;
     /** What mates may see of an account's active loadout. */
     loadout: (owner: string) => SquadMember["loadout"];
 }
@@ -147,20 +149,35 @@ export class Squads {
         return code;
     }
 
-    private byCode(input: string): string {
+    private levelAllowed(a: string, b: string): boolean {
+        return Math.abs(this.store.level(a) - this.store.level(b)) <= SQUAD.levelDiff;
+    }
+
+    private byCode(owner: string, input: string): string {
         const code = normalizeSandboxRoomCode(input);
         if (!this.store.db.prepare("SELECT 1 FROM squads WHERE code=?").get(code)) throw new AccountError("squadInvalid");
+        const members = this.store.db.prepare("SELECT owner FROM squad_members WHERE code=? ORDER BY rowid").all(code);
+        if (!members.length) throw new AccountError("squadInvalid");
+        if (members.length >= SQUAD.size) throw new AccountError("squadFull");
+        if (!this.levelAllowed(owner, String(members[0].owner))) throw new AccountError("squadLevel");
         return code;
     }
 
     private publicSquad(owner: string, now: number): string {
-        const row = this.store.db.prepare(`SELECT code FROM squads WHERE open=1
-            AND code NOT IN (SELECT code FROM squad_kicks WHERE owner=?)
-            AND (SELECT count(*) FROM squad_members m WHERE m.code=squads.code)<?
-            AND EXISTS (SELECT 1 FROM squad_members m WHERE m.code=squads.code AND m.seen>?)
-            ORDER BY random() LIMIT 1`).get(owner, SQUAD.size, now - SILENT_MS);
-        if (!row) throw new AccountError("squadNone");
-        return String(row.code);
+        const myLevel = this.store.level(owner);
+        const rows = this.store.db.prepare(`SELECT s.code,
+            (SELECT m.owner FROM squad_members m WHERE m.code=s.code ORDER BY m.rowid LIMIT 1) AS leader
+            FROM squads s WHERE s.open=1
+            AND s.code NOT IN (SELECT code FROM squad_kicks WHERE owner=?)
+            AND (SELECT count(*) FROM squad_members m WHERE m.code=s.code)<?
+            AND EXISTS (SELECT 1 FROM squad_members m WHERE m.code=s.code AND m.seen>?)
+            ORDER BY random()`).all(owner, SQUAD.size, now - SILENT_MS);
+        for (const row of rows) {
+            if (typeof row.leader === "string" && Math.abs(this.store.level(row.leader) - myLevel) <= SQUAD.levelDiff) {
+                return String(row.code);
+            }
+        }
+        throw new AccountError("squadNone");
     }
 
     /** Carries out a request of the home page and answers with the squad as it is afterwards. */
@@ -198,7 +215,7 @@ export class Squads {
                 if (squad) throw new AccountError("squadInvalid");
                 const name = shorten(body.name);
                 const code = body.action === "create" ? this.found(this.startZone(owner, body.zone), flag(body.open))
-                    : body.action === "join" ? this.byCode(text(body.code)) : this.publicSquad(owner, now);
+                    : body.action === "join" ? this.byCode(owner, text(body.code)) : this.publicSquad(owner, now);
                 return this.add(code, { id: owner, name }, now);
             }
             case "leave":
@@ -305,27 +322,29 @@ export class Squads {
     }
 
     /** The squad into which `host` would invite `guest`, or why he cannot. Without a squad he founds one on acceptance. */
-    invitable(host: string, guest: string): { code: string | null; members: number } | "inSquad" | "full" {
+    invitable(host: string, guest: string): { code: string | null; members: number } | "inSquad" | "full" | "level" {
         const now = this.store.now();
         if (this.of(guest, now)) return "inSquad";
         const squad = this.of(host, now);
-        if (!squad) return { code: null, members: 1 };
-        return squad.members.length < SQUAD.size ? { code: squad.code, members: squad.members.length } : "full";
+        if (squad && squad.members.length >= SQUAD.size) return "full";
+        if (!this.levelAllowed(host, guest)) return "level";
+        return squad ? { code: squad.code, members: squad.members.length } : { code: null, members: 1 };
     }
 
-    /** Puts `guest` into the squad of `host`, both of whom play in `zone`. */
-    accept(host: Player, guest: Player, zone: SquadZone): SquadInviteOutcome {
-        if (EXPEDITION.solo.includes(zone)) return "gone";
+    /** Puts `guest` into the squad of `host`. Both play in co-op zones (`guestZone` defaults to `zone`). */
+    accept(host: Player, guest: Player, zone: SquadZone, guestZone: SquadZone = zone): SquadInviteOutcome {
+        if (EXPEDITION.solo.includes(zone) || EXPEDITION.solo.includes(guestZone)) return "gone";
         return this.store.transaction(() => {
             const now = this.store.now();
             this.sweep(now);
             if (this.of(guest.id, now)) return "inSquad";
             const squad = this.of(host.id, now);
             if (squad && squad.members.length >= SQUAD.size) return "full";
+            if (!this.levelAllowed(host.id, guest.id)) return "level";
             const homeZone = parentZone(zone) ?? zone;
             const code = squad?.code ?? this.found(homeZone, 0);
             if (!squad) this.add(code, host, now, zone);
-            this.add(code, guest, now, zone);
+            this.add(code, guest, now, guestZone);
             return "accepted";
         });
     }

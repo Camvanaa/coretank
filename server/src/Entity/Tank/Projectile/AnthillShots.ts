@@ -21,6 +21,7 @@ import LivingEntity from "../../Live";
 import type ObjectEntity from "../../Object";
 import type Barrel from "../Barrel";
 import TankBody, { type BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import type Bullet from "./Bullet";
 import { fly, markLanding, TOP } from "./lob";
 import { Wind } from "./StormDefense";
@@ -35,14 +36,12 @@ export const BROOD_HATCH_COLOR = 0xdba046;
 
 const ACID_MIN_FLIGHT = 10;
 const LEAF_CORE_RADIUS = 26;
-const MAX_PHEROMONE_TARGETS = 3;
-const MAX_BROOD_ANTS = 8;
 const MAX_BROOD_ANT_LIFE_TICKS = 6 * SERVER_TPS;
 
 const alive = (unit: LivingEntity) => !!unit.hash && !unit.deletionAnimation && unit.healthData.values.health > 0.0001;
 
 // ============================================================================
-// Shared Pheromone Mark Registry (per-tank cap 3, squad-shared summon vuln)
+// Shared Pheromone Mark Registry (squad-shared summon vuln)
 // ============================================================================
 
 interface PheromoneMark {
@@ -135,7 +134,6 @@ function markPheromoneTarget(
     const untilTick = tick + durTicks;
     const vuln = Math.max(0, rules.vuln);
     const tankVuln = Math.max(0, rules.tankVuln);
-    const limit = Math.max(1, Math.min(MAX_PHEROMONE_TARGETS, rules.limit));
 
     const existing = state.marks.find(m => m.target === target);
     if (existing) {
@@ -143,11 +141,6 @@ function markPheromoneTarget(
         existing.vuln = Math.max(existing.vuln, vuln);
         existing.tankVuln = Math.max(existing.tankVuln, tankVuln);
     } else {
-        while (state.marks.length >= limit) {
-            const oldest = state.marks.shift()!;
-            owner.game.dropTether(oldest.tether);
-            removeTargetMark(oldest.target, state);
-        }
         const tether = owner.game.addTether(owner, target, TetherKind.Duel, PHEROMONE_MARK_COLOR);
         state.marks.push({ target, untilTick, vuln, tankVuln, tether });
         addTargetMark(target, state);
@@ -236,7 +229,7 @@ export function canSeePheromoneMark(
 }
 
 // ============================================================================
-// Shared Brood Ant Registry (whole-tank cap of 8 ants)
+// Shared Brood Ant Registry
 // ============================================================================
 
 const tankBroodAnts = new WeakMap<TankBody, BroodAnt[]>();
@@ -247,15 +240,10 @@ function pruneAnts(list: BroodAnt[]): void {
     }
 }
 
-function registerBroodAnt(owner: TankBody, ant: BroodAnt, limit: number): void {
+function registerBroodAnt(owner: TankBody, ant: BroodAnt): void {
     let list = tankBroodAnts.get(owner);
     if (!list) tankBroodAnts.set(owner, list = []);
     pruneAnts(list);
-    const cap = Math.max(1, Math.min(MAX_BROOD_ANTS, limit));
-    while (list.length >= cap) {
-        const oldest = list.shift()!;
-        if (oldest.hash && !oldest.deletionAnimation) oldest.destroy(false);
-    }
     list.push(ant);
 }
 
@@ -308,7 +296,13 @@ LivingEntity.anthillHooks = {
 abstract class AnthillShot extends Ranged {
     /** Snapshot cursor distance along the barrel axis, clamped to [minRange, this.remaining]. */
     protected lockCursorDistance(minRange: number): void {
-        const { x, y } = this.owner.positionData.values, { mouse } = this.owner.inputs;
+        const { mouse } = this.owner.inputs;
+        if (this.customOrigin) {
+            const { x, y } = this.positionData.values;
+            this.remaining = Math.max(0, Math.min(this.remaining, Math.max(minRange, Math.hypot(mouse.x - x, mouse.y - y))));
+            return;
+        }
+        const { x, y } = this.owner.positionData.values;
         const radius = Math.min(this.remaining, Math.max(minRange, Math.hypot(mouse.x - x, mouse.y - y)));
         const dx = this.positionData.values.x - x, dy = this.positionData.values.y - y;
         const c = Math.cos(this.movementAngle), s = Math.sin(this.movementAngle);
@@ -342,15 +336,16 @@ export class AcidShell extends StormShot {
     private pulseShare = 0;
 
     /** Target point along the barrel direction at cursor distance, walking back out of walls/shortcuts. */
-    public static target(barrel: Barrel, tank: BarrelBase): { x: number; y: number } | null {
+    public static target(barrel: Barrel, tank: BarrelBase, origin?: Origin, fromPayload = false): { x: number; y: number } | null {
         const { definition, game } = barrel;
         const rules = definition.bullet.acid!;
-        const { x, y } = tank.getWorldPosition(), { mouse } = tank.inputs;
+        const basePos = fromPayload && origin ? origin : tank.getWorldPosition();
+        const { x, y } = basePos, { mouse } = tank.inputs;
         const lifetime = 1 + ((tank.rootParent as LivingEntity).talents?.range?.lifetime ?? 0) / 100;
         const { leftX, rightX, topY, bottomY } = game.arena.arenaData.values;
         const minRange = rules.minRange;
         const maxRange = rules.range * lifetime;
-        const angle = tank.getWorldAngle() + definition.angle;
+        const angle = origin ? origin.angle : tank.getWorldAngle() + definition.angle;
         const desired = Math.max(minRange, Math.min(maxRange, Math.hypot(mouse.x - x, mouse.y - y)));
 
         for (let d = desired; d >= minRange; d -= 25) {
@@ -365,14 +360,23 @@ export class AcidShell extends StormShot {
         return null;
     }
 
+    public static poolAt(barrel: Barrel, tank: TankBody, origin: Origin): void {
+        const shell = new AcidShell(barrel, tank, tank.definition, origin.angle, origin, origin, true);
+        tank.game.entities.markProgramShot(shell);
+        if (tank.talents) shell.applyTalents(tank.talents);
+        shell.land(tank.game.tick, origin, true);
+    }
+
     public constructor(
         barrel: Barrel,
         tank: BarrelBase,
         tankDefinition: TankDefinition | null,
         shootAngle: number,
         private readonly to: { readonly x: number; readonly y: number },
+        origin?: Origin,
+        poolOnly = false,
     ) {
-        super(barrel, tank, tankDefinition, shootAngle);
+        super(barrel, tank, tankDefinition, shootAngle, origin);
         this.nameData.flags = NameFlags.hiddenName;
         const { x, y } = this.positionData.values;
         this.from = { x, y };
@@ -383,7 +387,7 @@ export class AcidShell extends StormShot {
         this.hasCustomCollision = true;
         this.positionData.values.flags |= PositionFlags.canMoveThroughWalls;
         this.styleData.values.zIndex = TOP;
-        markLanding(this, to, this.rules.radius, this.flight);
+        if (!poolOnly && to !== origin) markLanding(this, to, this.rules.radius, barrel.programPace?.duration(this.flight) ?? this.flight);
     }
 
     public override get chargesCapacitors() { return !this.grounded; }
@@ -395,8 +399,12 @@ export class AcidShell extends StormShot {
 
     public override tick(tick: number) {
         if (!this.hash || !this.allowed || this.deletionAnimation) return this.destroy(false);
+        if (this.hasProgramTick && this.program) {
+            this.program.onTick(tick);
+            if (!this.hash || this.deletionAnimation) return;
+        }
         if (this.grounded) return;
-        if (tick > this.spawnTick) this.elapsed += this.windSpeed;
+        if (tick > this.spawnTick) this.elapsed += this.windSpeed * (this.barrelEntity.programPace?.step(tick - this.spawnTick) ?? 1);
         const t = Math.min(1, this.elapsed / this.flight);
         fly(this, this.from, this.to, t, this.launchRadius);
         if (t < 1) return;
@@ -413,8 +421,9 @@ export class AcidShell extends StormShot {
         unit.applyEffect("deathmark", { amount: this.rules.vuln, durationSec: durSec, sourceKey: this.acidKey });
     }
 
-    private land(tick: number): void {
-        const { x, y } = this.to;
+    public override detonateInPlace() { this.land(this.game.tick, this.positionData.values); }
+
+    private land(tick: number, { x, y } = this.to, poolOnly = false): void {
         const { arena } = this.game;
         if (
             !this.allowed ||
@@ -428,17 +437,19 @@ export class AcidShell extends StormShot {
         }
         this.positionData.x = x;
         this.positionData.y = y;
+        this.program?.markLanded();
+        if (!this.hash) return;
 
-        const { radius, direct, duration, intervalSec, pool, limit } = this.rules;
+        const { radius, direct, duration, intervalSec, pool } = this.rules;
         const total = Math.max(1, Math.ceil(duration * SERVER_TPS));
         const interval = Math.max(1, Math.ceil(intervalSec * SERVER_TPS));
         this.totalTicks = total;
         this.intervalTicks = interval;
 
-        if (!this.owner.isPhased()) {
+        if (!poolOnly && !this.owner.isPhased()) {
             triggerDendroCoresInCircle(this.game, this, x, y, radius, tick);
             for (const unit of livingInCircle(this.game, x, y, radius, u => this.target(u))) {
-                const hit = this.hit(unit, direct);
+                const hit = this.hit(unit, direct, "explosion");
                 if (hit && alive(unit)) this.applyAcidVulnerability(unit, tick);
             }
             this.game.emitVisualEvent({
@@ -451,13 +462,10 @@ export class AcidShell extends StormShot {
             });
         }
 
-        // Per-mount cap (max 3 pools) before TankBody shared ground cap (12).
         if (!this.canPlaceAt(x, y)) {
             this.destroy(false);
             return;
         }
-        const mountCap = Math.max(1, Math.min(3, limit));
-        this.owner.reserveGround(mountCap, (u): u is AcidShell => u instanceof AcidShell && u.grounded && u.barrelEntity === this.barrelEntity);
         if (!this.place("acid", radius, total, "anthill")) {
             this.destroy(false);
             return;
@@ -644,7 +652,7 @@ export class LeafBlade extends AnthillShot {
 }
 
 // ============================================================================
-// 3. Pheromone Gun (信息素炮 · Wind) — Mark up to 3 targets for own summons/turrets/homing
+// 3. Pheromone Gun (信息素炮 · Wind) — Mark targets for own summons/turrets/homing
 // ============================================================================
 
 export class PheromoneDart extends AnthillShot {
@@ -681,13 +689,13 @@ export class PheromoneDart extends AnthillShot {
 }
 
 // ============================================================================
-// 4. Brood Cannon (孵化炮 · Physical) — Cursor-locked egg -> 2 short-lived chasing ants (cap 8)
+// 4. Brood Cannon (孵化炮 · Physical) — Cursor-locked egg -> 2 short-lived chasing ants
 // ============================================================================
 
 export class BroodEgg extends AnthillShot {
     public override nameData: NameGroup = new NameGroup(this);
     private readonly rules = this.barrelEntity.definition.bullet.brood!;
-    public readonly baseDamage = this.damagePerTick;
+    public get baseDamage() { return this.damagePerTick; }
     public readonly baseHealth = this.healthData.values.maxHealth;
     private hatchAt = 0;
 
@@ -714,7 +722,8 @@ export class BroodEgg extends AnthillShot {
 
     public override tick(tick: number) {
         if (this.grounded) {
-            if (!this.hash || !this.allowed) this.destroy(false);
+            if (!this.hash || !this.allowed) { this.destroy(false); return; }
+            if (this.hasProgramTick && this.program) this.program.onTick(tick);
             return;
         }
         super.tick(tick);
@@ -726,6 +735,10 @@ export class BroodEgg extends AnthillShot {
         if (this.healthData.values.health <= 0 || !this.startIncubation()) this.destroy(false);
     }
 
+    public impact() {
+        this.end();
+    }
+
     private startIncubation(): boolean {
         const { x, y } = this.positionData.values;
         if (!this.allowed || solidContact(this.game, x, y, 0) || this.game.arena.walls?.isWall(x, y)) return false;
@@ -734,6 +747,8 @@ export class BroodEgg extends AnthillShot {
         if (!this.place("egg", eggRadius, hatchTicks, "anthill")) return false;
         this.healthData.health = this.healthData.values.maxHealth;
         this.hatchAt = this.game.tick + hatchTicks;
+        this.program?.markLanded();
+        if (!this.hash) return false;
         this.game.entities.weaponAreas.add(this);
         return true;
     }
@@ -783,6 +798,56 @@ export class BroodEgg extends AnthillShot {
         this.game.entities.weaponAreas.delete(this);
         super.delete();
     }
+}
+
+/** Shared with program summons; the Brood Cannon alone owns the ant registry and bite budget. */
+export function sufferBroodRetaliation(ant: LivingEntity, prey: LivingEntity): void {
+    if (!alive(ant) || !alive(prey)) return;
+    const source = (prey.resolveCombatOwnerLiving() ?? prey)._effects?.summary;
+    const { finalDamage, preMitigationDamage } = computeSettledDamage({
+        rawDamage: prey.getCollisionDamageAgainst(ant) * prey.damageFactor(ant) * ant.damageReduction,
+        attackerPhased: source?.isPhased,
+        attackerDamageBoost: source?.damageBoost ?? 0,
+        attackerSuppression: source?.suppression ?? 0,
+        targetVulnerability: 0,
+        targetDefensePoints: ant.getEffectiveDefensePoints(),
+        targetForcefieldReduction: 0,
+    });
+    if (finalDamage > 0) ant.receiveDamage(prey, finalDamage, { preMitigationDamage });
+}
+
+function canChase(ant: LivingEntity, owner: TankBody, unit: LivingEntity, sight: number, burrows: boolean): boolean {
+    if (!alive(unit) || unit.isPhased() || unit.damageReduction <= 0) return false;
+    if (unit.relationsData.values.team === owner.relationsData.values.team) return false;
+    if (unit.isProjectile() || unit.isShield() || unit.isCover()) return false;
+    const { x, y } = ant.positionData.values;
+    const { x: ux, y: uy } = unit.positionData.values;
+    if (Math.hypot(ux - x, uy - y) > sight) return false;
+    if (!burrows && wallsBetween(ant.game, x, y, ux, uy)) return false;
+    if (ant.game.arena.domeGrid?.between({ x, y }, { x: ux, y: uy })) return false;
+    return isTargetTargetableByAutoAim(unit, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ);
+}
+
+export function broodPrey(ant: LivingEntity, owner: TankBody, prey: LivingEntity | undefined, sight: number, tick: number, burrows = false): LivingEntity | undefined {
+    if (prey && !canChase(ant, owner, prey, sight, burrows)) prey = undefined;
+    if ((tick + ant.id) % 4 !== 0) return prey;
+    const markedOwner = hasPheromoneMarks(owner, tick);
+    if (prey && !prey.isDummy() && (!markedOwner || isPheromoneMarkedBy(owner, prey, tick))) return prey;
+    if (isSeekerBlinded(owner)) return undefined;
+    const { x, y } = ant.positionData.values;
+    let bestScore = Infinity;
+    let chosen: LivingEntity | undefined;
+    for (const unit of livingInCircle(ant.game, x, y, sight, u => canChase(ant, owner, u, sight, burrows))) {
+        const dist = Math.hypot(unit.positionData.values.x - x, unit.positionData.values.y - y);
+        const markedBonus = markedOwner && isPheromoneMarkedBy(owner, unit, tick) ? -1e5 : 0;
+        const dummyPenalty = unit.isDummy() ? 2e4 : (unit.entityTags & EntityTags.isTank) ? 1e3 : 0;
+        const score = dist + markedBonus + dummyPenalty;
+        if (score < bestScore) {
+            bestScore = score;
+            chosen = unit;
+        }
+    }
+    return chosen;
 }
 
 export class BroodAnt extends StormShot {
@@ -835,12 +900,13 @@ export class BroodAnt extends StormShot {
         this.biteIntervalTicks = Math.max(1, Math.ceil(this.rules.biteSec * SERVER_TPS));
         this.bitesLeft = Math.max(1, this.rules.maxBites);
 
-        // Strictly capped at <= 6 seconds lifetime.
-        const lifeTicks = Math.min(MAX_BROOD_ANT_LIFE_TICKS, Math.max(1, Math.ceil(this.rules.antLifeSec * SERVER_TPS)));
+        // Strictly capped at <= 6 seconds lifetime for normal Brood Cannon; programmable barrel lifetime modifiers apply freely.
+        const rawLifeTicks = Math.max(1, Math.ceil(this.rules.antLifeSec * SERVER_TPS));
+        const lifeTicks = this.barrelEntity.emitterKey !== undefined ? rawLifeTicks : Math.min(MAX_BROOD_ANT_LIFE_TICKS, rawLifeTicks);
         this.lifeLength = lifeTicks;
         this.expiresAt = this.spawnTick + lifeTicks;
 
-        registerBroodAnt(this.owner, this, this.rules.limit);
+        registerBroodAnt(this.owner, this);
     }
 
     public override isDrone(): boolean { return true; }
@@ -886,57 +952,11 @@ export class BroodAnt extends StormShot {
             }
         }
 
-        this.sufferRetaliation(unit);
+        sufferBroodRetaliation(this, unit);
         if (this.bitesLeft <= 0 || this.healthData.values.health <= 0.0001) {
             this.destroy(true);
         }
         return true;
-    }
-
-    private sufferRetaliation(prey: LivingEntity): void {
-        if (!alive(this) || !alive(prey)) return;
-        const source = (prey.resolveCombatOwnerLiving() ?? prey)._effects?.summary;
-        const { finalDamage, preMitigationDamage } = computeSettledDamage({
-            rawDamage: prey.getCollisionDamageAgainst(this) * prey.damageFactor(this) * this.damageReduction,
-            attackerPhased: source?.isPhased,
-            attackerDamageBoost: source?.damageBoost ?? 0,
-            attackerSuppression: source?.suppression ?? 0,
-            targetVulnerability: 0,
-            targetDefensePoints: this.getEffectiveDefensePoints(),
-            targetForcefieldReduction: 0,
-        });
-        if (finalDamage > 0) this.receiveDamage(prey, finalDamage, { preMitigationDamage });
-    }
-
-    private canChase(unit: LivingEntity): boolean {
-        if (!alive(unit) || unit.isPhased() || unit.damageReduction <= 0) return false;
-        if (unit.relationsData.values.team === this.owner.relationsData.values.team) return false;
-        if (unit.isProjectile() || unit.isShield() || unit.isCover()) return false;
-        const { x, y } = this.positionData.values;
-        const { x: ux, y: uy } = unit.positionData.values;
-        if (Math.hypot(ux - x, uy - y) > this.rules.sight) return false;
-        if (wallsBetween(this.game, x, y, ux, uy)) return false;
-        if (this.game.arena.domeGrid?.between({ x, y }, { x: ux, y: uy })) return false;
-        return isTargetTargetableByAutoAim(unit, x, y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ);
-    }
-
-    private seekPrey(tick: number): LivingEntity | undefined {
-        if (isSeekerBlinded(this.owner)) return undefined;
-        const { x, y } = this.positionData.values;
-        const markedOwner = hasPheromoneMarks(this.owner, tick);
-        let bestScore = Infinity;
-        let chosen: LivingEntity | undefined;
-        for (const unit of livingInCircle(this.game, x, y, this.rules.sight, u => this.canChase(u))) {
-            const dist = Math.hypot(unit.positionData.values.x - x, unit.positionData.values.y - y);
-            const markedBonus = markedOwner && isPheromoneMarkedBy(this.owner, unit, tick) ? -1e5 : 0;
-            const dummyPenalty = unit.isDummy() ? 2e4 : (unit.entityTags & EntityTags.isTank) ? 1e3 : 0;
-            const score = dist + markedBonus + dummyPenalty;
-            if (score < bestScore) {
-                bestScore = score;
-                chosen = unit;
-            }
-        }
-        return chosen;
     }
 
     public override tick(tick: number) {
@@ -961,18 +981,7 @@ export class BroodAnt extends StormShot {
         }
 
         const jammed = !!this.owner._effects?.jammed;
-        if (jammed) {
-            this.prey = undefined;
-        } else {
-            if (this.prey && !this.canChase(this.prey)) this.prey = undefined;
-            const needsRetarget =
-                !this.prey ||
-                this.prey.isDummy() ||
-                (hasPheromoneMarks(this.owner, tick) && !isPheromoneMarkedBy(this.owner, this.prey, tick));
-            if (needsRetarget && (tick + this.id) % 4 === 0) {
-                this.prey = this.seekPrey(tick);
-            }
-        }
+        this.prey = jammed ? undefined : broodPrey(this, this.owner, this.prey, this.rules.sight, tick);
 
         const pos = this.positionData.values;
         const speed = this.rules.antSpeed * (jammed ? 0.5 : 1);

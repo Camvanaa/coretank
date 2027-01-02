@@ -9,6 +9,7 @@ import LivingEntity from "../../Live";
 import type ObjectEntity from "../../Object";
 import type Barrel from "../Barrel";
 import type TankBody from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import Bullet from "./Bullet";
 import Drone from "./Drone";
 import { pitShot } from "./PitShots";
@@ -76,7 +77,7 @@ export class PitCompanions {
     }
 }
 
-class Blade extends Bullet {
+export class Blade extends Bullet {
     private active = false;
     public lostAt?: number;
     public override destroy(animate = true) {
@@ -135,7 +136,7 @@ const beast = {
 };
 
 /** A body of its own: it strolls near the tank, runs at its prey and is hurt by it. Its place in the cage stays taken until it dies. */
-class Beast extends Drone {
+export class Beast extends Drone {
     private readonly rules = this.barrelEntity.definition.bullet.beast!;
     public lostAt?: number;
     public override destroy(animate = true) {
@@ -151,8 +152,8 @@ class Beast extends Drone {
     private pulse = Math.floor(Math.random() * beast.pulse);
     private heading = 0;
 
-    constructor(barrel: Barrel, private owner: TankBody, out: number) {
-        super(barrel, owner, owner.definition, 0);
+    constructor(barrel: Barrel, private owner: TankBody, out: number, origin?: Origin) {
+        super(barrel, owner, owner.definition, 0, origin);
         pitShot(this, "beast");
         this.ai.enabled = false;
         this.physicsData.values.sides = 1;
@@ -163,8 +164,10 @@ class Beast extends Drone {
         this.strength = this.healthData.values.maxHealth;
         this.healthData.values.health = this.healthData.values.maxHealth = this.rules.hide * this.strength;
         const x = Math.cos(out), y = Math.sin(out);
-        this.positionData.values.x = owner.positionData.x + x;
-        this.positionData.values.y = owner.positionData.y + y;
+        if (!origin) {
+            this.positionData.values.x = owner.positionData.x + x;
+            this.positionData.values.y = owner.positionData.y + y;
+        }
         this.positionData.values.angle = this.heading = out;
         this.knock = { x: this.rules.speed * x, y: this.rules.speed * y };
     }
@@ -208,6 +211,15 @@ class Beast extends Drone {
         this.velocity.add({ x, y });
         this.knock.x += x;
         this.knock.y += y;
+    }
+
+    public override cancelInwardVelocity(nx: number, ny: number, elasticity = 0): void {
+        super.cancelInwardVelocity(nx, ny, elasticity);
+        const inward = Math.min(0, this.knock.x * nx + this.knock.y * ny);
+        if (inward < 0) {
+            this.knock.x -= inward * nx;
+            this.knock.y -= inward * ny;
+        }
     }
 
     public override tryCustomImpact(other: LivingEntity) {

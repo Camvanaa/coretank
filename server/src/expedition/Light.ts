@@ -1,4 +1,5 @@
 import { pyramidLamps } from "../../../shared/src/catalog/pyramidMap";
+import { PROGRAM_LIGHTS } from "../../../shared/src/program/looks";
 import type Client from "../Client";
 import { EntityTags } from "../Const/Enums";
 import type LivingEntity from "../Entity/Live";
@@ -164,6 +165,7 @@ export class Light implements LightMask {
     private bossRef: Pharaoh | null = null;
     private readonly playerLightByClient = new Map<Client, LightCircle>();
     private readonly playerLights: LightCircle[] = [];
+    private readonly programLights = new Map<LivingEntity, { count: number; radius: number; flag: number }>();
     private readonly obeliskCells: (LightCircle[] | undefined)[];
     private readonly activeObeliskCells: number[] = [];
     private readonly anyPlayerCells: (LightCircle[] | undefined)[];
@@ -479,10 +481,27 @@ export class Light implements LightMask {
         }
     }
 
-    /**
-     * Rebuilds the dynamic light source lists (active players, Obelisks, Pharaoh ref, mob cell index)
-     * ONCE per tick. Static permanent lamps and visibility bitmasks are never recomputed.
-     */
+    /** Several mounted torches can share one moving light without removing each other's marker. */
+    public addProgramLight(source: LivingEntity, kind: keyof typeof PROGRAM_LIGHTS): () => void {
+        const light = this.programLights.get(source) ?? { ...PROGRAM_LIGHTS[kind], count: 0 };
+        light.count++;
+        this.programLights.set(source, light);
+        if (source.nameData) source.nameData.flags |= light.flag;
+        return () => {
+            if (--light.count === 0) {
+                this.programLights.delete(source);
+                if (source.nameData) source.nameData.flags &= ~light.flag;
+            }
+        };
+    }
+
+    private addDynamicCircle(x: number, y: number, cell: number, radius: number): void {
+        const exitR = radius + LIGHT_EXIT_HYSTERESIS;
+        this.bucketDynamicCircle({ x, y, radius, rSq: radius * radius, exitRSq: exitR * exitR, cell },
+            this.obeliskCells, this.activeObeliskCells, true);
+    }
+
+    /** Rebuild the dynamic light and mob grids once per tick, keeping the static visibility masks. */
     public update(tick: number): void {
         this.updatedTick = tick;
 
@@ -547,18 +566,18 @@ export class Light implements LightMask {
             if (mob instanceof Pharaoh) {
                 this.bossRef = mob;
             } else if (mob instanceof Obelisk && cell >= 0 && !this.isBossCell[cell]) {
-                const radius = mob.lightRadius > 0 ? mob.lightRadius : LIGHT_RADIUS.obelisk;
-                const exitR = radius + LIGHT_EXIT_HYSTERESIS;
-                const circle: LightCircle = {
-                    x,
-                    y,
-                    radius,
-                    rSq: radius * radius,
-                    exitRSq: exitR * exitR,
-                    cell,
-                };
-                this.bucketDynamicCircle(circle, this.obeliskCells, this.activeObeliskCells, true);
+                this.addDynamicCircle(x, y, cell, mob.lightRadius > 0 ? mob.lightRadius : LIGHT_RADIUS.obelisk);
             }
+        }
+        for (const [source, light] of this.programLights) {
+            if (!source.hash || source.deletionAnimation) {
+                this.programLights.delete(source);
+                continue;
+            }
+            // Landing can replace a projectile's name flags.
+            if (source.nameData) source.nameData.flags |= light.flag;
+            const { x, y } = source.positionData.values, cell = this.cellAt(x, y);
+            if (cell >= 0 && !this.isBossCell[cell]) this.addDynamicCircle(x, y, cell, light.radius);
         }
     }
 
@@ -624,7 +643,7 @@ export class Light implements LightMask {
             }
         }
 
-        // 3. Dynamic Obelisks (pre-bucketed into visible cells once per tick).
+        // 3. Dynamic lights (pre-bucketed into visible cells once per tick).
         const obelisks = this.obeliskCells[cell];
         if (obelisks !== undefined && obelisks.length > 0) {
             for (let i = 0; i < obelisks.length; i++) {

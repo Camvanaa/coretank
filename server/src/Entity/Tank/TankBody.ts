@@ -46,9 +46,10 @@ import {
     temperBaseDpBonus, temperBonus, temperCombatScale, temperCooldownScale, temperHpScale, temperPassiveScale, temperPlateSkill,
     WEAPON_BY_ID, TetherKind, VisualEventKind, type ActiveSkillDef, type CompactLoadout, type CoreDef, type CoreId, type CoreTemperLevel, type PassiveSkillDef, type Rarity, type TankModel,
 } from "../../../../shared/src";
+import type { Mob } from "../../expedition/Mob";
 import { dashEndpoint, resolveSolidWalls } from "../../Physics/SolidWalls";
 import { attachCoreEmblem, attachCoreTankAutoTurret, buildTankFromLoadout, createPlateArm, createRocketLauncherBase } from "../../coretank/loadout";
-import { PlateShields } from "../../coretank/shields/PlateShields";
+import { PlateShields, type ProgramShield } from "../../coretank/shields/PlateShields";
 import type { ShieldEntity } from "../../coretank/shields/ShieldBase";
 import { healTank } from "../../coretank/heal";
 import { Dash, type DashCharges } from "../../coretank/dash";
@@ -61,6 +62,13 @@ import { ASSIST_WINDOW_TICKS, type CombatActorRef, type KillAttribution } from "
 import { clearElementDebuffsOnPhase, clearElementState, clearOwnerDendroCores } from "../../coretank/elementCombat";
 import type AutoTurret from "./AutoTurret";
 import type { SpiralTankHooks } from "../../expedition/SpiralHooks";
+import {
+    ProgramRunner,
+    sameEtchedProgram,
+    TankProgramState,
+    type PreservedProgramState,
+    type ProgramHudSnapshot,
+} from "../../coretank/program/runner";
 
 /** Minimal deployable lifecycle handle stored on TankBody (avoids circular runtime imports). */
 export interface TankDeployableHandle {
@@ -98,6 +106,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     /** The tank's CoreTank inner-ring auto turrets, if any. */
     public autoTurrets: AutoTurret[] = [];
     public override plates: PlateShields | null = null;
+    public programShields?: Set<ProgramShield>;
     /** The tank's addons, if any. */
     private addons: Addon[] = [];
     /** Mounted conventional weapon visual entities (barrels, trapper tips, launchers, auto-turrets) hidden when stowed. */
@@ -120,6 +129,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
     /** Whether conventional weapons may fire (can be stowed by abilities in #12/#17). */
     public weaponsEnabled = true;
+    private cubeUntil = 0;
     /** Base defense points granted by the equipped CoreTank core (used in #11 damage pipeline). */
     public baseDefensePoints = 0;
     /** Equipped CoreTank core id, if spawned via applyLoadout. */
@@ -184,6 +194,17 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public lastWeaponFireTick: number = -1;
     /** Last damage taken from or dealt to another combatant, including damage over time. */
     public lastCombatTick = -Infinity;
+    /** Last combat damage taken or dealt (including PvP dealt), used by programmable barrel 8s use restoration. */
+    public lastProgramCombatTick = -Infinity;
+    /** Session-only merit for programmable barrel circuits; cleared on death or leaving the zone. */
+    public merit = 0;
+    /** Exclusive tick until which Bloodlust exposure adds +15% incoming damage (non-stacking). */
+    private programExposedUntil = 0;
+    /** Mounted programmable barrel runners (null for tanks without programmable barrels). */
+    public programRunners: ProgramRunner[] | null = null;
+    /** Shared per-tank programmable barrel state (lazily allocated only when needed). */
+    private programState: TankProgramState | null = null;
+    private static readonly EMPTY_PROGRAM_HUD: readonly ProgramHudSnapshot[] = Object.freeze([]);
     public capacitors?: Capacitors;
     public readonly overheaters: (Overheater | undefined)[] = [];
     public readonly recasters: (Recaster | undefined)[] = [];
@@ -192,42 +213,59 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         for (const r of this.recasters) r?.destroy();
         this.recasters.length = 0;
     }
+
+    public getOrCreateProgramState(): TankProgramState {
+        return (this.programState ??= new TankProgramState());
+    }
+
+    public applyProgramExposed(ticks: number): void {
+        if (ticks > 0) {
+            this.programExposedUntil = Math.max(this.programExposedUntil, this.game.tick + Math.ceil(ticks));
+        }
+    }
+
+    /** Read-only HUD snapshots (mana, delay, recharge, remaining uses) of mounted programmable barrels. */
+    public getProgramStates(): readonly ProgramHudSnapshot[] {
+        const runners = this.programRunners;
+        if (!runners || runners.length === 0) return TankBody.EMPTY_PROGRAM_HUD;
+        return runners.map((r) => r.snapshot());
+    }
+
+    private clearProgramRunners(): void {
+        if (this.programRunners) {
+            for (let i = 0; i < this.programRunners.length; i++) {
+                this.programRunners[i].destroy();
+            }
+            this.programRunners = null;
+        }
+    }
     /** A shot fired before a blink cannot leave a new object behind afterwards. */
     public relocation = 0;
+    /** Unlike relocation, this does not change on an ordinary blink. */
+    public travelVersion = 0;
     private weaponGround?: Set<ObjectEntity>;
-    private unlimitedWeaponGround?: Set<ObjectEntity>;
 
-    public placeWeaponGround(item: ObjectEntity, unlimited = false) {
-        if (unlimited) {
-            (this.unlimitedWeaponGround ??= new Set()).add(item);
-            return;
-        }
-        const ground = this.weaponGround ??= new Set();
-        if (ground.size >= 12) ground.values().next().value?.destroy(false);
-        ground.add(item);
+    public placeWeaponGround(item: ObjectEntity) {
+        (this.weaponGround ??= new Set()).add(item);
     }
 
     public removeWeaponGround(item: ObjectEntity) {
         this.weaponGround?.delete(item);
-        this.unlimitedWeaponGround?.delete(item);
     }
 
-    /** Make room under the weapon's own limit before applying the shared limit. Oldest comes first. */
-    public reserveGround<T extends ObjectEntity>(limit: number, matches: (item: ObjectEntity) => item is T): T[] {
-        const kept: T[] = [];
-        if (this.weaponGround) for (const item of this.weaponGround) if (matches(item)) kept.push(item);
-        while (kept.length >= limit) kept.shift()!.destroy(false);
-        return kept;
-    }
-
-    public clearWeaponGround() {
+    public clearWeaponGround(blink = false) {
         this.relocation++;
+        if (this.inTransit) this.travelVersion++;
         LivingEntity.onClearWeaponGround?.(this);
         for (const barrel of this.barrels) if (barrel.definition.bullet.crucible) barrel.resetCrucible();
-        if (this.weaponGround) for (const item of this.weaponGround) item.destroy(false);
-        if (this.unlimitedWeaponGround) for (const item of this.unlimitedWeaponGround) item.destroy(false);
-        this.weaponGround = undefined;
-        this.unlimitedWeaponGround = undefined;
+        if (this.weaponGround) {
+            for (const item of Array.from(this.weaponGround)) {
+                if (blink && item.nameData?.values.name.startsWith("ground:program:")) continue;
+                this.weaponGround.delete(item);
+                item.destroy(false);
+            }
+            if (!this.weaponGround.size) this.weaponGround = undefined;
+        }
     }
     /** Held off the field until the destination accepts the connection or the crossing times out. */
     public inTransit = false;
@@ -316,6 +354,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.capacitors = undefined;
         this.overheaters.length = 0;
         this.clearRecasters();
+        this.clearProgramRunners();
+        this.programState = null;
+        this.programExposedUntil = 0;
         this.hasRail = false;
         // Delete old barrels and addons
         for (let i = 0; i < this.children.length; ++i) {
@@ -425,6 +466,19 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.capacitors = undefined;
         this.overheaters.length = 0;
         this.clearRecasters();
+        let preservedPrograms: Map<string, PreservedProgramState> | null = null;
+        if (remount && this.programRunners) {
+            preservedPrograms = new Map();
+            for (let i = 0; i < this.programRunners.length; i++) {
+                const r = this.programRunners[i];
+                preservedPrograms.set(r.instanceId ?? String(r.weaponIndex), r.preserveState());
+            }
+        }
+        this.clearProgramRunners();
+        if (!remount) {
+            this.programState = null;
+            this.programExposedUntil = 0;
+        }
         if (this.coreId !== loadout.core) this.resetDash();
         const previous = this.mountedParts;
         const stowed = !this.weaponsEnabled;
@@ -525,14 +579,22 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             const { definition } = barrel;
             if (definition.bullet.heat) this.overheaters[definition.weaponIndex!] = new Overheater(definition.bullet.heat);
             if (definition.bullet.recast) this.recasters[definition.weaponIndex!] = new Recaster(barrel, this, definition.bullet.recast);
+            if (definition.isEtched && definition.etched) {
+                const key = definition.instanceId ?? String(definition.weaponIndex);
+                const preserved = preservedPrograms?.get(key);
+                const runner = new ProgramRunner(barrel, this, definition.weaponIndex!, definition.etched, definition.instanceId, preserved);
+                barrel.program = runner;
+                (this.programRunners ??= []).push(runner);
+            }
         }
-        this.hasRail = this.barrels.some(b => b.definition.bullet.rail);
+        this.hasRail = this.barrels.some(b => b.definition.bullet.rail) ||
+            (this.programRunners?.some(r => r.hasRailCircuit()) ?? false);
 
         // Snapshot all conventional weapon children before postAddon (Spikes) & Core Emblem so stowing
         // hides only conventional weapons while keeping hull spikes & emblem visible.
         this.weaponVisuals = this.children.slice(first);
 
-        if (built.plates.length || this.plates) this.plates = new PlateShields(this, built.plates, remount, this.plates);
+        if (built.plates.length || this.plates || this.programShields?.size) this.plates = new PlateShields(this, built.plates, remount, this.plates);
 
         if (tank.postAddon) {
             const AddonConstructor = AddonById[tank.postAddon];
@@ -542,6 +604,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         attachCoreEmblem(this, built.core);
         this.mountedParts = this.children.slice(first);
         if (remount && stowed) this.setWeaponsStowed(true);
+        if (this.cubeUntil) this.setCube(true);
 
         camera.cameraData.tankOverride = tank.name;
         camera.setFieldFactor(tank.fieldFactor);
@@ -777,7 +840,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     protected override incomingFactor() {
         const directDr = this.suppressActiveDirectDr ? 1 : Math.max(0, 1 - this.activeDirectDamageReduction);
-        return directDr * (this.dash?.damageFactor ?? 1) * (this.beacon?.factor ?? 1) * (this.spiral?.incomingFactor?.(this.game.tick) ?? 1);
+        const exposed = this.game.tick < this.programExposedUntil ? 1.15 : 1;
+        return directDr * exposed * (this.dash?.damageFactor ?? 1) * (this.beacon?.factor ?? 1) * (this.spiral?.incomingFactor?.(this.game.tick) ?? 1);
     }
 
     public setBeacon(light?: TankBody["beacon"]) {
@@ -813,9 +877,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     /** Instant relocation ignores the intervening terrain. A closed gate only blocks landing inside it. */
-    public blinkTo(x: number, y: number) {
+    public blinkTo(x: number, y: number, travelling = false) {
         this.stopKitDash();
-        this.clearWeaponGround();
+        this.clearWeaponGround(!travelling);
         this.wave = undefined;
         const { arena } = this.game, from = this.positionData.values;
         const grid = arena.domeGrid;
@@ -882,7 +946,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public travelTo(x: number, y: number) {
-        this.blinkTo(x, y);
+        this.game.entities.programGravity?.clear(this);
+        this.programCurses?.clear();
+        this.travelVersion++;
+        this.blinkTo(x, y, true);
         this.inputs.movement.set({ x: 0, y: 0 });
         this.game.arena.updateShelter?.(this, this.game.tick);
         this.plates?.syncPositions();
@@ -896,6 +963,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
             if (shot.isDrone()) shot.destroy(false);
             else if (shot instanceof Harpoon) shot.cutLine();
         }
+        // Restore program uses after the departing summons have vacated their slots.
+        if (this.programRunners) {
+            for (let i = 0; i < this.programRunners.length; i++) this.programRunners[i].onTravel();
+        }
         this.game.removeTether(this);
         for (const line of this.game.activeTethers.slice()) if (line.target === this) line.onTargetTravel?.();
     }
@@ -903,8 +974,15 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public expeditionSwap(loadout: CompactLoadout & { temper?: number }, build: number, level: number, sameUnit: boolean) {
         const old = this.loadout!.weapons;
         const ready = loadout.weapons.map(weapon => {
-            const i = sameUnit ? old.findIndex(w => w.kind === weapon.kind && w.rarity === weapon.rarity &&
-                w.mount === weapon.mount && w.aim === weapon.aim) : -1;
+            if (!sameUnit) return this.game.tick + 63;
+            if (weapon.kind === "etched" && weapon.instanceId) {
+                const i = old.findIndex(w => w.kind === "etched" && w.instanceId === weapon.instanceId);
+                if (i < 0) return this.game.tick + 63;
+                const unchanged = old[i].mount === weapon.mount && old[i].aim === weapon.aim && sameEtchedProgram(old[i].etched, weapon.etched);
+                return unchanged ? (this.weaponReady[i] ?? 0) : this.game.tick + 63;
+            }
+            const i = old.findIndex(w => w.kind === weapon.kind && w.rarity === weapon.rarity &&
+                w.mount === weapon.mount && w.aim === weapon.aim);
             return i < 0 ? this.game.tick + 63 : this.weaponReady[i] ?? 0;
         });
         const ratio = this.healthData.health / this.healthData.maxHealth;
@@ -981,6 +1059,8 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         LivingEntity.anthillHooks?.clearOwner(this);
         clearOwnerDendroCores(this.game, this);
         const phase = this.dash && this.coreId === loadout.core ? Math.min(this.dash.phaseEnd - nowTick, this.effects.getRemainingTicks("phase", nowTick)) : 0;
+        this.game.entities.programGravity?.clear(this);
+        this.programCurses?.clear();
         this.effects.clearAll(nowTick, true);
         clearElementState(this);
         if (phase > 0) this.applyEffect("phase", { durationSec: phase / SERVER_TPS });
@@ -1410,6 +1490,35 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         if (!this.dash?.running && !this.isKitDashing()) super.addVelocity(angle, magnitude);
     }
 
+    public override addContactKnockback(vx: number, vy: number): void {
+        if (!this.dash?.running && !this.isKitDashing()) super.addContactKnockback(vx, vy);
+    }
+
+    /** Stride velocity during a talent dash or core kit dash. */
+    public get dashStride(): { x: number; y: number } | undefined {
+        const tick = this.game.tick;
+        if (this.isKitDashing(tick)) {
+            const d = this.kitDash!;
+            const pace = dashPace(tick - d.start, d.ticks);
+            return { x: d.vx * pace, y: d.vy * pace };
+        }
+        return this.dash?.running ? this.dash.stride : undefined;
+    }
+
+    public polymorph(until: number) {
+        this.cubeUntil = until;
+        this.setCube(true);
+    }
+
+    private setCube(on: boolean) {
+        this.effects.setPolymorphed(on, this.game.tick);
+        this.physicsData.sides = on ? 4 : this.definition!.sides;
+        this.physicsData.size = on ? 29 : this.baseSize * this.scaleFactor;
+        this.setWeaponsStowed(!this.weaponsEnabled);
+    }
+
+    public get polymorphed() { return !!this.cubeUntil; }
+
     /** Whether barrels/turrets may fire this tick (blocked by Levitate or stowed weapons). */
     public canFireWeapons(): boolean {
         return !this.inTransit && this.weaponsEnabled && this.effects.summary.canFire;
@@ -1426,7 +1535,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         for (let i = 0; i < this.weaponVisuals.length; i++) {
             const part = this.weaponVisuals[i];
             if (!Entity.exists(part)) continue;
-            if (stowed) {
+            if (stowed || this.cubeUntil) {
                 part.styleData.flags &= ~StyleFlags.isVisible;
             } else {
                 part.styleData.flags |= StyleFlags.isVisible;
@@ -1456,7 +1565,10 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public override onPassiveDamaged(amount: number, source: LivingEntity | null, sourceActor: CombatActorRef | null, isPoison: boolean): void {
-        if (amount > 0 && sourceActor && sourceActor.ownerTank !== this) this.lastCombatTick = this.game.tick;
+        if (amount > 0 && sourceActor && sourceActor.ownerTank !== this) {
+            this.lastCombatTick = this.game.tick;
+            this.lastProgramCombatTick = this.game.tick;
+        }
         this.passiveController.onDamaged({ amount, source, sourceActor, isPoison, tick: this.game.tick });
         this.spiral?.onDamaged?.(amount, source, sourceActor, isPoison, this.game.tick);
     }
@@ -1525,6 +1637,17 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     ): void {
         if (this.capacitors && isWeapon && !isSkill && !isPoison && source && source.getMeterWeaponIndex() >= 0 &&
             !victim.isShield() && (!victim.isProjectile() || victim.isDrone())) this.capacitors.hit(source, this.game.tick);
+        if (this.programRunners !== null) {
+            if (amount > 0 && victim !== this && !victim.isShield() && (!victim.isProjectile() || victim.isDrone())) {
+                this.lastProgramCombatTick = this.game.tick;
+            }
+            if (isWeapon && !isSkill && !isPoison && source && source.getMeterWeaponIndex() >= 0 &&
+                !victim.isShield() && (!victim.isProjectile() || victim.isDrone())) {
+                for (let i = 0; i < this.programRunners.length; i++) {
+                    this.programRunners[i].onTankDealDamage(source, this.game.tick);
+                }
+            }
+        }
         const bodyCount = this.talents?.bodycount;
         if (bodyCount) this.recordBodyCountDamage(victim, amount, bodyCount);
         this.passiveController.onDealDamage({ victim, amount, source, isWeapon, isSkill, isPoison, tick: this.game.tick });
@@ -1533,6 +1656,17 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     public override onPassiveKill(victim: LivingEntity, attribution: KillAttribution): void {
         const combatTarget = Boolean(victim.countsAsKill() && (victim.entityTags & (EntityTags.isTank | EntityTags.isMob)));
+        if (combatTarget) {
+            if ((victim.entityTags & EntityTags.isTank) !== 0) {
+                this.merit += 200;
+            } else if ((victim.entityTags & EntityTags.isMob) !== 0) {
+                if (victim.isExpeditionBoss()) {
+                    this.merit += 1000;
+                } else {
+                    this.merit += (victim as Mob).isElite ? 100 : 20;
+                }
+            }
+        }
         this.applyKillBonuses(combatTarget);
         this.passiveController.onKill({ victim, attribution, tick: this.game.tick });
         this.spiral?.onKill?.(victim, attribution, this.game.tick);
@@ -1548,11 +1682,14 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public override onPassiveDeath(killer: LivingEntity | null, attribution: KillAttribution): void {
+        this.travelVersion++;
         this.clearWeaponGround();
         LivingEntity.anthillHooks?.clearOwner(this);
         this.capacitors = undefined;
         this.overheaters.length = 0;
         this.clearRecasters();
+        this.merit = 0;
+        this.programExposedUntil = 0;
         this.wave = undefined;
         this.stopKitDash();
         this.resetBodyCount();
@@ -1727,6 +1864,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
 
     /** Destroys the tank body. Extends LivivingEntity.destroy(animate); */
     public destroy(animate=true) {
+        this.travelVersion++;
         this.spiral?.onDestroy?.(this.game.tick);
         this.spiral = null;
         this.clearWeaponGround();
@@ -1734,6 +1872,9 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         this.capacitors = undefined;
         this.overheaters.length = 0;
         this.clearRecasters();
+        this.clearProgramRunners();
+        this.merit = 0;
+        this.programExposedUntil = 0;
         this.resetDash();
         this.resetPitModules();
         this.resetBodyCount();
@@ -1772,11 +1913,15 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     }
 
     public delete() {
+        this.travelVersion++;
         this.clearWeaponGround();
         LivingEntity.anthillHooks?.clearOwner(this);
         this.capacitors = undefined;
         this.overheaters.length = 0;
         this.clearRecasters();
+        this.clearProgramRunners();
+        this.merit = 0;
+        this.programExposedUntil = 0;
         this.clearDuel();
         if (this.cameraEntity.cameraData.values.player === this) this.cameraEntity.cameraData.FOV = 0.4;
         super.delete();
@@ -1799,19 +1944,20 @@ export default class TankBody extends LivingEntity implements BarrelBase {
     public override applyPhysics() {
         if (this.inTransit) return;
         if (this.healthData.health > .0001) {
-            const tick = this.game.tick;
-            if (this.isKitDashing(tick)) {
-                const d = this.kitDash!;
-                const pace = dashPace(tick - d.start, d.ticks);
-                this.velocity.set({ x: d.vx * pace, y: d.vy * pace });
-            } else if (this.dash?.running) {
-                this.velocity.set(this.dash.stride);
+            const stride = this.dashStride;
+            if (stride) {
+                this.velocity.set(stride);
+                this.clearContactKnockback();
             }
         }
         super.applyPhysics();
     }
 
     public tick(tick: number) {
+        if (this.cubeUntil && tick >= this.cubeUntil) {
+            this.cubeUntil = 0;
+            this.setCube(false);
+        }
         if (this.inTransit) return;
         if (this.opponent && !this.dueling) this.clearDuel();
         this.game.arena.updateShelter?.(this, tick);
@@ -1836,7 +1982,7 @@ export default class TankBody extends LivingEntity implements BarrelBase {
         const kitDashing = this.isKitDashing(tick);
         const kitLastStep = this.isKitDashLastStep(tick);
         const dashing = this.dash?.running || kitDashing;
-        if (this.inputs.movement.magnitude > 0.01 || this.velocity.magnitude > 0.01) this.stillSince = tick;
+        if (this.inputs.movement.magnitude > 0.01 || this.velocity.magnitude > 0.01 || this.contactKbX * this.contactKbX + this.contactKbY * this.contactKbY > 0.0001) this.stillSince = tick;
         if (this.dash?.lastStep || kitLastStep) {
             const v = this.velocity, scale = dashExitScale(v.x, v.y, this.baseMovementSpeed * this.talentSpeed(tick));
             v.x *= scale;

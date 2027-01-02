@@ -26,8 +26,6 @@ const convo = new ArrayBuffer(4);
 const i32 = new Int32Array(convo);
 const f32 = new Float32Array(convo);
 
-const Encoder: TextEncoder = new TextEncoder();
-
 const endianSwap = (num: number) =>
     ((num & 0xff) << 24) |
     ((num & 0xff00) << 8) |
@@ -60,6 +58,11 @@ export default class Writer {
 
     public get offset(): number {
         return this._at;
+    }
+
+    public reset(): this {
+        this._at = 0;
+        return this;
     }
 
     public get buffer(): Buffer {

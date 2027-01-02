@@ -18,6 +18,7 @@ import type ObjectEntity from "../../Object";
 import type AutoTurret from "../AutoTurret";
 import type Barrel from "../Barrel";
 import TankBody, { type BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import Bullet from "./Bullet";
 import { pastSlabs, type Slab } from "./ForgeGround";
 import type { ShieldEntity } from "../../../coretank/shields/ShieldBase";
@@ -78,9 +79,9 @@ export function seek(turret: AutoTurret, range: number, heals: boolean): ObjectE
 }
 
 /** A shot that is there and gone at once. As a bullet it carries the strength and the talents of its barrel; nobody ever sees it. */
-abstract class Flash extends Bullet {
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
-        super(barrel, tank, tankDefinition, shootAngle);
+export abstract class Flash extends Bullet {
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, origin?: Origin) {
+        super(barrel, tank, tankDefinition, shootAngle, origin);
         this.isPhysical = false;
         this.reflectsOffMirror = false;
         this.baseSpeed = this.baseAccel = 0;
@@ -94,7 +95,8 @@ abstract class Flash extends Bullet {
     protected abstract act(): void;
 
     /** Beside a wall the muzzle is in it or beyond it: then nothing comes out. */
-    protected get isBlocked() {
+    public get isBlocked() {
+        if (this.customOrigin) return false;
         const { x, y } = this.tank.getWorldPosition(), { x: mx, y: my } = this.positionData.values;
         return wallsBetween(this.game, x, y, mx, my);
     }
@@ -110,8 +112,8 @@ abstract class Flash extends Bullet {
 
 /** One that has somebody to hit before it is there. */
 abstract class Ray extends Flash {
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, protected readonly prey: ObjectEntity) {
-        super(barrel, tank, tankDefinition, shootAngle);
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, protected readonly prey: ObjectEntity, origin?: Origin) {
+        super(barrel, tank, tankDefinition, shootAngle, origin);
     }
 
     public override tick() {
@@ -125,7 +127,7 @@ abstract class Ray extends Flash {
 /** The flash of an Arc Coil, which jumps on to the units around the one it hits. */
 export class Arc extends Ray {
     protected act() {
-        const { jumps, reach, loss } = this.barrelEntity.definition.bullet.arc!, { team } = this.relationsData.values, struck = new Set<LivingEntity>();
+        const { jumps, reach, loss, width = 28 } = this.barrelEntity.definition.bullet.arc!, { team } = this.relationsData.values, struck = new Set<LivingEntity>();
         const { color, foes } = eventColor(this);
         if (!this.prey.healthData) {
             if (this.resolveCombatOwnerLiving()?.isPhased()) return;
@@ -133,7 +135,8 @@ export class Arc extends Ray {
             if (wallsBetween(this.game, x, y, to.x, to.y)) return;
             this.game.emitVisualEvent({ kind: VisualEventKind.Arc, x, y, to, radius: Math.hypot(to.x - x, to.y - y), color, durationMs: 200 }, foes, undefined, undefined, this.prey);
             triggerDendroCoreEntity(this.game, this, this.prey, this.game.tick, { element: "lightning" });
-            triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, 14, this.game.tick, { element: "lightning" });
+            triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, width / 2, this.game.tick, { element: "lightning" });
+            this.program?.setInstantEndpoint(to.x, to.y);
             return;
         }
         let next: LivingEntity | null = this.prey as LivingEntity, share = 1;
@@ -142,12 +145,13 @@ export class Arc extends Ray {
             struck.add(target);
             this.game.emitVisualEvent({ kind: VisualEventKind.Arc, x, y, to, radius: Math.hypot(to.x - x, to.y - y), color, durationMs: 200 }, foes, undefined, undefined, target);
             this.hit(target, share);
-            triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, 14, this.game.tick, { element: "lightning" });
+            triggerDendroCoresOnSegment(this.game, this, x, y, to.x, to.y, width / 2, this.game.tick, { element: "lightning" });
             // The next one is hit from here
             this.positionData.values.x = to.x;
             this.positionData.values.y = to.y;
             next = nearestFoe(target, reach, team, unit => !struck.has(unit) && isTargetTargetableByAutoAim(unit, to.x, to.y, AUTO_AIM_STEALTH_REVEAL_RADIUS_SQ));
         }
+        this.program?.setInstantEndpoint(this.positionData.values.x, this.positionData.values.y);
     }
 }
 
@@ -201,7 +205,7 @@ function sweepBarriers(
 
 export class Lance extends Flash {
     protected act() {
-        if (this.isBlocked) return;
+        if (this.isBlocked) { this.program?.suppress(); return; }
         const { x, y } = this.positionData.values, a = this.movementAngle, dx = Math.cos(a), dy = Math.sin(a);
         const { reach, width } = this.barrelEntity.definition.bullet.strip!, radius = width / 2;
         let length = reach * freeWay(this.game, x, y, x + reach * dx, y + reach * dy);
@@ -222,7 +226,9 @@ export class Lance extends Flash {
             this.strike(unit);
         }
         stop?.absorbBlast(this, this.getShieldThreatBase() * computeProjectileAttackMultiplier(this), this.game.tick);
-        this.game.emitVisualEvent({ kind: VisualEventKind.Lance, x, y, to: { x: x + length * dx, y: y + length * dy },
+        const ex = x + length * dx, ey = y + length * dy;
+        this.program?.setInstantEndpoint(ex, ey);
+        this.game.emitVisualEvent({ kind: VisualEventKind.Lance, x, y, to: { x: ex, y: ey },
             radius: length, color: 0xffffff, durationMs: 280 });
     }
 }
@@ -230,7 +236,7 @@ export class Lance extends Flash {
 /** The beam of a Laser. It goes through everybody on its line, up to the first wall, steel slab, or the mirrored side of a Mirror. */
 export class LaserBeam extends Flash {
     protected act() {
-        if (this.isBlocked) return;
+        if (this.isBlocked) { this.program?.suppress(); return; }
         const { reach, width, loss } = this.barrelEntity.definition.bullet.laser!, { x, y } = this.positionData.values, angle = this.movementAngle;
         const dx = Math.cos(angle), dy = Math.sin(angle);
         const at = (d: number) => ({ x: x + d * dx, y: y + d * dy }), far = at(reach);
@@ -271,6 +277,7 @@ export class LaserBeam extends Flash {
         }
         stop?.absorbBlast(this, share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this), this.game.tick);
         triggerDendroCoresOnSegment(this.game, this, x, y, tip.x, tip.y, width * 0.5, this.game.tick, { element: "fire" });
+        this.program?.setInstantEndpoint(tip.x, tip.y);
         this.show({ x, y }, tip);
     }
 
@@ -286,7 +293,10 @@ export class Flames extends Flash {
         const { barrelEntity, tank, game } = this, { reach, halfArcDeg, burn, burnSec } = barrelEntity.definition.bullet.flame!;
         const root = tank.rootParent as LivingEntity, { x, y } = this.positionData.values, half = halfArcDeg * Math.PI / 180;
         barrelEntity.holdBeam(root, TetherKind.Flame, FIRE);
-        if (this.isBlocked) return;
+        if (this.isBlocked) { this.program?.suppress(); return; }
+        const fdx = Math.cos(this.movementAngle), fdy = Math.sin(this.movementAngle);
+        const flen = reach * freeWay(game, x, y, x + reach * fdx, y + reach * fdy);
+        this.program?.setInstantEndpoint(x + flen * fdx, y + flen * fdy);
         triggerDendroCoresInSector(game, this, x, y, this.movementAngle, half, reach, game.tick, { element: "fire" });
         const found = livingInCircle(game, x, y, reach, unit => {
             if (!canHitInArea(this, unit)) return false;

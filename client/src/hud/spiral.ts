@@ -1,28 +1,30 @@
 import { RARITIES, WEAPON_BY_ID, type Rarity, type WeaponId } from "../../../shared/src";
-import { WEAPON_AFFINITIES } from "../../../shared/src/catalog/affinities";
-import { PERKS, SPIRAL_GUNS, isSpiralBossWave, pickCount, startOptions } from "../../../shared/src/catalog/spiral";
+import { PERKS } from "../../../shared/src/catalog/spiral";
 import type { SpiralAction, SpiralState } from "../../../shared/src/spiral";
 import { account, refreshAccount } from "../account";
-import { elementBorder, elementFill, getElementIconSvg } from "../elements/icons";
+import { getElementIconSvg } from "../elements/icons";
 import { formatKillerName, localizeText, t } from "../i18n";
 import { spiralReasonText, st } from "../i18n/spiral";
 import type { DiepNetClient } from "../net/client";
 import { isSpiralIslandPhase, isSpiralRoom, type WorldState } from "../protocol/state";
-import { isSpiralUnlocked, spiralChapterProgress } from "../render/spiralMap";
+import { isSpiralUnlocked } from "../render/spiralMap";
+import type { TankPreviewSource } from "../render/geometry";
 import { resolveZoneId } from "../render/zoneTheme";
-import { closeButton, el, isTouch, noFocus, setShown, setStyle, setText, shade, toggleClass } from "../ui/arena/dom";
+import { el, isTouch, noFocus, setShown, setStyle, setText, shade, toggleClass } from "../ui/arena/dom";
 import { BarFill } from "../ui/components/bar";
 import { createBarrelCell } from "../ui/components/barrelCell";
 import { renderKeywordNodes } from "../ui/components/keywordText";
 import { DASH_ICON_SVG, talentLineIcon } from "../ui/components/talentIcons";
 import { getEffectIconSvg } from "./effectIcons";
+import { SpiralDock } from "./spiralDock";
 import { SpiralWaveHud } from "./spiralWaveHud";
 
 const LEAVE_CONFIRM_MS = 3200;
 const TRANSITION_TIMEOUT_MS = 12_000;
 const ACCOUNT_REFRESH_GAP_MS = 1500;
-const SPIRAL_READY_TIMEOUT_MS = 20_000;
 const SPIRAL_PICK_TIMEOUT_MS = 20_000;
+
+export { clampSelectedWave } from "./spiralDock";
 
 export interface SpiralLootItem {
     readonly kind: string;
@@ -207,29 +209,6 @@ export function countdownProgress(
     return Math.max(0, Math.min(1, remMs / totalMs));
 }
 
-export function clampSelectedWave(selected: number, options: readonly number[], serverWave?: number): number {
-    const list = options.length > 0 ? options : [1];
-    const min = list[0];
-    const max = list[list.length - 1];
-    if (Number.isSafeInteger(selected) && selected >= min && selected <= max) return selected;
-    if (serverWave !== undefined && Number.isSafeInteger(serverWave) && serverWave >= min && serverWave <= max) {
-        return serverWave;
-    }
-    return max;
-}
-
-/** Snaps any typed wave number to the highest unlocked start checkpoint `<= raw` (clamped within `options`). */
-export function snapStartWave(raw: number, options: readonly number[]): number {
-    const list = options.length > 0 ? options : [1];
-    if (!Number.isFinite(raw) || raw <= list[0]) return list[0];
-    let best = list[0];
-    for (let i = 0; i < list.length; i++) {
-        if (list[i] <= raw) best = list[i];
-        else break;
-    }
-    return best;
-}
-
 export interface PickDisplayInfo {
     readonly catchup: boolean;
     readonly turn: number;
@@ -337,32 +316,11 @@ function makeLootTile(item: { readonly kind: string; readonly rarity: number; re
     return cell;
 }
 
-function makeExclusiveChip(gun: { readonly kind: string; readonly wave: number }): HTMLElement {
-    const known = Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, gun.kind);
-    const displayName = known ? localizeText(WEAPON_BY_ID[gun.kind as WeaponId].name) : gun.kind;
-    const elem = Object.prototype.hasOwnProperty.call(WEAPON_AFFINITIES, gun.kind)
-        ? WEAPON_AFFINITIES[gun.kind].element
-        : null;
-    const dot = el("span", "sp-gun-dot", { "aria-hidden": "true" });
-    if (elem) {
-        dot.style.setProperty("--ec", elementFill(elem));
-        dot.style.setProperty("--ed", elementBorder(elem));
-    }
-    return el("div", "sp-gun-chip is-active", {
-        "data-spiral-gun": gun.kind,
-        "data-gun-wave": String(gun.wave),
-    }, [
-        el("div", "sp-gun-meta", {}, [
-            dot,
-            el("span", "sp-gun-wave ol-thin", {}, [st("spiral.exclusiveWaveShort", { wave: gun.wave })]),
-        ]),
-        el("span", "sp-gun-name ol-thin", {}, [displayName]),
-    ]);
-}
-
 export interface SpiralHudHost {
     readonly playerName: () => string;
     readonly activeLoadoutId: () => string;
+    /** The tank in use, for a picture of it. */
+    readonly previewTank: () => TankPreviewSource | null;
     readonly closeGamePanels: () => void;
     readonly isInputBlocked: () => boolean;
     readonly onModalOpen?: () => void;
@@ -409,63 +367,8 @@ export class SpiralHud {
     private readonly spectateAlive = el("span", "sp-spec-alive ol-thin");
     private readonly spectateLeaveBtn: HTMLButtonElement;
 
-    // Dock / Ready modal (used in Fields before entering Spiral)
-    private readonly dockWrap: HTMLElement;
-    private readonly dockPanel: HTMLElement;
-    private readonly dockTitle = el("h2", "sp-modal-title ol");
-    private readonly dockBest = el("span", "sp-best-pill ol-thin");
-    private readonly dockRefreshBtn: HTMLButtonElement;
-    private readonly dockCloseBtn: HTMLButtonElement;
-    private readonly dockReason = el("div", "sp-reason-box ol-thin", { hidden: true, role: "status" });
-    private readonly dockBody = el("div", "sp-dock-body ct-scroll");
-    private readonly dockWaveCard = el("section", "sp-wave-card");
-    private readonly dockStartLabel = el("div", "sp-sec-label ol-thin");
-    private readonly dockStartNote = el("div", "sp-sec-note ol-thin");
-    private readonly dockWavePrevBtn: HTMLButtonElement;
-    private readonly dockWaveNextBtn: HTMLButtonElement;
-    private readonly dockWaveInputLabel = el("span", "sp-wave-input-lbl ol-thin");
-    private readonly dockWaveInput = el("input", "sp-wave-input ol", {
-        type: "number",
-        min: "1",
-        step: "1",
-        inputmode: "numeric",
-    });
-    private readonly dockWaveCap = el("span", "sp-wave-cap ol-thin");
-    private readonly dockWaveInputWrap: HTMLElement;
-    private readonly dockWaveScrubberRow: HTMLElement;
-    private readonly dockWaveScrubberFill = el("div", "sp-wave-scrubber-fill");
-    private readonly dockWaveScrubberThumb = el("div", "sp-wave-scrubber-thumb");
-    private readonly dockWaveSlider = el("input", "sp-wave-slider", {
-        type: "range",
-        min: "1",
-        max: "1",
-        step: "1",
-        value: "1",
-    });
-    private readonly dockWaveMaxBound = el("span", "sp-wave-bound ol-thin", {}, ["1"]);
-    private readonly dockWavePresetsLbl = el("span", "sp-wave-presets-lbl ol-thin");
-    private readonly dockWaveCustomTag = el("span", "sp-wave-custom-tag ol-thin is-off");
-    private readonly dockWaveRow = el("div", "sp-wave-options", { role: "radiogroup" });
-    private readonly dockBriefPerks = el("span", "sp-brief-tag ol-thin");
-    private readonly dockBriefTier = el("span", "sp-brief-tag ol-thin");
-    private readonly dockBriefLoot = el("span", "sp-brief-note ol-thin");
-    private readonly dockGunsWrap = el("section", "sp-guns-wrap");
-    private readonly dockGunsTitle = el("div", "sp-sec-label ol-thin");
-    private readonly dockGunsMeta = el("div", "sp-sec-note ol-thin");
-    private readonly dockGunsList = el("div", "sp-guns-list");
-    private readonly dockCrewWrap = el("section", "sp-crew-wrap");
-    private readonly dockCrewTitle = el("div", "sp-sec-label ol-thin");
-    private readonly dockCrewList = el("div", "sp-member-list is-dock-crew");
-    private readonly dockRules = el("div", "sp-rules-note ol-thin");
-    private readonly readyBanner = el("div", "sp-ready-banner", { hidden: true });
-    private readonly readyWaveText = el("div", "sp-ready-wave ol");
-    private readonly readyTimerText = el("div", "sp-ready-timer ol-thin");
-    private readonly readyBarFill = new BarFill(1, "#3ea8db", true);
-    private readonly readyBarTrack: HTMLElement;
-    private readonly dockSailBtn: HTMLButtonElement;
-    private readonly dockConfirmBtn: HTMLButtonElement;
-    private readonly dockCancelBtn: HTMLButtonElement;
-    private readonly dockDismissBtn: HTMLButtonElement;
+    /** Used in Fields before entering Spiral. */
+    private readonly dock: SpiralDock;
 
     // Perk pick modal (`phase === "pick"`)
     private readonly pickWrap: HTMLElement;
@@ -514,7 +417,6 @@ export class SpiralHud {
     private dockOpen = false;
     private awaitingInspect = false;
     private perksDrawerOpen = false;
-    private selectedWave = 1;
     private submittedTurn: number | undefined;
     private returnSent = false;
     private lastRevision = -1;
@@ -527,8 +429,6 @@ export class SpiralHud {
     private pending: PendingTransition | null = null;
     private reconnectingIslandUntil = 0;
     private wasModalBlocking = false;
-    private lastDockSig = "";
-    private lastDockOptsSig = "";
     private lastPickSig = "";
     private lastOverSig = "";
     private lastWaitSig = "";
@@ -583,168 +483,7 @@ export class SpiralHud {
         ]);
 
         // Dock / Ready modal
-        this.dockRefreshBtn = el("button", "ab ab-gray sp-small-btn", { type: "button" });
-        noFocus(this.dockRefreshBtn);
-        this.dockRefreshBtn.addEventListener("click", () => this.send({ action: "inspect" }));
-
-        const applyWaveValue = (raw: number, syncField: boolean) => {
-            const maxStart = Math.max(1, Math.floor(this.net.state.spiral?.maxStart ?? 1));
-            const next = Math.max(1, Math.min(maxStart, Math.floor(raw)));
-            const changed = next !== this.selectedWave;
-            this.selectedWave = next;
-            if (syncField) {
-                this.dockWaveInput.value = String(next);
-            }
-            if (changed || syncField) {
-                this.lastDockSig = "";
-                this.renderDockModal(this.net.state, performance.now());
-            }
-        };
-        const commitWaveInput = () => {
-            const raw = Number.parseInt(this.dockWaveInput.value.trim(), 10);
-            if (Number.isFinite(raw)) {
-                applyWaveValue(raw, true);
-            } else {
-                this.dockWaveInput.value = String(this.selectedWave);
-                this.lastDockSig = "";
-                this.renderDockModal(this.net.state, performance.now());
-            }
-        };
-        this.dockWaveInput.addEventListener("input", () => {
-            const trimmed = this.dockWaveInput.value.trim();
-            if (!trimmed) return;
-            const raw = Number.parseInt(trimmed, 10);
-            if (!Number.isFinite(raw)) return;
-            applyWaveValue(raw, false);
-        });
-        this.dockWaveInput.addEventListener("change", () => commitWaveInput());
-        this.dockWaveInput.addEventListener("blur", () => commitWaveInput());
-        this.dockWaveInput.addEventListener("keydown", (e) => {
-            e.stopPropagation();
-            if (e.key === "-" || e.key === "+" || e.key === "." || e.key === "e" || e.key === "E") {
-                e.preventDefault();
-                return;
-            }
-            if (e.key === "Enter") {
-                e.preventDefault();
-                commitWaveInput();
-                this.dockWaveInput.blur();
-            } else if (e.key === "Escape") {
-                e.preventDefault();
-                this.dockWaveInput.value = String(this.selectedWave);
-                this.dockWaveInput.blur();
-            }
-        });
-
-        this.dockWavePrevBtn = el("button", "sp-wave-step ol", { type: "button" }, ["−"]);
-        noFocus(this.dockWavePrevBtn);
-        this.dockWavePrevBtn.addEventListener("click", () => applyWaveValue(this.selectedWave - 1, true));
-
-        this.dockWaveNextBtn = el("button", "sp-wave-step ol", { type: "button" }, ["+"]);
-        noFocus(this.dockWaveNextBtn);
-        this.dockWaveNextBtn.addEventListener("click", () => applyWaveValue(this.selectedWave + 1, true));
-
-        this.dockWaveSlider.addEventListener("input", () => {
-            const raw = Number.parseInt(this.dockWaveSlider.value, 10);
-            if (Number.isFinite(raw)) applyWaveValue(raw, true);
-        });
-
-        this.dockWaveInputWrap = el("label", "sp-wave-field", {}, [
-            this.dockWaveInputLabel,
-            this.dockWaveInput,
-            this.dockWaveCap,
-        ]);
-        const waveCtrl = el("div", "sp-wave-ctrl", {}, [
-            this.dockWavePrevBtn,
-            this.dockWaveInputWrap,
-            this.dockWaveNextBtn,
-        ]);
-        this.dockWaveScrubberRow = el("div", "sp-wave-scrubber-row", {}, [
-            el("span", "sp-wave-bound ol-thin", {}, ["1"]),
-            el("div", "sp-wave-scrubber", {}, [
-                el("div", "sp-wave-scrubber-track", {}, [this.dockWaveScrubberFill]),
-                this.dockWaveScrubberThumb,
-                this.dockWaveSlider,
-            ]),
-            this.dockWaveMaxBound,
-        ]);
-        const wavePresets = el("div", "sp-wave-presets", {}, [
-            el("div", "sp-wave-presets-head", {}, [this.dockWavePresetsLbl, this.dockWaveCustomTag]),
-            this.dockWaveRow,
-        ]);
-        const waveBrief = el("div", "sp-wave-brief", {}, [
-            el("div", "sp-brief-tags", {}, [this.dockBriefPerks, this.dockBriefTier]),
-            this.dockBriefLoot,
-        ]);
-        this.dockWaveCard.append(
-            el("div", "sp-wave-top", {}, [
-                el("div", "sp-wave-head-text", {}, [this.dockStartLabel, this.dockStartNote]),
-                waveCtrl,
-            ]),
-            this.dockWaveScrubberRow,
-            wavePresets,
-            waveBrief
-        );
-
-        this.dockCloseBtn = closeButton("sp-close-btn", () => this.closeDock());
-        this.readyBarTrack = el("div", "sp-progress-track", {}, [this.readyBarFill.root]);
-        this.readyBanner.append(
-            el("div", "sp-ready-row", {}, [this.readyWaveText, this.readyTimerText]),
-            this.readyBarTrack
-        );
-        this.dockGunsWrap.append(
-            el("div", "sp-sec-head", {}, [this.dockGunsTitle, this.dockGunsMeta]),
-            this.dockGunsList
-        );
-        this.dockCrewWrap.append(this.dockCrewTitle, this.dockCrewList);
-        this.dockBody.append(
-            this.dockReason,
-            this.readyBanner,
-            this.dockWaveCard,
-            this.dockGunsWrap,
-            this.dockCrewWrap,
-            this.dockRules
-        );
-
-        this.dockSailBtn = el("button", "ab ab-green sp-primary-btn", { type: "button" });
-        noFocus(this.dockSailBtn);
-        this.dockSailBtn.addEventListener("click", () => {
-            const s = this.net.state.spiral;
-            if (!s || !s.unlocked || !s.leader) return;
-            const opts = this.safeStartOptions(s.maxStart);
-            const wave = clampSelectedWave(this.selectedWave, opts, s.wave);
-            this.send({ action: "start", wave });
-        });
-
-        this.dockConfirmBtn = el("button", "ab ab-green sp-primary-btn", { type: "button", hidden: true });
-        noFocus(this.dockConfirmBtn);
-        this.dockConfirmBtn.addEventListener("click", () => this.send({ action: "ready" }));
-
-        this.dockCancelBtn = el("button", "ab ab-red sp-cancel-btn", { type: "button", hidden: true });
-        noFocus(this.dockCancelBtn);
-        this.dockCancelBtn.addEventListener("click", () => this.send({ action: "cancel" }));
-
-        this.dockDismissBtn = el("button", "ab ab-gray sp-dismiss-btn", { type: "button" });
-        noFocus(this.dockDismissBtn);
-        this.dockDismissBtn.addEventListener("click", () => this.closeDock());
-
-        this.dockPanel = el("section", "sp-modal ct-window ct-win-m sp-dock-modal", { role: "dialog", "aria-modal": "true" }, [
-            el("header", "sp-modal-head", {}, [
-                el("div", "sp-modal-head-left", {}, [this.dockTitle, this.dockBest]),
-                el("div", "sp-modal-head-right", {}, [this.dockRefreshBtn, this.dockCloseBtn]),
-            ]),
-            this.dockBody,
-            el("footer", "sp-modal-foot", {}, [
-                this.dockDismissBtn,
-                this.dockCancelBtn,
-                this.dockConfirmBtn,
-                this.dockSailBtn,
-            ]),
-        ]);
-        this.dockWrap = el("div", "sp-overlay sp-dock-wrap", { hidden: true }, [this.dockPanel]);
-        this.dockWrap.addEventListener("click", (e) => {
-            if (e.target === this.dockWrap && this.net.state.spiral?.phase !== "ready") this.closeDock();
-        });
+        this.dock = new SpiralDock({ send: (action) => this.send(action), close: () => this.closeDock(), tank: host.previewTank });
 
         // Perk pick modal
         this.pickBarTrack = el("div", "sp-progress-track", {}, [this.pickBarFill.root]);
@@ -815,7 +554,7 @@ export class SpiralHud {
             this.perksDrawer,
             this.waitingCard,
             this.spectateBar,
-            this.dockWrap,
+            this.dock.root,
             this.pickWrap,
             this.overWrap,
         ]);
@@ -831,7 +570,7 @@ export class SpiralHud {
     public get isModalBlocking(): boolean {
         return (
             this.isTransitioning ||
-            !this.dockWrap.hidden ||
+            this.dock.isOpen ||
             !this.pickWrap.hidden ||
             !this.overWrap.hidden
         );
@@ -852,16 +591,16 @@ export class SpiralHud {
         this.host.closeGamePanels();
         this.dockOpen = true;
         this.awaitingInspect = true;
-        this.lastDockSig = "";
         this.send({ action: "inspect" });
-        this.renderDockModal(this.net.state, performance.now());
+        this.dock.setOpen(true);
+        this.dock.update(this.net.state, performance.now(), true);
     }
 
     public closeDock(): void {
         if (this.net.state.spiral?.phase === "ready") return;
         this.dockOpen = false;
         this.awaitingInspect = false;
-        setShown(this.dockWrap, false);
+        this.dock.setOpen(false);
     }
 
     /** Called when the top-left `×` leave button is confirmed while inside Spiral. */
@@ -911,19 +650,7 @@ export class SpiralHud {
     }
 
     public applyLocale(): void {
-        setText(this.dockRefreshBtn, st("spiral.refresh"));
-        setText(this.dockDismissBtn, st("spiral.close"));
-        setText(this.dockStartLabel, st("spiral.startLabel"));
-        setText(this.dockWaveInputLabel, st("spiral.waveInputLabel"));
-        this.dockWaveInput.placeholder = st("spiral.waveInputPlaceholder");
-        this.dockWaveInput.setAttribute("aria-label", st("spiral.waveInputLabel"));
-        this.dockWavePrevBtn.setAttribute("aria-label", st("spiral.wavePrev"));
-        this.dockWaveNextBtn.setAttribute("aria-label", st("spiral.waveNext"));
-        this.dockWaveSlider.setAttribute("aria-label", st("spiral.waveSliderLabel"));
-        setText(this.dockWavePresetsLbl, st("spiral.wavePresetsLabel"));
-        setText(this.dockGunsTitle, st("spiral.exclusiveTitle"));
-        setText(this.dockRules, st("spiral.rulesNote"));
-        setText(this.dockCancelBtn, st("spiral.cancelBtn"));
+        this.dock.applyLocale();
         setText(this.minimapName, st("spiral.name"));
         setText(this.perksDrawerTitle, st("spiral.perksTitle"));
         setText(this.waitingTitle, st("spiral.waitingTitle"));
@@ -943,11 +670,9 @@ export class SpiralHud {
         setText(this.overXpLbl, st("spiral.overXpLabel"));
         setText(this.overLootEmpty, st("spiral.overLootEmpty"));
         setText(this.overLootSaved, st("spiral.overLootSaved"));
-        this.dockPanel.setAttribute("aria-label", st("spiral.dockTitle"));
         this.pickPanel.setAttribute("aria-label", st("spiral.pickTitle"));
         this.overPanel.setAttribute("aria-label", st("spiral.overTitle"));
-        this.dockGunsList.replaceChildren(...SPIRAL_GUNS.map((gun) => makeExclusiveChip(gun)));
-        this.lastDockSig = this.lastDockOptsSig = this.lastPickSig = this.lastOverSig = this.lastWaitSig = this.lastTopSig = "";
+        this.lastPickSig = this.lastOverSig = this.lastWaitSig = this.lastTopSig = "";
         this.syncLeaveButtons(performance.now());
         if (this.pending) this.syncVeilText(this.pending.kind);
         else if (this.reconnectingIslandUntil > 0) this.syncVeilText("reconnect");
@@ -955,15 +680,6 @@ export class SpiralHud {
 
     private send(action: SpiralAction): boolean {
         return this.net.sendSpiral(action);
-    }
-
-    private safeStartOptions(maxStart: number): number[] {
-        try {
-            const opts = startOptions(maxStart);
-            return opts.length > 0 ? [...opts] : [1];
-        } catch {
-            return [1];
-        }
     }
 
     private beginTransition(kind: "redirect" | "return", now: number, returnReason?: SpiralState["reason"]): void {
@@ -985,7 +701,7 @@ export class SpiralHud {
         this.waveHud.reset();
         setShown(this.alertBar, false);
         setShown(this.minimapSub, false);
-        setShown(this.dockWrap, false);
+        this.dock.setOpen(false);
         setShown(this.pickWrap, false);
         setShown(this.overWrap, false);
         setShown(this.waitingCard, false);
@@ -1101,7 +817,7 @@ export class SpiralHud {
                 }
                 return;
             }
-            if (spiral.phase === "ready" && !this.dockWrap.hidden) {
+            if (spiral.phase === "ready" && this.dock.isOpen) {
                 const me = spiral.members.find((m) => m.self);
                 if (me && !me.ready) {
                     e.preventDefault();
@@ -1188,13 +904,11 @@ export class SpiralHud {
         if (spiral.phase === "ready") {
             this.host.closeGamePanels();
             this.dockOpen = true;
-            this.lastDockSig = "";
         } else if (spiral.phase === "dock") {
             if (spiral.reason === "cancelled" || spiral.reason === "failed") {
                 this.host.closeGamePanels();
                 this.dockOpen = true;
             }
-            this.lastDockSig = "";
         }
 
         if (isSpiralIslandPhase(spiral.phase)) {
@@ -1375,8 +1089,8 @@ export class SpiralHud {
 
         // 3. Dock & Ready modal (outside island, in Fields)
         const showDock = !this.isTransitioning && !spiralRoom && (this.dockOpen || phase === "ready");
-        setShown(this.dockWrap, showDock);
-        if (showDock) this.renderDockModal(state, now);
+        this.dock.setOpen(showDock);
+        if (showDock) this.dock.update(state, now, this.awaitingInspect);
 
         // 4. In-island chrome & phase overlays (wave capsule + mob cards appear ONLY in `phase === "wave"`)
         const showTopBar = spiralRoom && !this.isTransitioning && phase === "wave";
@@ -1470,197 +1184,6 @@ export class SpiralHud {
         if (barH !== this.lastBarHeight) {
             this.lastBarHeight = barH;
             setStyle(hud, "--spiral-bar-h", `${barH}px`);
-        }
-    }
-
-    /** Renders the dock / ready dialog (supports both live updates and static preview rendering). */
-    public renderDockModal(state: WorldState, now: number): void {
-        const spiral = state.spiral;
-        const isReady = spiral?.phase === "ready";
-        const unlocked = spiral ? spiral.unlocked : isSpiralUnlocked(state.story?.steps);
-        const best = spiral?.best ?? 0;
-        const maxStart = Math.max(1, Math.floor(spiral?.maxStart ?? 1));
-        const leader = spiral ? spiral.leader : true;
-        const canEdit = leader && unlocked && !isReady;
-        const options = this.safeStartOptions(maxStart);
-        this.selectedWave = clampSelectedWave(this.selectedWave, options, spiral?.wave);
-
-        setText(this.dockTitle, st(isReady ? "spiral.readyTitle" : "spiral.dockTitle"));
-        setText(this.dockBest, best > 0 ? st("spiral.best", { wave: best }) : st("spiral.bestNone"));
-        setShown(this.dockRefreshBtn, !isReady);
-        setShown(this.dockCloseBtn, !isReady);
-        setShown(this.readyBanner, isReady);
-        setShown(this.dockWaveCard, !isReady);
-        setShown(this.dockGunsWrap, !isReady);
-
-        this.dockWaveInput.max = String(maxStart);
-        this.dockWaveInput.disabled = !canEdit;
-        if (document.activeElement !== this.dockWaveInput) {
-            this.dockWaveInput.value = String(this.selectedWave);
-        }
-        this.dockWavePrevBtn.disabled = !canEdit || this.selectedWave <= 1;
-        this.dockWaveNextBtn.disabled = !canEdit || this.selectedWave >= maxStart;
-        this.dockWaveSlider.max = String(maxStart);
-        this.dockWaveSlider.value = String(this.selectedWave);
-        this.dockWaveSlider.disabled = !canEdit || maxStart <= 1;
-        toggleClass(this.dockWaveScrubberRow, "is-locked", !canEdit || maxStart <= 1);
-        const pct = maxStart > 1 ? Math.max(0, Math.min(100, ((this.selectedWave - 1) / (maxStart - 1)) * 100)) : 0;
-        setStyle(this.dockWaveScrubberFill, "width", `${pct}%`);
-        setStyle(this.dockWaveScrubberThumb, "left", `${pct}%`);
-
-        // Reason / lock notice
-        let notice = unlocked && spiral?.reason === "locked"
-            ? st("spiral.reason.teammateLocked")
-            : spiralReasonText(spiral?.reason);
-        if (!notice && !unlocked) {
-            notice = st("spiral.chapterProgress", { done: spiralChapterProgress(state.story?.steps) });
-        } else if (!notice && this.awaitingInspect && !spiral) {
-            notice = st("spiral.loading");
-        }
-        setShown(this.dockReason, Boolean(notice));
-        if (notice) {
-            setText(this.dockReason, notice);
-            toggleClass(this.dockReason, "is-warn", !unlocked || Boolean(spiral?.reason && spiral.reason !== "cancelled"));
-        }
-
-        // Countdown bar in ready phase (always scaled against actual 20s timeout)
-        if (isReady && spiral) {
-            const remMs = remainCountdownMs(spiral.ms, state.spiralReceived, now);
-            const secs = Math.ceil(remMs / 1000);
-            setText(this.readyWaveText, st("spiral.startWave", { wave: spiral.wave }));
-            setText(this.readyTimerText, st("spiral.countdown", { secs }));
-            this.readyBarFill.set(
-                countdownProgress(remMs, spiral.ms, SPIRAL_READY_TIMEOUT_MS),
-                secs <= 5 ? "#f14e54" : "#3ea8db"
-            );
-        }
-
-        const activeWave = isReady && spiral ? spiral.wave : this.selectedWave;
-        const members = spiral?.members ?? [];
-        const sig = `${isReady ? 1 : 0}|${unlocked ? 1 : 0}|${leader ? 1 : 0}|${maxStart}|${activeWave}|${options.join(",")}|${members.map((m) => `${m.name}:${+m.ready}:${+m.alive}:${+m.self}`).join("|")}`;
-        if (sig !== this.lastDockSig) {
-            this.lastDockSig = sig;
-            setText(this.dockWaveCap, st("spiral.waveCapShort", { max: maxStart }));
-            setText(this.dockWaveMaxBound, String(maxStart));
-            setText(
-                this.dockStartNote,
-                leader ? st("spiral.startMaxNote", { wave: maxStart }) : st("spiral.startLeaderOnly")
-            );
-            const isCustomWave = !options.includes(this.selectedWave);
-            toggleClass(this.dockWaveCustomTag, "is-off", !isCustomWave);
-            setText(this.dockWaveCustomTag, st("spiral.waveCustomTag", { wave: this.selectedWave }));
-
-            // Live fixed-height wave telemetry strip (never collapses height)
-            const perks = pickCount(activeWave - 1);
-            setText(
-                this.dockBriefPerks,
-                perks > 0 ? st("spiral.briefPerksCount", { count: perks }) : st("spiral.briefPerksNone")
-            );
-            toggleClass(this.dockBriefPerks, "is-perk", perks > 0);
-
-            const allSuper = activeWave >= 70;
-            const superBoss = !allSuper && activeWave >= 60;
-            const superMob = !allSuper && !superBoss && activeWave >= 46;
-            const bossStart = !allSuper && !superBoss && !superMob && isSpiralBossWave(activeWave);
-            setText(
-                this.dockBriefTier,
-                st(
-                    allSuper
-                        ? "spiral.briefTierAllSuper"
-                        : superBoss
-                            ? "spiral.briefTierSuperBoss"
-                            : superMob
-                                ? "spiral.briefTierSuperMob"
-                                : bossStart
-                                    ? "spiral.briefTierBoss"
-                                    : "spiral.briefTierNormal"
-                )
-            );
-            toggleClass(this.dockBriefTier, "is-danger", allSuper || superBoss);
-            toggleClass(this.dockBriefTier, "is-warn", superMob);
-            toggleClass(this.dockBriefTier, "is-boss", bossStart);
-
-            setText(this.dockBriefLoot, st(activeWave > 1 ? "spiral.briefLootSkip" : "spiral.briefLootFull"));
-            toggleClass(this.dockBriefLoot, "is-skip", activeWave > 1);
-
-            // Boss-wave exclusive drop pool readiness at first encountered Boss wave
-            const firstBossWave = Math.max(5, Math.ceil(activeWave / 5) * 5);
-            let unlockedGuns = 0;
-            for (const child of Array.from(this.dockGunsList.children) as HTMLElement[]) {
-                const gunWave = Number.parseInt(child.getAttribute("data-gun-wave") ?? "0", 10);
-                const ready = gunWave > 0 && gunWave <= firstBossWave;
-                if (ready) unlockedGuns++;
-                toggleClass(child, "is-active", ready);
-                toggleClass(child, "is-upcoming", !ready);
-            }
-            setText(this.dockGunsMeta, st("spiral.exclusivePoolCount", { count: unlockedGuns, total: SPIRAL_GUNS.length }));
-
-            const optsSig = `${+canEdit}|${options.join(",")}`;
-            if (optsSig !== this.lastDockOptsSig) {
-                this.lastDockOptsSig = optsSig;
-                this.dockWaveRow.replaceChildren(
-                    ...options.map((wave) => {
-                        const waveLabel = st("spiral.startWave", { wave });
-                        const btn = el("button", "sp-wave-btn ol-thin", {
-                            type: "button",
-                            role: "radio",
-                            "aria-checked": "false",
-                            "aria-label": waveLabel,
-                            title: waveLabel,
-                            "data-wave": String(wave),
-                            disabled: !canEdit,
-                        }, [String(wave)]);
-                        noFocus(btn);
-                        btn.addEventListener("click", () => {
-                            this.selectedWave = wave;
-                            this.dockWaveInput.value = String(wave);
-                            this.lastDockSig = "";
-                            this.renderDockModal(this.net.state, performance.now());
-                        });
-                        return btn;
-                    })
-                );
-            }
-            for (const child of Array.from(this.dockWaveRow.children) as HTMLButtonElement[]) {
-                const bw = Number.parseInt(child.getAttribute("data-wave") ?? "0", 10);
-                const selected = bw === this.selectedWave;
-                toggleClass(child, "is-selected", selected);
-                child.setAttribute("aria-checked", String(selected));
-            }
-
-            setText(this.dockCrewTitle, st("spiral.crewTitle", { count: Math.max(1, members.length) }));
-            toggleClass(this.dockCrewList, "is-multi", members.length > 1);
-            this.dockCrewList.replaceChildren(
-                ...members.map((m) =>
-                    this.makeMemberRow(
-                        m.name,
-                        m.self,
-                        isReady
-                            ? (m.ready ? st("spiral.readyYes") : st("spiral.readyWait"))
-                            : (!m.alive ? st("spiral.awayFields") : ""),
-                        isReady
-                            ? (m.ready ? "ok" : "wait")
-                            : (!m.alive ? "dead" : "neutral")
-                    )
-                )
-            );
-            setShown(this.dockCrewWrap, members.length > 0);
-        }
-
-        // Footer buttons
-        const me = members.find((m) => m.self);
-        setShown(this.dockSailBtn, !isReady);
-        setShown(this.dockDismissBtn, !isReady);
-        setShown(this.dockConfirmBtn, isReady);
-        setShown(this.dockCancelBtn, isReady);
-
-        if (!isReady) {
-            setText(this.dockSailBtn, st("spiral.sailBtn", { wave: this.selectedWave }));
-            this.dockSailBtn.disabled = !unlocked || !leader || (this.awaitingInspect && !spiral);
-        } else {
-            const confirmed = Boolean(me?.ready);
-            setText(this.dockConfirmBtn, st(confirmed ? "spiral.confirmedBtn" : "spiral.confirmBtn"));
-            this.dockConfirmBtn.disabled = confirmed;
         }
     }
 

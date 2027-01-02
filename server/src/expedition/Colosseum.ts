@@ -174,6 +174,7 @@ export class Colosseum extends Fields {
     public override assignTeamBeforeLoadout(tank: TankBody) { tank.broadphasePadding = catalog.contact.gap; }
     public override updateSquad() {}
     public override inviteToSquad() {}
+    public override inviteToSquadByName() {}
     public override answerSquadInvite() {}
     protected override rememberCheckpoint() {}
 

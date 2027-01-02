@@ -126,6 +126,8 @@ export class Entity {
     public hash: number = 0;
     /** Preserved entity hash (is never set to 0) */
     public preservedHash: number = 0;
+    /** True while counted in EntityManager.programShotCount. */
+    public isProgramShot = false;
 
     public constructor(game: GameServer) {
         this.game = game;

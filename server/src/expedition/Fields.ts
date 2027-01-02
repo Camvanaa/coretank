@@ -1,6 +1,11 @@
 import type Client from "../Client";
 import type { Squad } from "../../../shared/src/account";
 import type { SquadUpdate, SuperMobEvent, ZoneBar, ZoneStake } from "../../../shared/src/expedition";
+import type {
+    WorldSquadInviteCancelEvent,
+    WorldSquadInviteEvent,
+    WorldSquadInviteReplyEvent,
+} from "../accounts/worldEvents";
 import type { WorldEventBus } from "../coretank/worldBus";
 import { VisitLog } from "./VisitLog";
 import { Story } from "./Story";
@@ -45,6 +50,7 @@ import { DamageMeter } from "../coretank/sandbox/DamageMeter";
 import { encodeDamageMeterPacket } from "../coretank/sandbox/packets";
 import type { CameraEntity } from "../Native/Camera";
 import { type Cell, type Zone, type ZoneMap, setLayout, zoneMap } from "../../../shared/src/zoneMap";
+import type { ChapterId } from "../../../shared/src/catalog/story";
 import type { ZoneId } from "../../../shared/src/layeredMap";
 import { behindSeam, CROSSING, seamGap, seamsOf, type SeamSide } from "../../../shared/src/world";
 import { checkpointRadius, PASSAGE, PORTAL, PYRAMID_SHUFFLE, TRAVEL, type ZoneState } from "../../../shared/src/expedition";
@@ -80,6 +86,7 @@ interface TrainingMeterSession {
 }
 
 export interface LightMask {
+    addProgramLight?(source: LivingEntity, kind: "torch" | "light"): () => void;
     lit(x: number, y: number, viewer?: Client, allowHysteresis?: boolean): boolean;
     update?(tick: number): void;
     seesMob?(entity: import("../Entity/Object").default, viewer?: Client, allowHysteresis?: boolean): boolean;
@@ -315,6 +322,38 @@ export class Fields extends ArenaEntity {
         catch (err) { console.warn("Squad invitation failed", err); }
     }
 
+    public override inviteToSquadByName(client: Client, name: string) {
+        try { this.invitations?.inviteByName(client, name); }
+        catch (err) { console.warn("Squad invitation failed", err); }
+    }
+
+    public publishSquadInvite(event: Omit<WorldSquadInviteEvent, "type" | "origin">): boolean {
+        return this.worldEvents?.publishSquadInvite(event) ?? false;
+    }
+
+    public publishSquadInviteReply(event: Omit<WorldSquadInviteReplyEvent, "type" | "origin">): void {
+        this.worldEvents?.publishSquadInviteReply(event);
+    }
+
+    public publishSquadInviteCancel(event: Omit<WorldSquadInviteCancelEvent, "type" | "origin">): void {
+        this.worldEvents?.publishSquadInviteCancel(event);
+    }
+
+    public receiveRemoteSquadInvite(event: WorldSquadInviteEvent, inSpiral: boolean): void {
+        try { this.invitations?.receiveRemoteInvite(event, inSpiral); }
+        catch (err) { console.warn("Remote squad invitation failed", err); }
+    }
+
+    public receiveRemoteSquadInviteReply(event: WorldSquadInviteReplyEvent): void {
+        try { this.invitations?.receiveRemoteReply(event); }
+        catch (err) { console.warn("Remote squad invite reply failed", err); }
+    }
+
+    public receiveRemoteSquadInviteCancel(event: WorldSquadInviteCancelEvent): void {
+        try { this.invitations?.receiveRemoteCancel(event); }
+        catch (err) { console.warn("Remote squad invite cancel failed", err); }
+    }
+
     public override answerSquadInvite(client: Client, id: number, accept: boolean) {
         try { this.invitations?.answer(client, id, accept); }
         catch (err) { console.warn("Squad answer failed", err); }
@@ -325,6 +364,14 @@ export class Fields extends ArenaEntity {
     private syncSquad(client: Client, next?: Squad) {
         const previous = this.squads.get(client);
         if (!previous && !next) return;
+        // Joining a squad via HTTP while already in a co-op zone stamps current_zone immediately.
+        if (!previous && next && this.visits.has(client) && !this.departing(client)) {
+            const me = next.members.find(m => m.id === client.accountId);
+            if (me && me.inZone !== this.area.id) {
+                try { client.accounts!.squads.enter(client.accountId, this.game.gamemode); }
+                catch { /* reportSquads() will retry shortly. */ }
+            }
+        }
         const events: SquadUpdate["events"] = [];
         // The first snapshot on arrival is a baseline, including after a transfer.
         if (this.visits.has(client)) {
@@ -393,6 +440,7 @@ export class Fields extends ArenaEntity {
     public override shortcutAt(x: number, y: number) { return this.map.inShortcut(x, y); }
     /** What mobs may attack: tanks and decoys outside shortcuts and both kinds of dome. */
     public targets: LivingEntity[] = [];
+    public readonly friends = new Set<Mob>();
     public readonly interference = new Set<(unit: LivingEntity, sheltered: boolean)=>void>();
     /** Last warning by a Charger, including one provoked by damage. */
     public readonly chargeStarts = new WeakMap<LivingEntity, number>();
@@ -423,6 +471,9 @@ export class Fields extends ArenaEntity {
     public readonly rewardsSquads: boolean = true;
     private readonly xp = new Map<string, { client: Client; amount: number }>();
     private readonly kills = new Map<string, Map<Species, number[]>>();
+    public replaceMob(old: Mob, body: Mob) {
+        this.population?.replaceBody(old, body);
+    }
     public spawnMob(kind: Species, rarity: number, x: number, y: number, traits?: Trait[]): Mob {
         // Summons, fragments and revivals bypass the population's placement checks.
         const radius = mobRadius(kind, rarity), d = this.domeGrid.at(x, y, radius);
@@ -717,7 +768,8 @@ export class Fields extends ArenaEntity {
             this.encounter = undefined;
             this.due = this.clock() + minMs + this.random() * (maxMs - minMs);
         }
-        const entry = pool(mob.kind, this.area.id);
+        const kind = mob.rewardBody.kind;
+        const entry = pool(kind, this.area.id);
         if (!entry) return;
         const credited = new Set<string>();
         const claims: {id:string; name:string; damage:number}[] = [];
@@ -756,11 +808,11 @@ export class Fields extends ArenaEntity {
             this.xp.set(id, { client, amount: (this.xp.get(id)?.amount ?? 0) + catalog.xp[mob.rarity] * entry.rule.xpMultiplier });
             let batch = this.kills.get(client.accountId);
             if (!batch) this.kills.set(client.accountId, batch = new Map());
-            let counts = batch.get(mob.kind);
-            if (!counts) batch.set(mob.kind, counts = catalog.hp.map(() => 0));
+            let counts = batch.get(kind);
+            if (!counts) batch.set(kind, counts = catalog.hp.map(() => 0));
             ++counts[mob.rarity];
             this.story?.kill(client, mob);
-            this.log.count(client,"kills",mob.kind,mob.rarity);
+            this.log.count(client,"kills",kind,mob.rarity);
         }
         if (mob.rarity === 7) {
             if (boss) this.announce(mob,'destroyed',claims.sort((a,b) => b.damage-a.damage).slice(0,4).map(c => c.name));
@@ -1445,8 +1497,8 @@ export class Fields extends ArenaEntity {
         return true;
     }
 
-    public setStorySteps(client: Client, zone: ZoneId, steps: number) {
-        if (!this.story || !this.visits.has(client) || this.departing(client) || !this.story.adjust(client, zone, steps)) return false;
+    public setStorySteps(client: Client, chapter: ChapterId, steps: number) {
+        if (!this.story || !this.visits.has(client) || this.departing(client) || !this.story.adjust(client, chapter, steps)) return false;
         this.refreshGear(client);
         return true;
     }
@@ -1691,6 +1743,8 @@ export class Fields extends ArenaEntity {
             this.updateShelter(tank, tick, true);
             for (const unit of tank.activeDeployables) if (unit.isPhantomDecoy) this.updateShelter(unit as unknown as LivingEntity, tick, true);
         }
+        if (this.programDecoys) for (const unit of this.programDecoys) this.updateShelter(unit, tick, true);
+        for (const mob of this.friends) this.targets.push(mob);
         if (this.light) this.light.update?.(tick);
         if (!this.shifting) {
             this.population?.tick(tick);

@@ -23,6 +23,7 @@ import {
 } from "../../../shared/src";
 import { getCatalogLocale, t } from "../i18n";
 import { account, updateAccount } from "../account";
+import { cloneEtchedBarrel } from "../program/helpers";
 import {
     LocalLoadoutRepository,
     LoadoutLimitError,
@@ -152,8 +153,15 @@ export class LoadoutStore {
 
     async saveOwned({ name, core, weapons, talents }: CompactLoadout, unit: string | null, id?: string) {
         if (!id && account!.loadouts.length >= this.maxLoadouts) throw new LoadoutLimitError(this.maxLoadouts);
-        // Strip redundant client-only wear on instanced Case weapons (server hydrates authoritative wear from weapon_instances).
+        // Strip client-only wear on instanced Case weapons and client-hydrated etched payloads (server hydrates both by instanceId).
         const compactWeapons = weapons.map((w) => {
+            if (w.kind === "etched") {
+                const copy: LoadoutWeapon = { kind: "etched", rarity: 0 };
+                if (w.mount !== undefined) copy.mount = w.mount;
+                if (w.aim !== undefined) copy.aim = w.aim;
+                if (w.instanceId) copy.instanceId = w.instanceId;
+                return copy;
+            }
             if (!w.instanceId || w.wear === undefined) return w;
             const copy = { ...w };
             delete copy.wear;
@@ -334,9 +342,14 @@ export class LoadoutStore {
                 const item = { kind: w.kind, rarity: w.rarity } as Loadout["weapons"][number];
                 if (w.mount !== undefined) item.mount = w.mount;
                 if (w.aim !== undefined) item.aim = w.aim;
-                if (w.delay) item.delay = w.delay;
-                if (w.instanceId) item.instanceId = w.instanceId;
-                if (w.wear !== undefined) item.wear = w.wear;
+                if (w.delay && w.kind !== "etched") item.delay = w.delay;
+                if (w.kind === "etched") {
+                    // Sandbox loadouts must carry full `etched` without `instanceId` so codec sends the payload.
+                    if (w.etched !== undefined) item.etched = cloneEtchedBarrel(w.etched);
+                } else {
+                    if (w.instanceId) item.instanceId = w.instanceId;
+                    if (w.wear !== undefined) item.wear = w.wear;
+                }
                 return item;
             }),
             talents: [...source.talents],
@@ -371,9 +384,13 @@ export class LoadoutStore {
                 const item: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
                 if (w.mount !== undefined) item.mount = w.mount;
                 if (w.aim !== undefined) item.aim = w.aim;
-                if (w.delay) item.delay = w.delay;
-                if (w.instanceId) item.instanceId = w.instanceId;
-                if (w.wear !== undefined) item.wear = w.wear;
+                if (w.delay && w.kind !== "etched") item.delay = w.delay;
+                if (w.kind === "etched") {
+                    if (w.etched !== undefined) item.etched = cloneEtchedBarrel(w.etched);
+                } else {
+                    if (w.instanceId) item.instanceId = w.instanceId;
+                    if (w.wear !== undefined) item.wear = w.wear;
+                }
                 return item;
             }),
             talents: [...source.talents],
@@ -414,9 +431,18 @@ export class LoadoutStore {
                   const item: LoadoutWeapon = { kind: w.kind, rarity: w.rarity };
                   if (w.mount !== undefined) item.mount = w.mount;
                   if (w.aim !== undefined) item.aim = w.aim;
-                  if (w.delay) item.delay = w.delay;
-                  if (w.instanceId) item.instanceId = w.instanceId;
-                  if (w.wear !== undefined) item.wear = w.wear;
+                  if (w.delay && w.kind !== "etched") item.delay = w.delay;
+                  if (w.kind === "etched") {
+                      if (this.owned) {
+                          if (w.instanceId) item.instanceId = w.instanceId;
+                          if (w.etched !== undefined) item.etched = cloneEtchedBarrel(w.etched);
+                      } else if (w.etched !== undefined) {
+                          item.etched = cloneEtchedBarrel(w.etched);
+                      }
+                  } else {
+                      if (w.instanceId) item.instanceId = w.instanceId;
+                      if (w.wear !== undefined) item.wear = w.wear;
+                  }
                   return item;
               })
             : record.loadout.weapons;

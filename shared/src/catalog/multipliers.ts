@@ -1,5 +1,7 @@
 import type { Rarity } from "./rarity";
 import type { WeaponId } from "./weapons";
+import { highestInscribed } from "../program/cost";
+import type { EtchedBarrel } from "../program/types";
 
 type Curve = readonly [number, number, number, number, number, number, number, number];
 
@@ -69,16 +71,21 @@ export const FIRE_POINTS: Readonly<Record<WeaponId, number>> = {
     acidsprayer: 7, leafblade: 7, pheromone: 6, broodcannon: 8,
     sundial: 8, bandage: 7, scarabgun: 7, hourglass: 9,
     frostshard: 7, voltpulse: 7, pyrocore: 8, hydrojet: 7, quakeround: 8, briarneedle: 6, galereaver: 7,
+    /** Those of its program count instead (shared/src/program/cost.ts). */
+    etched: 0,
 };
 
 /** The rarity that counts for the damage of a weapon. That of a Thruster goes into its thrust alone. */
 export const damageRarity = (kind: WeaponId, rarity: Rarity): Rarity => kind === "thruster" ? 0 : rarity;
 
-export const isFunctionPiece = (kind: WeaponId) => FIRE_POINTS[kind] === 0;
+export const isFunctionPiece = (kind: WeaponId) => kind !== "etched" && FIRE_POINTS[kind] === 0;
 
-export function highestBarrel(weapons: readonly { kind: WeaponId; rarity: Rarity }[]): Rarity {
+export function highestBarrel(weapons: readonly { kind: WeaponId; rarity: Rarity; etched?: EtchedBarrel }[]): Rarity {
     let highest: Rarity = 0;
-    for (const w of weapons) if (!isFunctionPiece(w.kind) && w.rarity > highest) highest = w.rarity;
+    for (const w of weapons) {
+        const rarity = w.etched ? highestInscribed(w.etched.program) ?? 0 : w.rarity;
+        if (!isFunctionPiece(w.kind) && rarity > highest) highest = rarity;
+    }
     return highest;
 }
 

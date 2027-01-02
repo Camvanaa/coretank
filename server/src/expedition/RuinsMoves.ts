@@ -140,7 +140,7 @@ class SplitRocket extends Move {
                 }
                 return;
             }
-            if (this.zone.targets.includes(this.target) && missile.visible(this.target,sight)) {
+            if (missile.foes.includes(this.target) && missile.visible(this.target,sight)) {
                 const delta = missile.aim(this.target)-missile.positionData.angle;
                 missile.positionData.angle += Math.max(-ruins.turn,Math.min(ruins.turn,Math.atan2(Math.sin(delta),Math.cos(delta))));
             }
@@ -190,7 +190,7 @@ class ThrowShield extends Move {
             const p = at(shield), a = back ? angle+Math.PI : angle;
             const step = shield.reach(Math.min(speed,left),width/2,p,a), q = offset(p,a,step);
             shield.positionData.x = q.x; shield.positionData.y = q.y;
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 const t = at(tank);
                 if (!struck.has(tank) && alongLine(p.x,p.y,q.x,q.y,t.x,t.y).away<=width/2 && this.hit(tank,hit,p)) struck.add(tank);
             }
@@ -449,7 +449,7 @@ class Storm extends Ring {
     }
     protected override warning() {
         const p = this.origin, size = this.mob.physicsData.size;
-        for (const tank of this.zone.targets) {
+        for (const tank of this.mob.foes) {
             if (tank.isPhased()) continue;
             const push = magnetPull(tank.positionData.x-p.x,tank.positionData.y-p.y,size);
             if (push) this.zone.push(tank,push);
@@ -490,7 +490,7 @@ class Sparks extends Move {
         const { every,half,lasts,hit } = rules.sparks, length = this.reachFor(rules.sparks.length);
         if (!age) this.mob.nameData.name += ":weld";
         if (age%every===0) {
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 if (distance(this.origin,at(tank))<=length && Math.cos(this.mob.aim(tank)-this.angle)>=Math.cos(half)) this.hit(tank,hit);
             }
             if (hasActiveDendroCores(this.zone.game)) {

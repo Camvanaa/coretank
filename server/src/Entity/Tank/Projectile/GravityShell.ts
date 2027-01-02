@@ -3,21 +3,52 @@ import { livingInCircle } from "../../../coretank/abilities/area";
 import { eventColor } from "../../../coretank/eventColor";
 import type { TankDefinition } from "../../../Const/TankDefinitions";
 import type GameServer from "../../../Game";
+import type { Entity } from "../../../Native/Entity";
 import type LivingEntity from "../../Live";
 import type Barrel from "../Barrel";
 import TankBody, { type BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import Bullet from "./Bullet";
 import Trap from "./Trap";
 
 const fields = new WeakMap<GameServer, { open: Set<GravityShell>; lastTick: number }>();
 type ShotPulls = Map<LivingEntity, { x: number; y: number }>;
+type Field = NonNullable<Barrel["definition"]["bullet"]["field"]>;
+
+/** Native shells sum the turns of overlapping fields. A single moving field can turn shots directly. */
+export function applyGravity(unit: LivingEntity, tank: LivingEntity, x: number, y: number, tick: number,
+    rules: Field, push: boolean, shots?: ShotPulls): boolean {
+    const hull = TankBody.isTank(unit) || unit.isDummy();
+    if (hull && !push) {
+        if (tick % 5 !== 0) return false;
+        unit.applyEffect("slow", { amount: rules.slow, durationSec: .3, sourceKey: "gravity" });
+        return true;
+    }
+    const { x: ux, y: uy } = unit.positionData.values, away = Math.hypot(x - ux, y - uy);
+    if (!away) return false;
+    const sign = push ? -1 : 1;
+    const nx = sign * (x - ux) / away, ny = sign * (y - uy) / away;
+    if (unit.isProjectileFlag) {
+        if (shots) {
+            const sum = shots.get(unit);
+            if (sum) { sum.x += nx; sum.y += ny; }
+            else shots.set(unit, { x: nx, y: ny });
+        } else unit.bendTowards(nx, ny, rules.turn);
+        return true;
+    }
+    const share = hull ? 1 : unit.fieldPull(tank, rules.heavy);
+    if (!share) return false;
+    const strength = push ? rules.pull * share : linePull(away, unit.velocity.x * nx + unit.velocity.y * ny, rules.pull * share);
+    unit.drag(strength * nx, strength * ny);
+    return strength !== 0;
+}
 
 /**
  * Opens a field where it hits a unit, meets a wall, is shot down or ends its flight.
  * The field draws mobs and enemy shots to its middle and slows enemy tanks.
  */
 export default class GravityShell extends Bullet {
-    private readonly rules: NonNullable<Barrel["definition"]["bullet"]["field"]>;
+    private readonly rules: Field;
     /** Ticks of its flight, with the talents of the tank. */
     private flight = 0;
     private closes = 0;
@@ -28,8 +59,8 @@ export default class GravityShell extends Bullet {
         this.flight = elapsed + (this.flight - elapsed) * range / speed;
     }
 
-    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number) {
-        super(barrel, tank, tankDefinition, shootAngle);
+    public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number, origin?: Origin) {
+        super(barrel, tank, tankDefinition, shootAngle, origin);
         this.rules = barrel.definition.bullet.field!;
     }
 
@@ -42,7 +73,10 @@ export default class GravityShell extends Bullet {
         return true;
     }
 
-    public override onSolidWallContact() { this.open(); }
+    public override onSolidWallContact(_team?: Entity | null, nx = 0, ny = 0) {
+        if (this.tryProgramBounce(nx, ny)) return;
+        this.open();
+    }
 
     public override onPassiveDeath() { this.open(); }
 
@@ -68,7 +102,13 @@ export default class GravityShell extends Bullet {
     public override applyPhysics() { if (!this.closes) super.applyPhysics(); }
 
     public override tick(tick: number) {
-        if (this.closes) return this.pullFields(tick);
+        if (this.closes) {
+            if (this.hasProgramTick && this.program) {
+                this.program.onTick(tick);
+                if (!this.hash || this.deletionAnimation) return;
+            }
+            return this.pullFields(tick);
+        }
         if (!this.flight) {
             this.flight = Math.max(4, this.lifeLength);
             this.lifeLength = Infinity;
@@ -95,7 +135,7 @@ export default class GravityShell extends Bullet {
     }
 
     private pull(tick: number, shots: ShotPulls) {
-        const { x, y } = this.positionData.values, { radius, pull, heavy, slow } = this.rules, { team } = this.relationsData.values;
+        const { x, y } = this.positionData.values, { radius } = this.rules, { team } = this.relationsData.values;
         const tank = this.tank.rootParent as LivingEntity;
         const caught = livingInCircle(this.game, x, y, radius, unit => {
             if (unit.relationsData.values.team === team && (team !== null || unit.isProjectileFlag)) return false;
@@ -103,24 +143,6 @@ export default class GravityShell extends Bullet {
             return !unit.isProjectileFlag || !(unit instanceof Trap) && !unit.isSkillDamageSource() &&
                 (unit.velocity.x !== 0 || unit.velocity.y !== 0);
         });
-        for (const unit of caught) {
-            if (TankBody.isTank(unit) || unit.isDummy()) {
-                if (tick % 5 === 0) unit.applyEffect("slow", { amount: slow, durationSec: .3, sourceKey: "gravity" });
-                continue;
-            }
-            const { x: ux, y: uy } = unit.positionData.values, away = Math.hypot(x - ux, y - uy);
-            if (!away) continue;
-            const nx = (x - ux) / away, ny = (y - uy) / away;
-            if (unit.isProjectileFlag) {
-                const sum = shots.get(unit);
-                if (sum) { sum.x += nx; sum.y += ny; }
-                else shots.set(unit, { x: nx, y: ny });
-                continue;
-            }
-            const share = unit.fieldPull(tank, heavy);
-            if (!share) continue;
-            const strength = linePull(away, unit.velocity.x * nx + unit.velocity.y * ny, pull * share);
-            unit.drag(strength * nx, strength * ny);
-        }
+        for (const unit of caught) applyGravity(unit, tank, x, y, tick, this.rules, false, shots);
     }
 }

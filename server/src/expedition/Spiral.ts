@@ -56,7 +56,7 @@ interface SpiralProposal {
     readonly squadCode: string | null;
     readonly leaderId: string;
     readonly wave: number;
-    readonly maxStart: number;
+    maxStart: number;
     readonly expiresAt: number;
     readonly members: ProposalMember[];
 }
@@ -513,6 +513,7 @@ export class SpiralManager implements SpiralDockHost {
         const minStart = allowed[0] ?? 1;
         const maxStart = allowed[allowed.length - 1] ?? 1;
         if (!Number.isSafeInteger(proposal.wave) || proposal.wave < minStart || proposal.wave > maxStart) return "failed";
+        proposal.maxStart = maxStart;
 
         for (const m of proposal.members) {
             const tank = this.fields.activeTank(m.client);

@@ -30,14 +30,14 @@ export function inside(lane: Lane, p: Point, start = 0, end = lane.length, half 
 }
 
 /** Where a body rolling from `a` to `b` strikes a tank from, if it does. One already behind it is spared. */
-export function ramFrom(unit: Mob, tank: LivingEntity, a: Point, b: Point, half: number): Point | undefined {
+export function ramFrom(unit: Mob, tank: LivingEntity, a: Point, b: Point, half: number): (Point & { ram: true }) | undefined {
     const dx = b.x-a.x, dy = b.y-a.y, length = Math.hypot(dx,dy);
     if (!length) return;
     const along = ((tank.positionData.x-a.x)*dx+(tank.positionData.y-a.y)*dy)/length;
     if (along < 0 || alongLine(a.x,a.y,b.x,b.y,tank.positionData.x,tank.positionData.y).away > half) return;
-    if (unit.canStrike(tank,a)) return a;
+    if (unit.canStrike(tank,a)) return { x:a.x, y:a.y, ram:true };
     const d = Math.max(0,Math.min(length,along));
-    const closest = { x:a.x+dx/length*d, y:a.y+dy/length*d };
+    const closest = { x:a.x+dx/length*d, y:a.y+dy/length*d, ram:true as const };
     return unit.canStrike(tank,closest) ? closest : undefined;
 }
 
@@ -155,12 +155,12 @@ export abstract class Attack {
 
     protected get elementMove(): string | undefined { return undefined; }
 
-    protected hit(tank: LivingEntity, hit: number, from: GroundSpot = at(this.mob), moveKind?: string) {
-        return this.mob.blow(tank, hit * catalog.damage[this.mob.rarity], from, 1, moveKind ?? from.groundKind ?? this.elementMove);
+    protected hit(tank: LivingEntity, hit: number, from: GroundSpot = at(this.mob), moveKind?: string, kind?: "explosion") {
+        return this.mob.blow(tank, hit * catalog.damage[this.mob.rarity], from, 1, moveKind ?? from.groundKind ?? this.elementMove, kind);
     }
 
     protected lanes(lines: Lane[], hit: number, push = 0) {
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const line = lines.find(l => inside(l, tank.positionData.values));
             if (line && this.hit(tank, hit, line.from) && push) tank.applyExternalKnockback(push * Math.cos(line.angle), push * Math.sin(line.angle));
         }
@@ -183,11 +183,11 @@ export abstract class Attack {
         }
     }
 
-    protected impact(points: Point[], radius: number, hit: number, effect?: (tank: LivingEntity) => void) {
-        for (const tank of this.zone.targets.slice()) {
+    protected impact(points: Point[], radius: number, hit: number, effect?: (tank: LivingEntity) => void, blast = true) {
+        for (const tank of this.mob.foes.slice()) {
             const p = tank.positionData.values;
             const centre = points.find(c => distance(c,p) <= radius && this.mob.clearPath(c,p));
-            if (centre && this.hit(tank, hit, centre)) effect?.(tank);
+            if (centre && this.hit(tank, hit, centre, undefined, blast ? "explosion" : undefined)) effect?.(tank);
         }
         if (hasActiveDendroCores(this.zone.game)) {
             const opts = this.elementMove ? { moveKind: this.elementMove } : undefined;
@@ -380,11 +380,11 @@ export abstract class SuperSkill extends RoundAttack {
         if (nearby) {
             if (alive(nearby)) return nearby;
             // Fields builds the list once per tick. An earlier attack this tick may have killed the closest tank.
-            const next = this.mob.nearest(this.lockRange,this.zone.targets.filter(alive));
+            const next = this.mob.nearest(this.lockRange,this.mob.foes.filter(alive));
             if (next) return next;
         }
         const last = this.attacker;
-        if (last && alive(last) && this.now - this.struckAt <= rules.memory && this.zone.targets.includes(last)) {
+        if (last && alive(last) && this.now - this.struckAt <= rules.memory && this.mob.foes.includes(last)) {
             return this.mob.nearest(this.retaliationRange, [last]);
         }
     }
@@ -506,7 +506,7 @@ export class Dash {
         unit.sweep(true, solid);
     }
     private strike(a: Point, b: Point, hit: (tank: LivingEntity, from: Point) => void) {
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.unit.foes.slice()) {
             const reach = Math.max(this.line.width / 2, this.unit.physicsData.size + tank.physicsData.size);
             if (this.struck.has(tank)) continue;
             const from = ramFrom(this.unit,tank,a,b,reach);
@@ -609,7 +609,7 @@ class Pentagon extends SuperSkill {
     }
     protected override warning() {
         const from = at(this.mob), { pull } = this.spec, reach = this.reachFor(this.spec.reach);
-        for (const tank of this.zone.targets) {
+        for (const tank of this.mob.foes) {
             const p = at(tank), d = distance(p,from);
             if (d && d <= reach && this.mob.clearPath(from,p)) this.zone.push(tank, { x: (from.x-p.x)*pull/d, y: (from.y-p.y)*pull/d });
         }
@@ -701,7 +701,7 @@ class Crasher extends Formation {
             const a = at(unit), b = offset(line.from,line.angle,Math.min(line.length, age*speed));
             if (!unit.clearPath(a,b)) continue;
             if (!unit.advanceTo(b)) return false;
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 const reach = Math.max(line.width/2,unit.physicsData.size+tank.physicsData.size);
                 if (struck.has(tank)) continue;
                 const from = ramFrom(unit,tank,a,b,reach);
@@ -731,7 +731,7 @@ class Hive extends SuperSkill {
         const totals = new Map<LivingEntity,number>();
         for (const { tank, amount } of this.history) totals.set(tank, (totals.get(tank) ?? 0) + amount);
         let best: LivingEntity | undefined;
-        for (const [tank, amount] of totals) if ((!best || amount > totals.get(best)!) && alive(tank) && this.zone.targets.includes(tank) &&
+        for (const [tank, amount] of totals) if ((!best || amount > totals.get(best)!) && alive(tank) && this.mob.foes.includes(tank) &&
             this.mob.nearest(this.retaliationRange,[tank])) best = tank;
         return best ?? super.target();
     }
@@ -759,7 +759,7 @@ class Hive extends SuperSkill {
             drone.sweep(true);
             drone.diveTarget = target;
             drone.orders = () => {
-                if (!alive(target) || !this.zone.targets.includes(target) || !drone.clearPath(at(drone),at(target))) return drone.halt();
+                if (!alive(target) || !this.mob.foes.includes(target) || !drone.clearPath(at(drone),at(target))) return drone.halt();
                 drone.move(drone.positionData.angle = drone.aim(target),speed);
             };
             drone.orders();
@@ -893,10 +893,10 @@ class Harvester extends SuperSkill {
         if (age === flight+1) this.struck.clear();
         const progress = (tick: number) => length * (flight - Math.abs(tick-flight)) / flight;
         const a = progress(age-1), b = progress(age), p = offset(from,angle,b);
-        const swept = this.sweep.crossed(this.zone.targets,this.line,a,b,this.line.width/2);
+        const swept = this.sweep.crossed(this.mob.foes,this.line,a,b,this.line.width/2);
         this.blade!.positionData.x = p.x;
         this.blade!.positionData.y = p.y;
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             if (this.struck.has(tank) || (!inside(this.line,at(tank),Math.min(a,b),Math.max(a,b)) && !swept.has(tank))) continue;
             const source = offset(from,angle,a);
             if (!this.mob.canStrike(tank,source)) continue;
@@ -915,7 +915,7 @@ class Snarevine extends SuperSkill {
     protected readonly spec = rules.snarevine;
     private points: Point[] = [];
     protected begin(target: LivingEntity) {
-        const { count, radius } = this.spec, others = this.zone.targets.filter(t => t !== target && alive(t));
+        const { count, radius } = this.spec, others = this.mob.foes.filter(t => t !== target && alive(t));
         this.points = [at(target)];
         while (this.points.length < count) {
             const next = this.mob.nearest(this.lockRange,others);
@@ -1001,7 +1001,7 @@ class Courier extends SuperSkill {
             new Mark(this.zone,"circle",p,radius,0,arm,this.mob);
             mine.orders = () => {
                 mine.halt();
-                if (this.now < due || !this.zone.targets.some(t => !t.isPhased() && distance(at(t),p) <= radius && mine.clearPath(p,at(t)))) return;
+                if (this.now < due || !mine.foes.some(t => !t.isPhased() && distance(at(t),p) <= radius && mine.clearPath(p,at(t)))) return;
                 this.impact([p],radius,hit);
                 mine.destroy(false);
             };
@@ -1047,8 +1047,8 @@ class CrasherPack extends Formation {
             if (!unit.advanceTo(p)) return false;
         }
         const start = Math.max(0,d-speed), end = Math.min(d,this.strip.length);
-        const swept = this.sweep.crossed(this.zone.targets,this.strip,start,end,this.strip.width/2);
-        for (const tank of this.zone.targets.slice()) {
+        const swept = this.sweep.crossed(this.mob.foes,this.strip,start,end,this.strip.width/2);
+        for (const tank of this.mob.foes.slice()) {
             if (this.struck.has(tank) || (!inside(this.strip,at(tank),start,end) && !swept.has(tank))) continue;
             if (!this.mob.canStrike(tank,this.strip.from)) continue;
             this.struck.add(tank);
@@ -1133,7 +1133,7 @@ class Antlion extends SuperSkill {
     protected override target() { return this.mob.nearest(this.lobRange); }
     private outside() {
         const funnel = mobAuraRadius("antlion", this.mob.physicsData.size);
-        return this.mob.nearest(this.lobRange,this.zone.targets.filter(t => alive(t) && distance(at(t),at(this.mob)) > funnel));
+        return this.mob.nearest(this.lobRange,this.mob.foes.filter(t => alive(t) && distance(at(t),at(this.mob)) > funnel));
     }
     protected override ready() { return !!this.outside(); }
     protected begin() {}
@@ -1262,7 +1262,7 @@ class FrostCrystal extends SuperSkill {
     }
     protected override run(age: number) {
         const { lasts, hit, slow, slowTicks } = this.spec, radius = this.reachFor(this.spec.radius);
-        this.wave.advance(this.zone.targets,radius*age/lasts,tank => {
+        this.wave.advance(this.mob.foes,radius*age/lasts,tank => {
             if (this.hit(tank,hit)) tank.applyEffect("slow",{amount:slow,durationSec:slowTicks/SERVER_TPS,sourceKey:"nova"});
         });
         return age < lasts;
@@ -1356,7 +1356,7 @@ class Mudling extends SuperSkill {
     }
     protected begin() { for (const { p, r } of this.mud) this.circle(p, r); }
     protected override strike() {
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const t = at(tank);
             const patch = this.mud.find(({ p, r }) => distance(p, t) <= r && this.mob.clearPath(p, t));
             if (patch) this.hit(tank, this.spec.hit, patch.p);
@@ -1392,7 +1392,7 @@ class ShieldBearer extends SuperSkill {
     }
     protected override strike() {
         const { half, hit, push, lowered } = this.spec, length = this.reachFor(this.spec.length);
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const a = this.mob.aim(tank);
             if (distance(at(tank),at(this.mob)) > length || Math.cos(a-this.mob.positionData.angle)<Math.cos(half)) continue;
             if (this.hit(tank,hit)) tank.applyExternalKnockback(push*Math.cos(a),push*Math.sin(a));
@@ -1475,7 +1475,7 @@ class Mimic extends SuperSkill {
         if (age >= arm) for (const fake of this.fakes) {
             if (!alive(fake)) continue;
             const p = at(fake);
-            if (!this.zone.targets.some(t=>!t.isPhased() && distance(p,at(t))<=this.triggerRadius && fake.clearPath(p,at(t)))) continue;
+            if (!this.mob.foes.some(t=>!t.isPhased() && distance(p,at(t))<=this.triggerRadius && fake.clearPath(p,at(t)))) continue;
             this.impact([p],this.blastRadius,hit);
             fake.destroy(false);
         }
@@ -1540,7 +1540,7 @@ class Pylon extends SuperSkill {
                 continue;
             }
             const a = at(source), b = at(target);
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 const p = at(tank);
                 if (this.now < (this.next.get(tank) ?? 0) || alongLine(a.x,a.y,b.x,b.y,p.x,p.y).away > width/2+tank.physicsData.size) continue;
                 if (!this.hit(tank,catalog.species.pylon.damage*harm,a)) continue;
@@ -1872,9 +1872,9 @@ class AlphaPentagon extends SuperSkill {
             if (this.blocked(p,unit.physicsData.size) || !unit.clearPath(at(unit),p)) { unit.destroy(false); continue; }
             if (!unit.advanceTo(p)) { unit.destroy(false); continue; }
             const start = Math.max(0,d-speed), end = Math.min(d,line.length);
-            const swept = sweep.crossed(this.zone.targets,line,start,end,
+            const swept = sweep.crossed(this.mob.foes,line,start,end,
                 tank => unit.physicsData.size+tank.physicsData.size);
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 const half = unit.physicsData.size+tank.physicsData.size;
                 if (this.struck.has(tank) || (!inside(line,at(tank),start,end,half) && !swept.has(tank))) continue;
                 if (!this.mob.canStrike(tank,line.from)) continue;
@@ -1958,9 +1958,9 @@ class Wraith extends SuperSkill {
             if (!tick) this.mark(`shadow:${line.width}`,line.from,line.length,line.angle,line.length/speed);
             const d = tick*speed;
             const start = Math.max(0,d-speed), end = Math.min(line.length,d);
-            const swept = shadow.sweep.crossed(this.zone.targets,line,start,end,
+            const swept = shadow.sweep.crossed(this.mob.foes,line,start,end,
                 tank => this.mob.physicsData.size+tank.physicsData.size);
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 const half = this.mob.physicsData.size+tank.physicsData.size;
                 if (struck.has(tank) || (!inside(line,at(tank),start,end,half) && !swept.has(tank))) continue;
                 if (!this.mob.canStrike(tank,line.from)) continue;
@@ -1983,7 +1983,7 @@ class Catapult extends SuperSkill {
     protected override ready(target: LivingEntity) {
         const centre = at(this.mob), away = (t: LivingEntity) => distance(centre,at(t));
         const near = this.reachFor(this.spec.near), range = this.lockRange;
-        this.prey = this.zone.targets.filter(t => alive(t) && away(t)>=near && this.mob.clearPath(centre,at(t)) &&
+        this.prey = this.mob.foes.filter(t => alive(t) && away(t)>=near && this.mob.clearPath(centre,at(t)) &&
             (target===t || this.mob.nearest(range,[t]))).sort((a,b)=>away(a)-away(b)).slice(0,this.spec.targets);
         return this.prey.length>0;
     }
@@ -1993,7 +1993,7 @@ class Catapult extends SuperSkill {
         const { count,gap,radius,hit } = this.spec, near = this.reachFor(this.spec.near), retaliation = this.retaliationRange;
         if (age >= this.fired*gap) {
             for (const tank of this.prey) {
-                if (!alive(tank) || !this.zone.targets.includes(tank) || distance(at(tank),at(this.mob))<near || !this.mob.nearest(retaliation,[tank])) continue;
+                if (!alive(tank) || !this.mob.foes.includes(tank) || distance(at(tank),at(this.mob))<near || !this.mob.nearest(retaliation,[tank])) continue;
                 const ticks = this.mob.lobTicks(catalog.catapult.flight, catalog.catapult.range[1], distance(at(this.mob), at(tank)));
                 this.launch(at(this.mob),at(tank),ticks,radius,hit);
             }
@@ -2140,7 +2140,7 @@ class Guardian extends SuperSkill {
             const t = age-delay;
             if (t<0 || t>lasts) continue;
             if (!t) this.mark("wave",centre,radius,angle,lasts);
-            wave.advance(this.zone.targets,radius*t/lasts,tank=>this.hit(tank,hit,centre));
+            wave.advance(this.mob.foes,radius*t/lasts,tank=>this.hit(tank,hit,centre));
         }
         return age<gap+lasts;
     }
@@ -2323,14 +2323,11 @@ abstract class PitSkill extends SuperSkill {
     protected override target() {
         const target = super.target();
         if (target && this.present(target) && this.mob.clearPath(at(this.mob),at(target))) return target;
-        return this.mob.nearest(this.lockRange,this.zone.targets.filter(t=>this.present(t) && this.mob.clearPath(at(this.mob),at(t))));
+        return this.mob.nearest(this.lockRange,this.mob.foes.filter(t=>this.present(t) && this.mob.clearPath(at(this.mob),at(t))));
     }
     public override tick(tick: number) {
-        if (this.active && !this.zone.targets.some(t=>this.present(t))) this.cancel();
+        if (this.active && !this.mob.foes.some(t=>this.present(t))) this.cancel();
         return super.tick(tick);
-    }
-    protected override hit(tank: LivingEntity, hit: number, from: GroundSpot = at(this.mob), moveKind?: string) {
-        return this.mob.blow(tank,hit*catalog.damage[this.mob.rarity],from,1,moveKind ?? from.groundKind ?? this.elementMove);
     }
     protected show(action = "") {
         this.mob.nameData.name = `mob:${this.mob.kind}:${this.mob.rarity}` + (action ? `:${action}` : "");
@@ -2363,7 +2360,7 @@ class Gladiator extends PitSkill {
     }
     protected override strike() {
         const {hit,push,open} = this.spec, inner = this.reachFor(this.spec.inner), outer = this.reachFor(this.spec.outer);
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const p = at(tank), d = distance(p,this.centre);
             if (d<inner || d>outer || !this.hit(tank,hit,this.centre)) continue;
             tank.applyExternalKnockback(push*(p.x-this.centre.x)/d,push*(p.y-this.centre.y)/d);
@@ -2403,7 +2400,7 @@ class Retiarius extends PitSkill {
         for (const p of this.sites) {
             if (!this.mob.clearPath(at(this.mob),p)) continue;
             this.nets.push(new Mark(this.zone,"net",p,radius,0,lasts,this.mob));
-            for (const tank of this.zone.targets) {
+            for (const tank of this.mob.foes) {
                 if (!this.present(tank) || tank.isPhased() || caught.has(tank) || distance(p,at(tank))>radius || !this.mob.clearPath(p,at(tank))) continue;
                 tank.applyEffect("slow",{sourceKey:"net",amount:slow,durationSec:lasts/SERVER_TPS});
                 applyElementTouch(this.mob, tank, mobAffinity("ground:pit:net"), this.now);
@@ -2417,7 +2414,7 @@ class Retiarius extends PitSkill {
         return false;
     }
     private valid(tank: LivingEntity) {
-        return this.present(tank) && this.zone.targets.includes(tank) && !tank.isPhased();
+        return this.present(tank) && this.mob.foes.includes(tank) && !tank.isPhased();
     }
     protected override run() {
         if (this.prey) {
@@ -2468,7 +2465,7 @@ class Drummer extends PitSkill {
         if (Number.isInteger(next) && next<beats) this.announce(next);
         if (age%gap===0) {
             const bands = this.bands(age/gap);
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 const d = distance(at(tank),this.centre);
                 if (bands.some(([inner,outer])=>d>=inner && d<=outer)) this.hit(tank,hit,this.centre);
             }
@@ -2554,7 +2551,7 @@ class Chariot extends PitSkill {
         const dx = b.centre.x-a.centre.x, dy = b.centre.y-a.centre.y;
         if (!this.mob.advanceTo(b.centre)) return false;
         this.mob.positionData.angle = Math.atan2(dy,dx);
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const p = at(tank);
             if (this.struck.has(tank) || !inTrackStep(a,b,p) || !this.hit(tank,hit,a.centre)) continue;
             this.struck.add(tank);
@@ -2581,7 +2578,7 @@ class Beastmaster extends PitSkill {
     private hunt: {pet: Beast; angle: number; start: number; done: boolean}[] = [];
     private slots: {pet?: Beast; p: Point; angle: number}[] = [];
     private prey?: LivingEntity;
-    private hasPrey() { return !!this.prey && this.present(this.prey) && this.zone.targets.includes(this.prey); }
+    private hasPrey() { return !!this.prey && this.present(this.prey) && this.mob.foes.includes(this.prey); }
     protected override ready(target: LivingEntity) {
         const {count,attempts} = this.spec, centre = at(target), origin = at(this.mob);
         const pack = (this.mob as PackLeader).pack;
@@ -2668,7 +2665,7 @@ class Champion extends PitSkill {
     }
     private announce() {
         const {count,targets,attempts,radius} = this.spec, from = at(this.mob);
-        const points = [...this.zone.players.values()].filter(t=>this.zone.targets.includes(t) && this.present(t) &&
+        const points = (this.mob.allegiance ? this.mob.foes : [...this.zone.players.values()]).filter(t=>this.mob.foes.includes(t) && this.present(t) &&
             !t.isPhased() && this.legal(at(t)) && this.mob.nearest(Infinity,[t]))
             .map(at).sort((a,b)=>distance(a,from)-distance(b,from)).slice(0,targets);
         const {map,random} = this.zone;

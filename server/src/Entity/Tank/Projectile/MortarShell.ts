@@ -9,6 +9,7 @@ import type LivingEntity from "../../Live";
 import type ObjectEntity from "../../Object";
 import type Barrel from "../Barrel";
 import type { BarrelBase } from "../TankBody";
+import type { Origin } from "../../../coretank/program/types";
 import Bullet from "./Bullet";
 import { TOP, blastShare, fly, markLanding } from "./lob";
 
@@ -24,17 +25,18 @@ export default class MortarShell extends Bullet {
     private readonly blast: number;
 
     /** Where a barrel would send its shell: at the cursor, or the nearest point to it that is allowed. None in a shortcut. */
-    public static target(barrel: Barrel, tank: BarrelBase): { x: number; y: number } | null {
+    public static target(barrel: Barrel, tank: BarrelBase, origin?: Origin, fromPayload = false): { x: number; y: number } | null {
         const { definition, game } = barrel, { bullet } = definition, minRange = bullet.lob?.minRange ?? 0;
-        const { x, y } = tank.getWorldPosition(), { mouse } = tank.inputs;
+        const basePos = fromPayload && origin ? origin : tank.getWorldPosition();
+        const { x, y } = basePos, { mouse } = tank.inputs;
         const lifetime = 1 + ((tank.rootParent as LivingEntity).talents?.range?.lifetime ?? 0) / 100;
         const { leftX, rightX, topY, bottomY } = game.arena.arenaData.values;
         const clampedX = Math.max(leftX, Math.min(rightX, mouse.x));
         const clampedY = Math.max(topY, Math.min(bottomY, mouse.y));
         const range = bullet.fog ? Math.hypot(clampedX - x, clampedY - y)
-            : (barrel.bulletAccel * bullet.lifeLength * 75) * lifetime;
+            : (Math.max(1, barrel.bulletAccel) * bullet.lifeLength * 75) * lifetime;
         // A barrel that does not point forwards fires as far as the cursor is away, but its own way
-        const angle = tank.getWorldAngle() + definition.angle;
+        const angle = origin ? origin.angle : tank.getWorldAngle() + definition.angle;
         const at = (d: number) => ({ x: x + d * Math.cos(angle), y: y + d * Math.sin(angle) });
         for (let d = Math.max(minRange, Math.min(range, Math.hypot(mouse.x - x, mouse.y - y))); d >= minRange; d -= 25) {
             const point = at(d);
@@ -46,19 +48,19 @@ export default class MortarShell extends Bullet {
     }
 
     public constructor(barrel: Barrel, tank: BarrelBase, tankDefinition: TankDefinition | null, shootAngle: number,
-        private readonly to: { readonly x: number; readonly y: number }) {
-        super(barrel, tank, tankDefinition, shootAngle);
+        private readonly to: { readonly x: number; readonly y: number }, origin?: Origin) {
+        super(barrel, tank, tankDefinition, shootAngle, origin);
         const { x, y } = this.positionData.values;
         this.from = { x, y };
         this.radius = this.physicsData.values.size;
-        this.flight = Math.max(MIN_FLIGHT, Math.ceil(Math.hypot(to.x - x, to.y - y) / barrel.bulletAccel));
+        this.flight = Math.max(MIN_FLIGHT, Math.ceil(Math.hypot(to.x - x, to.y - y) / Math.max(1, barrel.bulletAccel)));
         this.lifeLength = Infinity;
         this.baseSpeed = this.baseAccel = 0;
         this.hasCustomCollision = true;
         this.positionData.values.flags |= PositionFlags.canMoveThroughWalls;
         this.styleData.values.zIndex = TOP;
         this.blast = this.lob.radius[this.rarity];
-        markLanding(this, to, this.blast, this.flight);
+        if (to !== origin) markLanding(this, to, this.blast, barrel.programPace?.duration(this.flight) ?? this.flight);
     }
 
     private get lob(): LobParams { return this.barrelEntity.definition.bullet.lob!; }
@@ -71,9 +73,14 @@ export default class MortarShell extends Bullet {
     public override tick(tick: number) {
         super.tick(tick);
         if (this.deletionAnimation || this.hash === 0) return;
-        const t = Math.min(1, (tick - this.spawnTick) / this.flight);
+        const age = tick - this.spawnTick;
+        const t = Math.min(1, (this.barrelEntity.programPace?.progress(age) ?? age) / this.flight);
         fly(this, this.from, this.to, t, this.radius);
         if (t < 1) return;
+        this.detonateInPlace();
+    }
+
+    public override detonateInPlace() {
         this.explode();
         this.destroy(false);
     }
@@ -81,6 +88,8 @@ export default class MortarShell extends Bullet {
     private explode() {
         const { x, y } = this.positionData.values, { falloff } = this.lob, radius = this.blast;
         this.setVelocity(0, 0);
+        this.program?.markLanded();
+        if (!this.hash) return;
         this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius, color: BLAST, durationMs: 420 });
         triggerDendroCoresInCircle(this.game, this, x, y, radius, this.game.tick);
         const targets = livingInCircle(this.game, x, y, radius, unit => canHitInArea(this, unit));
@@ -89,11 +98,11 @@ export default class MortarShell extends Bullet {
             const share = blastShare(this, radius, falloff, target);
             if (isShot(target)) {
                 const to = target.positionData.values;
-                if (!wallsBetween(this.game, x, y, to.x, to.y)) this.strike(target, share);
+                if (!wallsBetween(this.game, x, y, to.x, to.y)) this.strike(target, share, undefined, false, "explosion");
                 continue;
             }
             const threat = share * this.getShieldThreatBase() * computeProjectileAttackMultiplier(this);
-            this.strike(target, share * pastShields(target, this, threat));
+            this.strike(target, share * pastShields(target, this, threat), undefined, false, "explosion");
         }
     }
 }

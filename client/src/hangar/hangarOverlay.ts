@@ -52,11 +52,17 @@ import {
     wearStatMultipliers,
     wearTierOf,
     wearVisualCode,
+    buildAppearanceKey,
+    etchedLookCode,
     loadoutFP,
     weaponRarityFP,
+    circuit,
+    programFP,
     type BuildInfoRecord,
     type CompactLoadout,
     type CoreId,
+    type EtchedBarrel,
+    type OwnedEtchedBarrel,
     type WeaponInstance,
     type CoreUnit,
     type Loadout,
@@ -101,12 +107,32 @@ import { el, isTouch, noFocus, setShown, setStyle, setText, shade, toggleClass, 
 import { SILHOUETTES } from "../ui/arena/icons";
 import { TankCanvas } from "../ui/arena/tankCanvas";
 import { BarFill } from "../ui/components/bar";
-import { createBarrelCell, rarityTextColor, setCellCount } from "../ui/components/barrelCell";
+import { createBarrelCell, drawWeaponIcon, rarityTextColor, setCellCount } from "../ui/components/barrelCell";
+import { releaseCellLabels, updateCellLabelText } from "../ui/components/cellLabel";
+import { weaponCellName } from "../ui/components/cellNames";
+import { setEtchedCellLabel } from "../ui/panels/bag";
+import { drawWhenSeen } from "../ui/components/pictures";
 import { createUnitStatSummary } from "../ui/components/coreCard";
 import { KeywordSidecar, registerLockableTooltip, renderKeywordNodes, setKeywordText } from "../ui/components/keywordText";
 import { createPowerTag, powerTag, setPower } from "../ui/components/powerTag";
 import { mainLines, weaponLines, weaponText } from "../ui/components/weaponSummary";
 import { barrelTip, tipStat, tipStats } from "../ui/panels/barrelTip";
+import { circuitIcon, etchedBarrelTip } from "../ui/panels/circuitTip";
+import { confirmUnsavedDialog } from "../ui/components/confirmDialog";
+import { openProgramEditor } from "../ui/panels/programEditor";
+import { isTopOverlay, openOverlay, type Overlay } from "../ui/overlay";
+import {
+    CATALOG_CATEGORY_COLORS,
+    circuitCategory,
+    circuitEntryFullLabel,
+    cloneEtchedBarrel,
+    defaultSandboxEtched,
+    etchQualityLabel,
+    formatManaRegenPerSec,
+    formatProgramSec,
+    reloadMultiplierForTalents,
+    sortEtchedBarrels,
+} from "../program/helpers";
 import {
     HangarCanvasEditor,
     type CanvasDragMode,
@@ -116,11 +142,13 @@ import {
 import {
     WeaponEditorModel,
     checkRingPlacement,
+    findNearestFreeMount,
     getWeaponLayer,
     snapAngle,
     weaponAtAngle,
     weaponsEqual,
     type LayerDirection,
+    type WeaponAttachMeta,
 } from "./editorModel";
 import { LoadoutLimitError } from "./repository";
 import {
@@ -135,7 +163,7 @@ import type { RecommendSource, RecommendedBuild } from "./recommender";
 import { LoadoutStore, loadoutToPreviewBuild } from "./store";
 
 type HangarTab = "weapons" | "core" | "stats" | "temper";
-type WeaponFilter = "all" | "gun" | "auto" | "function";
+type WeaponFilter = "all" | "gun" | "auto" | "function" | "etched";
 
 type HangarTarget =
     | { readonly kind: "saved"; readonly id: string }
@@ -148,6 +176,7 @@ interface CellDragState {
     readonly rarity: Rarity;
     readonly instanceId?: string;
     readonly wear?: number;
+    readonly etched?: EtchedBarrel;
     readonly have: number;
     readonly remaining: number;
     readonly startX: number;
@@ -163,7 +192,7 @@ interface CellDragState {
 }
 
 const ALL_RARITIES = RARITIES.map((r) => r.id);
-const WEAPON_ORDER = new Map(WEAPONS.map((w, i) => [w.id, i]));
+const WEAPON_ORDER = new Map<WeaponId, number>([...WEAPONS.map((w, i) => [w.id, i] as const), ["etched", WEAPONS.length]]);
 const HINT_SEEN_KEY = "coretank:hangarHintSeen";
 const FINE_OPEN_KEY = "coretank:hangarFineOpen";
 const FUNC_UNLOCK_LEVELS = [1, 15, 30] as const;
@@ -174,6 +203,8 @@ const ERROR_PRIORITY: Partial<Record<ValidationError["code"], number>> = {
     FP_EXCEEDED: 2,
     WEAPON_OVERLAP: 3,
     MISSING_BARREL: 4,
+    INVALID_ETCHED: 4,
+    DUPLICATE_ETCHED: 4,
     TOO_MANY_MOUNTED_WEAPONS: 5,
     TOO_MANY_FUNCTION_PIECES: 5,
     TOO_MANY_BODY_MODULES: 5,
@@ -185,6 +216,8 @@ const ERROR_PRIORITY: Partial<Record<ValidationError["code"], number>> = {
 const rarityName = (id: Rarity) => (RARITIES[id] ? localizeText(RARITIES[id].name) : String(id));
 
 function matchesWeaponFilter(def: WeaponDef, filter: WeaponFilter): boolean {
+    if (filter === "etched") return def.id === "etched";
+    if (def.id === "etched") return filter === "all";
     if (filter === "all") return true;
     const isFunc = isFunctionPiece(def.id);
     if (filter === "function") return isFunc;
@@ -220,8 +253,21 @@ function writeBoolPref(key: string, value: boolean): void {
     } catch {}
 }
 
+export interface HangarReturnState {
+    readonly tab: HangarTab;
+    readonly weaponFilter: WeaponFilter;
+    readonly elementFilter: ElementFilterValue;
+    readonly scrollTop: number;
+    readonly selectedIndex: number | null;
+    readonly previewLockedCore: CoreId | null;
+    readonly target: HangarTarget;
+    readonly hadDirtyDraft: boolean;
+}
+
 export interface HangarOverlayOptions {
     isConsoleOpen: () => boolean;
+    /** True when the given key code is bound to Dash (so B does not hijack a rebound dash key). */
+    isDashKey?: (code: string) => boolean;
     onOpenChange?: (open: boolean) => void;
     /** The key bound to the active skill, as skill texts name it. */
     skillKey?: () => string;
@@ -233,6 +279,8 @@ export interface HangarOverlayOptions {
     onUnitChange?: () => void;
     /** Jump to Home Shop panel for unlocking a basic 4★ core. */
     onOpenShop?: () => void;
+    /** Jump to Programmable Barrels panel for etching/inscribing. */
+    onOpenEtch?: (tab?: "etch" | "barrels" | "inscribe") => void;
     /** Jump to Core Warp overlay for obtaining/tempering a core. */
     onOpenWarp?: (coreId?: CoreId) => void;
 }
@@ -257,6 +305,7 @@ export class HangarOverlay {
     public readonly canvasEditor: HangarCanvasEditor;
 
     private isOpenState = false;
+    private overlay: Overlay | null = null;
     private target: HangarTarget = { kind: "template", templateId: "template:tick" };
     private activeTab: HangarTab = "weapons";
     private previewLockedCore: CoreId | null = null;
@@ -265,11 +314,11 @@ export class HangarOverlay {
     private addRarity: Rarity = 2;
     /** The weapon the hangar was opened for from Bag. */
     private wanted: WeaponId | null = null;
+    private wantedEtchedId?: string;
     private draftName = "";
     private draftCore: CoreId = "tick";
     private draftUnit?: string | null;
     private draftTalents: string[] = [];
-    private pendingUnsavedAction: (() => void) | null = null;
     private saving = false;
     private deleting = false;
     private kept = false;
@@ -294,9 +343,9 @@ export class HangarOverlay {
     private libKindOrder = new Map<WeaponId, number>();
     private lastRenderedSelIdx: number | null = null;
 
-    // Top bar elements
+    // Top HUD elements
     private readonly shell: HTMLElement;
-    private readonly backBtn: HTMLButtonElement;
+    private readonly closeBtn: HTMLButtonElement;
     private readonly loadoutBtn: HTMLButtonElement;
     private readonly loadoutBtnName: HTMLElement;
     private readonly topMiniCanvas: TankCanvas;
@@ -318,13 +367,7 @@ export class HangarOverlay {
     private readonly exportBtn: HTMLButtonElement;
     private readonly convertBtn: HTMLButtonElement;
 
-    // Notification / Code strips
-    private readonly unsavedBar: HTMLElement;
-    private readonly unsavedPromptEl: HTMLElement;
-    private readonly saveCloseBtn: HTMLButtonElement;
-    private readonly discardBtn: HTMLButtonElement;
-    private readonly keepEditingBtn: HTMLButtonElement;
-    private unsavedPrompt: MessageKey = "hangar.unsavedPrompt";
+    // Code strips
     private readonly exportPanel: HTMLElement;
     private readonly exportHintEl: HTMLElement;
     private readonly exportCodeInput: HTMLInputElement;
@@ -343,7 +386,6 @@ export class HangarOverlay {
     private recPanel: HangarRecommenderPanelApi | null = null;
     private recOpenSeq = 0;
     private recLoading = false;
-    private readonly recSlot: HTMLElement;
     private readonly recCallbacks: RecommenderPanelCallbacks;
     private readonly symBtn: HTMLButtonElement;
     private readonly zoomResetBtn: HTMLButtonElement;
@@ -383,6 +425,7 @@ export class HangarOverlay {
     private readonly modelTag: HTMLButtonElement;
     private readonly powerTag: HTMLElement;
     private readonly footerActionBtn: HTMLButtonElement;
+    private readonly activeStatusEl: HTMLElement;
 
     private readonly miniCanvases = new Map<string, TankCanvas>();
     private readonly coreIconCanvases = new Map<string, TankCanvas>();
@@ -411,17 +454,17 @@ export class HangarOverlay {
         private readonly palette: ColorPalette,
         private readonly options: HangarOverlayOptions
     ) {
-        // 1. Top bar: ←   [▣ Starter ▾]   ↶  ↷   [保存]
-        this.backBtn = withIcon(
-            el("button", "ab ab-gray hg-icon-btn hg-back", {
+        // 1. Floating top-left HUD bar (Back arrow | Loadout | Undo | Redo | Recommend | conditional green Save)
+        this.closeBtn = withIcon(
+            el("button", "ab ab-gray hg-back-btn hg-close", {
                 type: "button",
-                "aria-label": t("hangar.back"),
-                title: t("hangar.back"),
+                "aria-label": t("hangar.closePanel"),
+                title: t("hangar.closePanel"),
             }),
             SILHOUETTES.back
         );
-        noFocus(this.backBtn);
-        this.backBtn.addEventListener("click", () => this.requestClose());
+        noFocus(this.closeBtn);
+        this.closeBtn.addEventListener("click", () => this.requestClose());
 
         this.topMiniCanvas = new TankCanvas(this.sprites);
         this.topMiniCanvas.el.className = "hg-loadout-mini";
@@ -465,29 +508,48 @@ export class HangarOverlay {
         this.redoBtn.addEventListener("click", () => this.handleRedo());
 
         this.roTopBadge = el("span", "hg-badge hg-badge-ro ol-thin", {}, [t("hangar.badgeReadonly")]);
-        this.copyEditTopBtn = el("button", "ab ab-green hg-copy-edit", { type: "button" }, [
+        this.copyEditTopBtn = el("button", "ab ab-gray hg-copy-edit", { type: "button" }, [
             t("hangar.duplicateAndEdit"),
         ]);
         noFocus(this.copyEditTopBtn);
         this.copyEditTopBtn.addEventListener("click", () => void this.handleDuplicateCurrent());
 
-        this.saveBtn = el("button", "ab ab-gray hg-save", { type: "button" }, [t("hangar.save")]);
+        this.saveBtn = el("button", "ab ab-gray hg-save", { type: "button", hidden: true }, [t("hangar.save")]);
         noFocus(this.saveBtn);
         this.saveBtn.addEventListener("click", () => void this.handleSaveDraft());
 
-        const topActions = el("div", "hg-top-actions", {}, [
+        this.recStageBtn = withIcon(
+            el(
+                "button",
+                "ab ab-gray hg-rec-trigger",
+                {
+                    type: "button",
+                    "data-hangar-recommend": "true",
+                    "aria-label": t("hangar.rTtl"),
+                    title: t("hangar.rTtl"),
+                },
+                [el("span", "hg-rec-trigger-txt", {}, [t("hangar.rBtn")])]
+            ),
+            SILHOUETTES.spark
+        );
+        noFocus(this.recStageBtn);
+        this.recStageBtn.addEventListener("click", () => this.openRecommender());
+
+        const topBar = el("div", "hg-topbar", {}, [
+            this.closeBtn,
+            this.loadoutBtn,
             this.undoBtn,
             this.redoBtn,
+            this.recStageBtn,
             this.roTopBadge,
             this.copyEditTopBtn,
             this.saveBtn,
         ]);
-        const topBar = el("header", "hg-top", {}, [this.backBtn, this.loadoutBtn, topActions]);
 
         // 2. Loadout dropdown panel
         this.myList = el("div", "hg-list hg-my-list", { role: "listbox", "aria-label": t("hangar.loadoutMenuLabel") });
         this.newBtn = withIcon(
-            el("button", "ab ab-blue hg-btn-sm hg-new-btn", { type: "button" }, [t("hangar.newLoadout")]),
+            el("button", "ab ab-gray hg-btn-sm hg-new-btn", { type: "button" }, [t("hangar.newLoadout")]),
             SILHOUETTES.plus
         );
         noFocus(this.newBtn);
@@ -548,31 +610,7 @@ export class HangarOverlay {
             ]
         );
 
-        // 3. Unsaved & Import/Export strips
-        this.saveCloseBtn = el("button", "ab ab-green hg-btn-sm hg-save-close", { type: "button" }, [
-            t("hangar.saveAndClose"),
-        ]);
-        noFocus(this.saveCloseBtn);
-        this.saveCloseBtn.addEventListener("click", () => void this.resolveUnsaved(true));
-        this.discardBtn = el("button", "ab ab-red hg-btn-sm hg-discard", { type: "button" }, [
-            t("hangar.discardChanges"),
-        ]);
-        noFocus(this.discardBtn);
-        this.discardBtn.addEventListener("click", () => void this.resolveUnsaved(false));
-        this.keepEditingBtn = el("button", "ab ab-gray hg-btn-sm hg-keep-editing", { type: "button" }, [
-            t("hangar.keepEditing"),
-        ]);
-        noFocus(this.keepEditingBtn);
-        this.keepEditingBtn.addEventListener("click", () => {
-            this.pendingUnsavedAction = null;
-            this.unsavedBar.hidden = true;
-        });
-        this.unsavedPromptEl = el("span", "ol-thin", {}, [t("hangar.unsavedPrompt")]);
-        this.unsavedBar = el("div", "hg-unsaved", { role: "alert", hidden: true }, [
-            this.unsavedPromptEl,
-            el("div", "hg-unsaved-actions", {}, [this.saveCloseBtn, this.discardBtn, this.keepEditingBtn]),
-        ]);
-
+        // 3. Import/Export strips
         this.exportCodeInput = el("input", "hg-code-input", {
             type: "text",
             readonly: true,
@@ -661,24 +699,6 @@ export class HangarOverlay {
         noFocus(this.zoomResetBtn);
         this.zoomResetBtn.addEventListener("click", () => this.canvasEditor.resetZoom());
 
-        this.recStageBtn = withIcon(
-            el(
-                "button",
-                "ab ab-blue hg-rec-trigger",
-                {
-                    type: "button",
-                    "data-hangar-recommend": "true",
-                    "aria-label": t("hangar.rTtl"),
-                    title: t("hangar.rTtl"),
-                },
-                [el("span", "hg-rec-trigger-txt", {}, [t("hangar.rBtn")])]
-            ),
-            SILHOUETTES.spark
-        );
-        noFocus(this.recStageBtn);
-        this.recStageBtn.addEventListener("click", () => this.openRecommender());
-        const stageLeftTools = el("div", "hg-stage-left-tools", {}, [this.recStageBtn]);
-
         const stageTools = el("div", "hg-stage-tools", {}, [this.zoomResetBtn, this.symBtn]);
 
         this.canvasEditor = new HangarCanvasEditor(this.palette, {
@@ -734,7 +754,6 @@ export class HangarOverlay {
 
         const canvasWrap = el("div", "hg-canvas-wrap", {}, [
             this.canvasEditor.el,
-            stageLeftTools,
             stageTools,
             this.angleTooltipEl,
         ]);
@@ -759,35 +778,44 @@ export class HangarOverlay {
         );
         this.hintLineEl = el("div", "hg-hint-line ol-thin");
         this.elementBarEl = el("div", "el-loadout-bar", { "data-loadout-elements": "true", hidden: true });
-        const stageFoot = el("div", "hg-stage-foot", {}, [this.recoilSlot, this.hintLineEl, this.elementBarEl]);
+        const stageFoot = el("div", "hg-stage-foot", {}, [this.elementBarEl]);
+
+        this.overloadEl = el("span", "hg-overload ol-thin", { hidden: true });
+        this.errorsHost = el("div", "hg-errors", { role: "alert", hidden: true });
+        this.feedbackEl = el("div", "hg-feedback ol-thin", { role: "status", "aria-live": "polite", hidden: true });
+        const footerMid = el("div", "hg-footer-mid", {}, [this.errorsHost, this.overloadEl, this.feedbackEl]);
+        const statusSlot = el("div", "hg-status-slot", {}, [this.hintLineEl, footerMid]);
 
         // Functional pieces strip (1-3 cells below the tank)
         this.funcLabelEl = el("span", "hg-func-label ol-thin", {}, [t("hangar.funcStripLabel")]);
         this.funcSlotsEl = el("div", "hg-func-slots");
         this.funcStrip = el("div", "hg-func-strip", {}, [this.funcLabelEl, this.funcSlotsEl]);
 
-        const previewFrame = el("div", "hg-preview-frame", {}, [canvasWrap, stageFoot, this.funcStrip]);
+        const previewFrame = el("div", "hg-preview-frame", {}, [canvasWrap, stageFoot, statusSlot, this.funcStrip]);
         const stage = el("div", "hg-stage", {}, [previewFrame]);
 
-        // 5. Right Inspector (Weapons, Core, Talents, Temper)
-        const tabsBar = el("div", "hg-tabs", { role: "tablist" });
-        const tabDefs: readonly [HangarTab, MessageKey][] = [
-            ["weapons", "hangar.tabWeapons"],
-            ["core", "hangar.tabCore"],
-            ["stats", "hangar.tabStats"],
-            ["temper", "hangar.tabTemper"],
+        // 5. Left-column colored tab buttons (matching right inspector panel color)
+        const tabsBar = el("nav", "hg-nav hg-tabs", { role: "tablist", "aria-label": t("hangar.title") });
+        const tabDefs: readonly [HangarTab, MessageKey, string][] = [
+            ["weapons", "hangar.tabWeapons", SILHOUETTES.tabWeapons],
+            ["core", "hangar.tabCore", SILHOUETTES.tabCore],
+            ["stats", "hangar.tabStats", SILHOUETTES.tabTalents],
+            ["temper", "hangar.tabTemper", SILHOUETTES.tabTemper],
         ];
-        for (const [tabId, labelKey] of tabDefs) {
+        for (const [tabId, labelKey, svg] of tabDefs) {
+            const ico = el("span", "hg-tab-ico", { "aria-hidden": "true" });
+            ico.innerHTML = svg;
+            const lbl = el("span", "hg-tab-lbl ol-thin", {}, [t(labelKey)]);
             const btn = el(
                 "button",
-                "ab ab-gray hg-tab",
+                "hg-tab",
                 {
                     type: "button",
                     role: "tab",
                     "data-tab": tabId,
                     "aria-selected": String(tabId === this.activeTab),
                 },
-                [t(labelKey)]
+                [ico, lbl]
             );
             noFocus(btn);
             btn.addEventListener("click", () => {
@@ -810,15 +838,10 @@ export class HangarOverlay {
 
         this.bodyEl = el("div", "hg-body", { "data-view": this.activeTab }, [stage, this.inspectorEl]);
 
-        // 6. Footer: FP bar | status/problem (+N) | model + power + Deploy/Active
+        // 6. Footer: FP bar | model + recoil + power + Deploy/Active
         this.fpOverSeg = el("i", "hg-fp-over-seg", { hidden: true });
         this.fpLabel = el("span", "ol-thin");
         const fpMeter = el("div", "hg-fp", {}, [this.fpFill.root, this.fpOverSeg, this.fpLabel]);
-
-        this.overloadEl = el("span", "hg-overload ol-thin", { hidden: true });
-        this.errorsHost = el("div", "hg-errors", { role: "alert", hidden: true });
-        this.feedbackEl = el("div", "hg-feedback ol-thin", { role: "status", "aria-live": "polite", hidden: true });
-        const footerMid = el("div", "hg-footer-mid", {}, [this.errorsHost, this.overloadEl, this.feedbackEl]);
 
         this.modelTag = el("button", "hg-model ol-thin", { type: "button", hidden: true, "aria-expanded": "false" }, [
             this.modelName,
@@ -834,9 +857,14 @@ export class HangarOverlay {
         this.footerActionBtn = el("button", "ab ab-blue hg-footer-action", { type: "button" });
         noFocus(this.footerActionBtn);
         this.footerActionBtn.addEventListener("click", () => void this.handleFooterAction());
+        this.activeStatusEl = el("span", "hg-active-badge ol-thin", { role: "status", hidden: true }, [
+            el("span", "hg-status-check", { "aria-hidden": "true" }, ["✓"]),
+            el("span", "", {}, [t("hangar.alreadyActive")]),
+        ]);
+        const deploySlot = el("div", "hg-deploy-slot", {}, [this.footerActionBtn, this.activeStatusEl]);
 
-        const footerRight = el("div", "hg-footer-right", {}, [this.modelTag, this.powerTag, this.footerActionBtn]);
-        const footer = el("footer", "hg-footer", {}, [fpMeter, footerMid, footerRight]);
+        const footerRight = el("div", "hg-footer-right", {}, [this.modelTag, this.recoilSlot, this.powerTag, deploySlot]);
+        const footer = el("footer", "hg-footer", {}, [fpMeter, footerRight]);
 
         // Popover for "+N" validation errors
         this.errorPopover = el("div", "hg-error-popover", { role: "dialog", hidden: true });
@@ -871,8 +899,8 @@ export class HangarOverlay {
                     Boolean(this.tipAnchor && this.tipAnchor.contains(target))),
         });
 
-        this.recSlot = el("div", "hg-rec-slot");
         this.recCallbacks = {
+            openOverlay,
             getContext: () => {
                 const ownedMode = Boolean(this.store.owned && account);
                 const unit = ownedMode
@@ -905,16 +933,14 @@ export class HangarOverlay {
             },
         };
 
-        this.shell = el("div", "ap hg-shell", {}, [
+        this.shell = el("div", "ap hg-shell", { "data-tab": this.activeTab }, [
             topBar,
             tabsBar,
             this.loadoutMenu,
-            this.unsavedBar,
             this.exportPanel,
             this.importPanel,
             this.bodyEl,
             this.errorPopover,
-            this.recSlot,
             footer,
             this.tipEl,
             this.tipSidecar.root,
@@ -939,6 +965,10 @@ export class HangarOverlay {
         this.root.addEventListener(
             "pointerdown",
             (e) => {
+                if (e.target === this.root) {
+                    this.requestClose();
+                    return;
+                }
                 this.pressed = true;
                 const target = e.target;
                 if (this.loadoutMenuOpen && target instanceof Element) {
@@ -990,12 +1020,29 @@ export class HangarOverlay {
             }
             this.refreshWhenIdle();
         });
-
-        window.addEventListener("keydown", this.onWindowKeyDown);
     }
 
     public get isOpen(): boolean {
         return this.isOpenState;
+    }
+
+    /** True when Hangar is the topmost overlay (no confirm dialog, spell editor, or recommender above it). */
+    public isTopmost(): boolean {
+        return this.isOpenState && isTopOverlay(this.overlay);
+    }
+
+    /** Captures current tab, filters, scroll, selection, and draft status before temporarily jumping to another panel. */
+    public captureReturnState(): HangarReturnState {
+        return {
+            tab: this.activeTab,
+            weaponFilter: this.weaponFilter,
+            elementFilter: this.elementFilter,
+            scrollTop: this.tabBody.scrollTop,
+            selectedIndex: this.editor.getSelectedIndex(),
+            previewLockedCore: this.previewLockedCore,
+            target: this.target,
+            hadDirtyDraft: this.isDirty(),
+        };
     }
 
     /** True while the player has unsaved edits in the hangar (either open or kept after a forced close). */
@@ -1011,8 +1058,8 @@ export class HangarOverlay {
     }
 
     public applyLocale(): void {
-        this.backBtn.setAttribute("aria-label", t("hangar.back"));
-        this.backBtn.title = t("hangar.back");
+        this.closeBtn.setAttribute("aria-label", t("hangar.closePanel"));
+        this.closeBtn.title = t("hangar.closePanel");
         this.loadoutBtn.title = t("hangar.loadoutMenuLabel");
         this.loadoutMenu.setAttribute("aria-label", t("hangar.loadoutMenuLabel"));
         this.myList.setAttribute("aria-label", t("hangar.loadoutMenuLabel"));
@@ -1022,6 +1069,9 @@ export class HangarOverlay {
         this.redoBtn.setAttribute("aria-label", t("hangar.redo"));
         this.redoBtn.title = `${t("hangar.redo")} (Ctrl+Y)`;
         setText(this.saveBtn, t("hangar.save"));
+        if (this.activeStatusEl.lastElementChild instanceof HTMLElement) {
+            setText(this.activeStatusEl.lastElementChild, t("hangar.alreadyActive"));
+        }
         setText(this.roTopBadge, t("hangar.badgeReadonly"));
         setText(this.copyEditTopBtn, t("hangar.duplicateAndEdit"));
         this.newBtn.lastChild && (this.newBtn.lastChild.textContent = t("hangar.newLoadout"));
@@ -1032,10 +1082,6 @@ export class HangarOverlay {
         this.recStageBtn.title = t("hangar.rTtl");
         this.syncRecommenderButtons();
         this.recPanel?.applyLocale();
-        setText(this.unsavedPromptEl, t(this.unsavedPrompt));
-        setText(this.saveCloseBtn, t("hangar.saveAndClose"));
-        setText(this.discardBtn, t("hangar.discardChanges"));
-        setText(this.keepEditingBtn, t("hangar.keepEditing"));
         setText(this.exportHintEl, t("hangar.exportManualHint"));
         this.exportCodeInput.setAttribute("aria-label", t("hangar.exportCodeLabel"));
         this.exportPanel.setAttribute("aria-label", t("hangar.exportCodeLabel"));
@@ -1057,7 +1103,8 @@ export class HangarOverlay {
             temper: "hangar.tabTemper",
         };
         for (const [tabId, btn] of this.tabButtons) {
-            setText(btn, t(tabLabels[tabId]));
+            const lbl = btn.querySelector<HTMLElement>(".hg-tab-lbl");
+            if (lbl) setText(lbl, t(tabLabels[tabId]));
         }
         this.syncZoomResetPill(this.canvasEditor.getZoom());
         if (this.target.kind === "template") {
@@ -1065,11 +1112,6 @@ export class HangarOverlay {
             if (stored) this.draftName = stored.loadout.name;
         }
         if (this.isOpenState) this.refresh();
-    }
-
-    private closeUnsavedBar(): void {
-        this.pendingUnsavedAction = null;
-        this.unsavedBar.hidden = true;
     }
 
     private closeModelTip(): void {
@@ -1091,7 +1133,6 @@ export class HangarOverlay {
             this.cancelPendingRecommender();
             this.recPanel?.close();
             this.closeErrorPopover();
-            this.closeUnsavedBar();
             this.closeCodePanels();
             this.closeRecoilTip();
             this.closeModelTip();
@@ -1110,7 +1151,6 @@ export class HangarOverlay {
         setShown(this.errorPopover, next);
         if (next) {
             this.closeLoadoutMenu();
-            this.closeUnsavedBar();
             this.closeCodePanels();
             this.closeRecoilTip();
             this.closeModelTip();
@@ -1163,18 +1203,24 @@ export class HangarOverlay {
     /** `barrel`: opened from the bag, to mount this one. */
     public open(
         dpr = window.devicePixelRatio || 1,
-        barrel?: Pick<LoadoutWeapon, "kind" | "rarity">,
+        barrel?: Pick<LoadoutWeapon, "kind" | "rarity" | "instanceId">,
         focusCore?: CoreId,
-        initialTab?: HangarTab
+        initialTab?: HangarTab,
+        restoreState?: HangarReturnState
     ): void {
         if (this.isOpenState) return;
         this.lastDpr = dpr;
         this.isOpenState = true;
         this.addRarity = barrel?.rarity ?? (this.store.owned ? 0 : 2);
         this.wanted = barrel?.kind ?? null;
-        this.activeTab = initialTab ?? "weapons";
-        this.previewLockedCore = null;
-        this.setLibraryFilters("all");
+        this.wantedEtchedId = barrel?.instanceId;
+        this.activeTab = restoreState?.tab ?? initialTab ?? "weapons";
+        this.previewLockedCore = restoreState?.previewLockedCore ?? null;
+        if (restoreState) {
+            this.setLibraryFilters(restoreState.weaponFilter, restoreState.elementFilter);
+        } else {
+            this.setLibraryFilters(this.wanted === "etched" ? "etched" : "all");
+        }
         this.moreStatsOpen = false;
         this.hintSeen = readBoolPref(HINT_SEEN_KEY, false);
         this.fineOpen = readBoolPref(FINE_OPEN_KEY, false);
@@ -1188,23 +1234,34 @@ export class HangarOverlay {
         requestSandboxPack();
         this.hideTooltip();
         this.closeRecoilTip();
-        this.pendingUnsavedAction = null;
-        this.unsavedBar.hidden = true;
         this.closeCodePanels();
         this.setFeedback("", "");
 
         const kept = this.kept && this.isDirty();
         this.kept = false;
         if (kept) {
+            if (this.store.owned && account) this.editor.syncOwnedEtched(account.etched ?? []);
             this.setFeedback(t("hangar.changesKept"), "warn");
             if (this.libKindOrder.size === 0) this.freezeLibraryOrder();
+            if (restoreState && restoreState.selectedIndex !== null) {
+                const count = this.editor.getWeapons().length;
+                if (restoreState.selectedIndex < count) this.editor.select(restoreState.selectedIndex);
+            }
         } else {
+            const restoredTarget = restoreState?.target;
+            const restoredSavedValid =
+                restoredTarget?.kind === "saved" && Boolean(this.store.getRecordById(restoredTarget.id));
             const activeId = this.getActiveId();
-            this.target =
-                activeId && this.store.getRecordById(activeId)
-                    ? { kind: "saved", id: activeId }
-                    : { kind: "template", templateId: "template:tick" };
+            this.target = restoredTarget && (restoredTarget.kind === "template" || restoredSavedValid)
+                ? restoredTarget
+                : activeId && this.store.getRecordById(activeId)
+                  ? { kind: "saved", id: activeId }
+                  : { kind: "template", templateId: "template:tick" };
             this.syncDraftFromTarget();
+            if (restoreState && restoreState.selectedIndex !== null) {
+                const count = this.editor.getWeapons().length;
+                if (restoreState.selectedIndex < count) this.editor.select(restoreState.selectedIndex);
+            }
         }
 
         if (focusCore) {
@@ -1228,18 +1285,53 @@ export class HangarOverlay {
             }
         }
 
-        this.root.inert = false;
+        this.root.classList.remove("is-closing");
+        this.overlay = openOverlay({
+            root: this.root,
+            docked: false,
+            coversBelow: true,
+            exitMs: 120,
+            onBeforeRemove: () => {
+                toggleClass(this.root, "is-on", false);
+                toggleClass(this.root, "is-closing", true);
+            },
+            onKeyDown: this.onOverlayKeyDown,
+            onEscape: () => this.handleEscape(),
+            onClose: () => this.handleOverlayClosed(),
+        });
+        void this.root.offsetWidth;
         toggleClass(this.root, "is-on", true);
         this.refresh();
         // Wait for the grid to restore its scroll position first.
-        if (barrel) queueMicrotask(() => {
-            this.tabBody.querySelector(".hg-lib-cell.is-wanted")?.scrollIntoView({ block: "center", inline: "center" });
-        });
+        if (barrel) {
+            queueMicrotask(() => {
+                this.tabBody.querySelector(".hg-lib-cell.is-wanted")?.scrollIntoView({ block: "center", inline: "center" });
+            });
+        } else if (restoreState && restoreState.scrollTop > 0) {
+            const top = restoreState.scrollTop;
+            this.tabBody.scrollTop = top;
+            queueMicrotask(() => { this.tabBody.scrollTop = top; });
+        }
         this.options.onOpenChange?.(true);
     }
 
-    public closeNow(): void {
-        if (!this.isOpenState) return;
+    public closeNow(keepDraft = true, instant = false): void {
+        if (!this.isOpenState) {
+            if (!keepDraft) this.kept = false;
+            return;
+        }
+        this.kept = keepDraft && this.isDirty();
+        const ov = this.overlay;
+        if (ov) {
+            ov.close(instant);
+        } else {
+            this.handleOverlayClosed();
+        }
+    }
+
+    private handleOverlayClosed(): void {
+        if (!this.isOpenState && !this.overlay) return;
+        this.overlay = null;
         if (this.liveDragRaf) {
             cancelAnimationFrame(this.liveDragRaf);
             this.liveDragRaf = 0;
@@ -1257,22 +1349,24 @@ export class HangarOverlay {
         this.closeRecoilTip();
         this.closeModelTip();
         this.editor.cancelDrag();
-        this.kept = this.isDirty();
         this.isOpenState = false;
-        this.closeUnsavedBar();
         this.closeCodePanels();
+        toggleClass(this.root, "is-spell-edit", false);
         toggleClass(this.root, "is-on", false);
-        this.root.inert = true;
         const active = document.activeElement;
         if (active instanceof HTMLElement && this.root.contains(active)) active.blur();
         this.options.onOpenChange?.(false);
     }
 
+    private setSpellEditMode(active: boolean): void {
+        toggleClass(this.root, "is-spell-edit", active);
+    }
+
     public requestClose(): void {
         if (!this.isOpenState) return;
         this.commitAngles();
-        if (this.isDirty()) this.askUnsaved(() => this.closeNow());
-        else this.closeNow();
+        if (this.isDirty()) this.askUnsaved(() => this.closeNow(false));
+        else this.closeNow(false);
     }
 
     private askUnsaved(action: () => void, prompt: MessageKey = "hangar.unsavedPrompt"): void {
@@ -1284,10 +1378,42 @@ export class HangarOverlay {
         this.closeRecoilTip();
         this.closeModelTip();
         this.hideTooltip();
-        this.pendingUnsavedAction = action;
-        this.unsavedPrompt = prompt;
-        setText(this.unsavedPromptEl, t(prompt));
-        this.unsavedBar.hidden = false;
+
+        let saveDisabledReason: string | undefined;
+        if (this.target.kind !== "saved") {
+            saveDisabledReason = t("hangar.saveBlockedInvalid");
+        } else {
+            const draft = this.getDraftLoadout();
+            const val = draft ? this.store.validate(draft.loadout, this.draftUnit) : null;
+            if (!val || !val.valid) {
+                const sorted = val ? [...val.errors].sort(
+                    (a, b) => (ERROR_PRIORITY[a.code] ?? 99) - (ERROR_PRIORITY[b.code] ?? 99)
+                ) : [];
+                const detail = sorted[0] ? formatValidationError(sorted[0]) : t("hangar.saveBlockedInvalid");
+                saveDisabledReason = t("hangar.saveBlockedReason", { reason: detail });
+            }
+        }
+
+        confirmUnsavedDialog({
+            title: t("hangar.unsavedTitle"),
+            text: t(prompt),
+            saveLabel: t("hangar.saveAndClose"),
+            discardLabel: t("hangar.discardChanges"),
+            keepLabel: t("hangar.keepEditing"),
+            saveDisabledReason,
+            onSave: async () => {
+                const ok = await this.handleSaveDraft();
+                if (ok) {
+                    action();
+                    return true;
+                }
+                return this.feedbackText || t("hangar.saveBlockedInvalid");
+            },
+            onDiscard: () => {
+                this.syncDraftFromTarget();
+                action();
+            },
+        });
     }
 
     private lastTuning = tuningRevision;
@@ -1334,70 +1460,68 @@ export class HangarOverlay {
         field.dispatchEvent(new Event("change"));
     };
 
-    private readonly onWindowKeyDown = (e: KeyboardEvent): void => {
+    private handleEscape(): boolean {
+        if (!this.isOpenState) return false;
+        if (this.renamingId !== null) {
+            this.renamingId = null;
+            this.renderLoadoutMenu();
+            return true;
+        }
+        if (this.loadoutMenuOpen) {
+            this.closeLoadoutMenu();
+            return true;
+        }
+        if (this.errorPopoverOpen) {
+            this.closeErrorPopover();
+            return true;
+        }
+        if (!this.importPanel.hidden || !this.exportPanel.hidden) {
+            this.closeCodePanels();
+            return true;
+        }
+        if (this.cellDrag) {
+            this.cancelCellDrag();
+            return true;
+        }
+        if (this.canvasEditor.isDragging) {
+            this.canvasEditor.cancelActiveDrag();
+            this.editor.cancelDrag();
+            this.refresh();
+            return true;
+        }
+        if (this.tipPinned) {
+            this.hideTooltip();
+            return true;
+        }
+        if (this.recoilTipOpen) {
+            this.closeRecoilTip();
+            return true;
+        }
+        if (this.modelTipOpen) {
+            this.closeModelTip();
+            return true;
+        }
+        this.commitAngles();
+        if (this.isDirty()) {
+            this.askUnsaved(() => this.closeNow(false));
+            return true;
+        }
+        this.kept = false;
+        return false;
+    }
+
+    private readonly onOverlayKeyDown = (e: KeyboardEvent): void => {
         if (!this.isOpenState || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
         if (this.options.isConsoleOpen()) return;
+        if (isTextInputElement(e.target) || isTextInputElement(document.activeElement)) return;
 
-        if (e.code === "Escape" || e.key === "Escape") {
+        const mod = e.ctrlKey || e.metaKey;
+        if (!mod && !e.altKey && !e.repeat && e.code === "KeyB" && !this.options.isDashKey?.(e.code)) {
             e.preventDefault();
-            if (this.recPanel?.isOpen) {
-                if (!this.recPanel.dismissPopup()) {
-                    this.recPanel.close();
-                }
-                return;
-            }
-            if (this.renamingId !== null) {
-                this.renamingId = null;
-                this.renderLoadoutMenu();
-                return;
-            }
-            if (this.loadoutMenuOpen) {
-                this.closeLoadoutMenu();
-                return;
-            }
-            if (this.errorPopoverOpen) {
-                this.closeErrorPopover();
-                return;
-            }
-            if (!this.unsavedBar.hidden) {
-                this.closeUnsavedBar();
-                return;
-            }
-            if (!this.importPanel.hidden || !this.exportPanel.hidden) {
-                this.closeCodePanels();
-                return;
-            }
-            if (this.cellDrag) {
-                this.cancelCellDrag();
-                return;
-            }
-            if (this.canvasEditor.isDragging) {
-                this.canvasEditor.cancelActiveDrag();
-                this.editor.cancelDrag();
-                this.refresh();
-                return;
-            }
-            if (this.tipPinned) {
-                this.hideTooltip();
-                return;
-            }
-            if (this.recoilTipOpen) {
-                this.closeRecoilTip();
-                return;
-            }
-            if (this.modelTipOpen) {
-                this.closeModelTip();
-                return;
-            }
             this.requestClose();
             return;
         }
-
-        if (this.recPanel?.isOpen) return;
-        if (isTextInputElement(e.target) || isTextInputElement(document.activeElement)) return;
         if (this.target.kind !== "saved") return;
-
-        const mod = e.ctrlKey || e.metaKey;
 
         if (mod && !e.altKey && e.code === "KeyZ") {
             e.preventDefault();
@@ -1458,6 +1582,15 @@ export class HangarOverlay {
         this.feedbackEl.title = text;
         if (this.feedbackEl.dataset.tone !== tone) this.feedbackEl.dataset.tone = tone;
         setShown(this.feedbackEl, Boolean(text));
+        this.syncHintSuppression();
+    }
+
+    private syncHintSuppression(): void {
+        toggleClass(
+            this.hintLineEl,
+            "is-suppressed",
+            !this.errorsHost.hidden || !this.overloadEl.hidden || !this.feedbackEl.hidden
+        );
     }
 
     private getStoredTarget(): { loadout: CompactLoadout | Loadout; readonly: boolean; id?: string } | null {
@@ -1528,8 +1661,6 @@ export class HangarOverlay {
         this.freezeLibraryOrder();
         this.canvasEditor.resetZoom();
         this.renderHandleTooltip(null);
-        this.unsavedBar.hidden = true;
-        this.pendingUnsavedAction = null;
         this.closeCodePanels();
     }
 
@@ -1585,19 +1716,6 @@ export class HangarOverlay {
         }
     }
 
-    private async resolveUnsaved(saveFirst: boolean): Promise<void> {
-        const action = this.pendingUnsavedAction;
-        if (saveFirst) {
-            const ok = await this.handleSaveDraft();
-            if (!ok) return;
-        } else {
-            this.syncDraftFromTarget();
-            this.unsavedBar.hidden = true;
-            this.pendingUnsavedAction = null;
-        }
-        action?.();
-    }
-
     private async handleSaveDraft(): Promise<boolean> {
         if (this.target.kind !== "saved" || this.saving) return false;
         const draft = this.getDraftLoadout();
@@ -1632,8 +1750,6 @@ export class HangarOverlay {
             return false;
         }
         this.draftName = result.loadout.name;
-        this.unsavedBar.hidden = true;
-        this.pendingUnsavedAction = null;
         const { name, unit } = result.loadout;
         if (!this.options.isLive?.() || result.loadout.id !== this.getActiveId()) {
             this.setFeedback(t("hangar.savedFeedback", { name }), "ok");
@@ -1820,7 +1936,6 @@ export class HangarOverlay {
         if (this.store.owned && (this.target.kind !== "saved" || !account?.cores.length)) return;
         this.closeLoadoutMenu();
         this.closeErrorPopover();
-        this.closeUnsavedBar();
         this.closeRecoilTip();
         this.closeModelTip();
         this.hideTooltip();
@@ -1890,16 +2005,21 @@ export class HangarOverlay {
 
         if (copied) {
             this.closeCodePanels();
-            this.setFeedback(t("hangar.exportCopied"), "ok");
+            const hasEtched = loadout.weapons.some((w) => w.kind === "etched");
+            this.setFeedback(
+                t(hasEtched ? "hangar.exportCopiedNoEtched" : "hangar.exportCopied"),
+                hasEtched ? "warn" : "ok"
+            );
         } else {
             this.closeLoadoutMenu();
             this.closeErrorPopover();
-            this.closeUnsavedBar();
             this.closeRecoilTip();
             this.closeModelTip();
             this.hideTooltip();
             this.importPanel.hidden = true;
             this.setImportError("");
+            const hasEtched = loadout.weapons.some((w) => w.kind === "etched");
+            setText(this.exportHintEl, t(hasEtched ? "hangar.exportHintNoEtched" : "hangar.exportManualHint"));
             this.exportCodeInput.value = code;
             this.exportPanel.hidden = false;
             this.exportCodeInput.focus();
@@ -1970,7 +2090,6 @@ export class HangarOverlay {
     private openRecommender(): void {
         this.closeLoadoutMenu();
         this.closeErrorPopover();
-        this.closeUnsavedBar();
         this.closeCodePanels();
         this.closeRecoilTip();
         this.closeModelTip();
@@ -1984,7 +2103,6 @@ export class HangarOverlay {
         if (immediate?.createRecommenderPanel) {
             this.cancelPendingRecommender();
             this.recPanel = immediate.createRecommenderPanel(this.sprites, this.palette, this.recCallbacks);
-            this.recSlot.replaceChildren(this.recPanel.el);
             this.recPanel.open();
             return;
         }
@@ -2007,7 +2125,6 @@ export class HangarOverlay {
             }
             if (!this.recPanel) {
                 this.recPanel = factory.createRecommenderPanel(this.sprites, this.palette, this.recCallbacks);
-                this.recSlot.replaceChildren(this.recPanel.el);
             }
             this.recPanel.open();
         })();
@@ -2068,8 +2185,8 @@ export class HangarOverlay {
                 this.recPanel?.close();
                 if (this.activeTab === "stats") this.activeTab = "weapons";
                 if (source === "blueprint") {
-                    const matched = matchOwnedWeapons(build.weapons, account.barrels, account.weaponInstances);
-                    this.editor.replaceAll(matched.weapons);
+                    const matched = matchOwnedWeapons(build.weapons, account.barrels, account.weaponInstances, account.etched);
+                    this.editor.replaceAll(this.preserveMountedEtched(matched.weapons));
                     const fb = this.formatShareImportFeedback(
                         matched.downgradedCount,
                         matched.missing,
@@ -2077,7 +2194,7 @@ export class HangarOverlay {
                     );
                     this.setFeedback(fb.text, fb.tone);
                 } else {
-                    this.editor.replaceAll(build.weapons);
+                    this.editor.replaceAll(this.preserveMountedEtched(build.weapons));
                     this.setFeedback(
                         t(withTalents ? "hangar.rOkT" : "hangar.rOkW"),
                         "ok"
@@ -2103,7 +2220,7 @@ export class HangarOverlay {
             if (withTalents) {
                 this.draftTalents = [...build.talents];
             }
-            this.editor.replaceAll(build.weapons);
+            this.editor.replaceAll(this.preserveMountedEtched(build.weapons));
             this.recPanel?.close();
             if (this.activeTab === "stats") this.activeTab = "weapons";
             this.setFeedback(
@@ -2116,10 +2233,47 @@ export class HangarOverlay {
         }
     }
 
+    /** Keep any currently mounted programmable barrels intact when applying a recommendation. */
+    private preserveMountedEtched(recommended: readonly LoadoutWeapon[]): LoadoutWeapon[] {
+        const existingEtched = this.editor.getWeapons().filter((w) => w.kind === "etched");
+        if (!existingEtched.length) return [...recommended];
+        const combined: LoadoutWeapon[] = existingEtched.map((w) => ({
+            kind: "etched",
+            rarity: 0,
+            ...(w.mount !== undefined ? { mount: w.mount } : {}),
+            ...(w.aim !== undefined ? { aim: w.aim } : {}),
+            ...(w.instanceId ? { instanceId: w.instanceId } : {}),
+            ...(w.etched ? { etched: cloneEtchedBarrel(w.etched) } : {}),
+        }));
+        let mountedCount = combined.length;
+        for (const w of recommended) {
+            if (w.kind === "etched") continue;
+            const def = WEAPON_BY_ID[w.kind];
+            if (!def) continue;
+            if (def.mountType === "body") {
+                combined.push({ ...w });
+                continue;
+            }
+            const isFunc = isFunctionPiece(w.kind);
+            if (!isFunc && mountedCount >= MAX_MOUNTED_WEAPONS) continue;
+            const preferred = w.mount ?? 0;
+            const slot = findNearestFreeMount(combined, w.kind, w.rarity, preferred, false);
+            if (!slot.free) continue;
+            const next: LoadoutWeapon = { ...w, mount: slot.mount };
+            if (def.mountType === "barrel") {
+                const delta = w.mount !== undefined && w.aim !== undefined ? w.aim - w.mount : 0;
+                next.aim = ((slot.mount + delta) % 360 + 360) % 360;
+            }
+            combined.push(next);
+            if (!isFunc) mountedCount++;
+        }
+        return combined;
+    }
+
     private async applyImportedWeapons(weapons: readonly LoadoutWeapon[], unknownFromDecode: number): Promise<void> {
         if (this.store.owned) {
             if (this.target.kind !== "saved" || !account || !account.cores.length) return;
-            const matched = matchOwnedWeapons(weapons, account.barrels, account.weaponInstances);
+            const matched = matchOwnedWeapons(weapons, account.barrels, account.weaponInstances, account.etched);
             this.editor.replaceAll(matched.weapons);
             this.closeCodePanels();
             if (this.activeTab === "stats") this.activeTab = "weapons";
@@ -2323,6 +2477,42 @@ export class HangarOverlay {
         const sel = this.editor.getSelectedWeapon();
         const preferred = sel?.mount ?? 0;
         this.wanted = null;
+        if (kind === "etched") {
+            if (this.store.owned && account) {
+                const usedIds = new Set(this.editor.getWeapons().map((w) => w.instanceId).filter(Boolean) as string[]);
+                const owned = instanceId
+                    ? account.etched?.find((b) => b.id === instanceId && !usedIds.has(b.id))
+                    : account.etched?.find((b) => !usedIds.has(b.id));
+                if (!owned) {
+                    this.setFeedback(t("hangar.noRemainingBarrel"), "bad");
+                    return;
+                }
+                const res = this.editor.addWeapon("etched", 0, preferred, {
+                    instanceId: owned.id,
+                    etched: { quality: owned.quality, stats: owned.stats, program: owned.program },
+                });
+                if (res.limitReached) {
+                    this.setFeedback(t("hangar.mountedLimitFeedback", { max: MAX_MOUNTED_WEAPONS }), "bad");
+                    return;
+                }
+                if (res.added) {
+                    this.setFeedback("", "");
+                    this.refresh();
+                }
+                return;
+            }
+            // Sandbox mode: never attach instanceId so codec transmits the complete `etched` payload
+            const res = this.editor.addWeapon("etched", 0, preferred, { etched: defaultSandboxEtched() });
+            if (res.limitReached) {
+                this.setFeedback(t("hangar.mountedLimitFeedback", { max: MAX_MOUNTED_WEAPONS }), "bad");
+                return;
+            }
+            if (res.added) {
+                this.setFeedback("", "");
+                this.refresh();
+            }
+            return;
+        }
         if (WEAPON_BY_ID[kind]?.exclusive === "case" && this.store.owned && account) {
             const { primary, partner } = this.resolveCasePair(kind, instanceId);
             if (!primary) {
@@ -2373,6 +2563,10 @@ export class HangarOverlay {
         if (this.store.owned && account) {
             const sel = this.editor.getSelectedWeapon();
             if (!sel) return;
+            if (sel.kind === "etched") {
+                this.setFeedback(t("hangar.noRemainingBarrel"), "bad");
+                return;
+            }
             if (WEAPON_BY_ID[sel.kind]?.exclusive === "case") {
                 const usedIds = new Set(this.editor.getWeapons().map((w) => w.instanceId).filter(Boolean) as string[]);
                 const free = (account.weaponInstances ?? [])
@@ -2570,6 +2764,9 @@ export class HangarOverlay {
         if (libGrid) {
             this.lastLibScroll = { top: libGrid.scrollTop, left: libGrid.scrollLeft };
         }
+        if (this.store.owned && account?.etched) {
+            this.editor.syncOwnedEtched(account.etched);
+        }
         const draft = this.getDraftLoadout();
         if (!draft) return;
         this.editor.setMaxAimDeviation(maxAimDeviationDeg(draft.loadout.talents));
@@ -2589,7 +2786,7 @@ export class HangarOverlay {
         const valid = validation.valid;
 
         // Top bar loadout button preview & name (memoized build record so TankCanvas hits fast-path cache)
-        const miniKey = `${loadout.core}|${loadout.weapons.map((w) => `${w.kind}:${w.rarity}:${w.mount ?? ""}:${w.aim ?? ""}`).join(",")}`;
+        const miniKey = buildAppearanceKey(loadout.core, loadout.weapons);
         if (!this.topMiniBuild || this.topMiniBuildKey !== miniKey) {
             this.topMiniBuildKey = miniKey;
             this.topMiniBuild = loadoutToPreviewBuild(loadout, -900);
@@ -2608,15 +2805,15 @@ export class HangarOverlay {
         );
         setText(this.loadoutBtnName, loadout.name || t("hangar.defaultNewName"));
 
-        setShown(this.saveBtn, isSaved);
+        // Show Save button ONLY when dirty (no "Saved" badge when clean)
+        const showSaveBtn = isSaved && dirty;
+        setShown(this.saveBtn, showSaveBtn);
         setShown(this.roTopBadge, !isSaved);
         setShown(this.copyEditTopBtn, !isSaved && !this.store.owned);
 
-        // Save: the only coloured top button, quiet when nothing to save
-        this.saveBtn.disabled = !isSaved || !valid;
-        this.saveCloseBtn.disabled = !isSaved || !valid;
-        const loudSave = isSaved && dirty && valid;
-        this.saveBtn.className = `ab ${loudSave ? "ab-green is-dirty" : "ab-gray is-quiet"} hg-save`;
+        this.saveBtn.disabled = !showSaveBtn || !valid;
+        this.saveBtn.title = showSaveBtn && !valid ? t("hangar.saveBlockedInvalid") : "";
+        this.saveBtn.className = `ab ${showSaveBtn && valid ? "ab-green is-dirty" : "ab-gray"} hg-save`;
 
         // Undo & Redo
         const canUndo = isSaved && this.editor.canUndo();
@@ -2876,7 +3073,7 @@ export class HangarOverlay {
     private renderCanvasStage(loadout: CompactLoadout, readonly: boolean, validation: ValidationResult): void {
         const overlapIndices = this.collectOverlapIndices(validation);
         const showHint = readonly || !this.hintSeen;
-        const recoil = this.renderRecoil(loadout, !showHint);
+        const recoil = this.renderRecoil(loadout, true);
         const elemKey = `${getCatalogLocale()}|${loadout.weapons.map((w) => w.kind).join(",")}`;
         if (elemKey !== this.lastElementBarKey) {
             this.lastElementBarKey = elemKey;
@@ -3068,6 +3265,7 @@ export class HangarOverlay {
             : undefined;
         const temperHasDot = Boolean(this.store.owned && !this.previewLockedCore && hasPendingTemperUnlock(activeOwnedUnit));
 
+        this.shell.dataset.tab = this.activeTab;
         this.bodyEl.dataset.view = this.activeTab;
         for (const [tabId, btn] of this.tabButtons) {
             const active = tabId === this.activeTab;
@@ -3153,6 +3351,7 @@ export class HangarOverlay {
             ["gun", "hangar.filterGun", SILHOUETTES.filterGun],
             ["auto", "hangar.filterAuto", SILHOUETTES.filterAuto],
             ["function", "hangar.filterFunc", SILHOUETTES.filterFunc],
+            ["etched", "hangar.filterEtched", SILHOUETTES.etch],
         ];
         const filterBtns = new Map<WeaponFilter, HTMLButtonElement>();
         const filterBar = el(
@@ -3313,6 +3512,8 @@ export class HangarOverlay {
             readonly remaining: number;
             readonly fp: number;
             readonly inst?: WeaponInstance;
+            readonly etchedOwned?: OwnedEtchedBarrel;
+            readonly mountedEtched?: boolean;
         }
         const entries: LibEntry[] = [];
         const matches = (def: WeaponDef) =>
@@ -3325,7 +3526,26 @@ export class HangarOverlay {
             equippedCounts.set(k, (equippedCounts.get(k) ?? 0) + 1);
         }
 
+        const includeEtched =
+            this.weaponFilter === "etched" || (this.weaponFilter === "all" && this.elementFilter === "all");
+
         if (this.store.owned && account) {
+            const etchedEntries: LibEntry[] = [];
+            if (includeEtched) {
+                for (const barrel of sortEtchedBarrels(account.etched ?? [], "qualityDesc")) {
+                    const isMounted = equippedInstIds.has(barrel.id);
+                    if (isMounted && this.weaponFilter !== "etched") continue;
+                    etchedEntries.push({
+                        kind: "etched",
+                        rarity: 0,
+                        have: 1,
+                        remaining: isMounted ? 0 : 1,
+                        fp: programFP(barrel.program),
+                        etchedOwned: barrel,
+                        mountedEtched: isMounted,
+                    });
+                }
+            }
             // Stack Weapon Case limited barrels cleanly by kind, always prioritizing lowest wear first!
             const caseGroups = new Map<WeaponId, { total: number; free: WeaponInstance[] }>();
             for (const inst of account.weaponInstances ?? []) {
@@ -3380,8 +3600,17 @@ export class HangarOverlay {
                     b.rarity - a.rarity ||
                     (WEAPON_ORDER.get(a.kind) ?? 0) - (WEAPON_ORDER.get(b.kind) ?? 0)
             );
-            entries.push(...instEntries, ...regularEntries);
+            entries.push(...etchedEntries, ...instEntries, ...regularEntries);
         } else {
+            if (includeEtched) {
+                entries.push({
+                    kind: "etched",
+                    rarity: 0,
+                    have: Infinity,
+                    remaining: Infinity,
+                    fp: 0,
+                });
+            }
             for (const def of WEAPONS) {
                 if (!matches(def)) continue;
                 entries.push({
@@ -3399,10 +3628,21 @@ export class HangarOverlay {
         toggleClass(grid, "is-empty", entries.length === 0);
 
         if (entries.length === 0) {
-            setText(
-                emptyEl,
-                t(this.weaponFilter === "all" && this.elementFilter === "all" ? "hangar.libEmpty" : "hangar.libEmptyFilter")
-            );
+            if (this.weaponFilter === "etched" && this.store.owned) {
+                const goBtn = this.options.onOpenEtch
+                    ? el("button", "ab ab-gray hg-btn-sm hg-empty-cta", { type: "button" }, [t("etch.goEtch")])
+                    : null;
+                if (goBtn) {
+                    noFocus(goBtn);
+                    goBtn.addEventListener("click", () => this.options.onOpenEtch?.());
+                }
+                emptyEl.replaceChildren(el("div", "", {}, [t("hangar.etchedEmpty")]), ...(goBtn ? [goBtn] : []));
+            } else {
+                setText(
+                    emptyEl,
+                    t(this.weaponFilter === "all" && this.elementFilter === "all" ? "hangar.libEmpty" : "hangar.libEmptyFilter")
+                );
+            }
             if (grid.firstElementChild !== emptyEl || grid.childElementCount !== 1) {
                 grid.replaceChildren(emptyEl);
             }
@@ -3412,6 +3652,54 @@ export class HangarOverlay {
         const nextCells: HTMLButtonElement[] = [];
         const activeKeys = new Set<string>();
         for (const item of entries) {
+            if (item.kind === "etched") {
+                const poolKey = item.etchedOwned
+                    ? `${locale}:etched:${item.etchedOwned.id}:${etchedLookCode(item.etchedOwned)}`
+                    : `${locale}:etched:sandbox`;
+                activeKeys.add(poolKey);
+                let pooled = this.libCellPool.get(poolKey);
+                if (!pooled) {
+                    const cell = createBarrelCell({
+                        kind: "etched",
+                        rarity: 0,
+                        count: 1,
+                        named: true,
+                        pressable: true,
+                        quality: item.etchedOwned?.quality ?? 3,
+                        etched: item.etchedOwned,
+                        extraClass: "hg-lib-cell hg-etched-cell",
+                    }) as HTMLButtonElement;
+                    cell.dataset.weaponKind = "etched";
+                    cell.dataset.weaponRarityLib = "0";
+                    const fpBadge = el("span", "hg-cell-fp ol-thin", { "aria-hidden": "true" });
+                    cell.append(fpBadge);
+                    pooled = { cell, fpBadge };
+                    this.libCellPool.set(poolKey, pooled);
+                }
+                const { cell, fpBadge } = pooled;
+                if (item.etchedOwned) {
+                    cell.dataset.instanceId = item.etchedOwned.id;
+                    const used = programFP(item.etchedOwned.program);
+                    if (used > 0) {
+                        setText(fpBadge, String(used));
+                        fpBadge.hidden = false;
+                    } else {
+                        fpBadge.hidden = true;
+                    }
+                    setEtchedCellLabel(cell, item.etchedOwned.quality);
+                } else {
+                    delete cell.dataset.instanceId;
+                    fpBadge.hidden = true;
+                    updateCellLabelText(cell, () => weaponCellName("etched"));
+                }
+                const overFp = !item.mountedEtched && item.fp > 0 && validation.totalFp + item.fp > validation.fpLimit;
+                toggleClass(cell, "is-over-fp", overFp || Boolean(item.mountedEtched));
+                toggleClass(cell, "is-mounted-etched", Boolean(item.mountedEtched));
+                toggleClass(cell, "is-wanted", this.wanted === "etched" && (!this.wantedEtchedId || this.wantedEtchedId === item.etchedOwned?.id));
+                cell.disabled = readonly || Boolean(item.mountedEtched);
+                nextCells.push(cell);
+                continue;
+            }
             const poolKey = item.inst
                 ? `${locale}:case:${item.kind}:${item.rarity}:w${wearVisualCode(item.inst.wear)}`
                 : `${locale}:${item.kind}:${item.rarity}`;
@@ -3460,6 +3748,7 @@ export class HangarOverlay {
         if (this.libCellPool.size > 180) {
             for (const [k, entry] of this.libCellPool) {
                 if (activeKeys.has(k)) continue;
+                releaseCellLabels(entry.cell);
                 const cvs = entry.cell.querySelector("canvas");
                 if (cvs instanceof HTMLCanvasElement) releaseCanvasBacking(cvs);
                 this.libCellPool.delete(k);
@@ -3473,6 +3762,22 @@ export class HangarOverlay {
     private buildLibCellTooltip(cell: HTMLElement, validation: ValidationResult): HTMLElement[] | null {
         const kind = cell.dataset.weaponKind as WeaponId | undefined;
         if (!kind) return null;
+        if (kind === "etched") {
+            const reloadMul = reloadMultiplierForTalents(this.draftTalents);
+            const instanceId = cell.dataset.instanceId;
+            if (instanceId && account?.etched) {
+                const owned = account.etched.find((b) => b.id === instanceId);
+                if (!owned) return null;
+                const mounted = this.editor.getWeapons().some((w) => w.kind === "etched" && w.instanceId === instanceId);
+                const nodes = etchedBarrelTip(owned, reloadMul, { mounted });
+                const fp = programFP(owned.program);
+                if (!mounted && fp > 0 && validation.totalFp + fp > validation.fpLimit) {
+                    nodes.push(el("div", "pn-tip-none is-bad ol-thin", {}, [t("hangar.overFpNote")]));
+                }
+                return nodes;
+            }
+            return etchedBarrelTip(defaultSandboxEtched(), reloadMul);
+        }
         const rarity = Number(cell.dataset.weaponRarityLib) as Rarity;
         const instanceId = cell.dataset.instanceId;
         const inst = instanceId ? account?.weaponInstances?.find((x) => x.id === instanceId) : undefined;
@@ -3633,14 +3938,21 @@ export class HangarOverlay {
     private onLibPointerDown(e: PointerEvent, readonly: boolean): void {
         if (readonly || e.button !== 0) return;
         const cell = e.target instanceof Element ? e.target.closest<HTMLElement>(".hg-lib-cell") : null;
-        if (!cell) return;
+        if (!cell || (cell as HTMLButtonElement).disabled) return;
         const kind = cell.dataset.weaponKind as WeaponId | undefined;
         if (!kind) return;
         const rarity = Number(cell.dataset.weaponRarityLib) as Rarity;
         const instanceId = cell.dataset.instanceId || undefined;
-        const inst = instanceId ? account?.weaponInstances?.find((x) => x.id === instanceId) : undefined;
-        const have = cell.dataset.have !== undefined ? Number(cell.dataset.have) : Infinity;
-        const remaining = cell.dataset.remaining !== undefined ? Number(cell.dataset.remaining) : Infinity;
+        const inst = kind !== "etched" && instanceId ? account?.weaponInstances?.find((x) => x.id === instanceId) : undefined;
+        const ownedEtched = kind === "etched" && instanceId ? account?.etched?.find((b) => b.id === instanceId) : undefined;
+        const etchedPayload: EtchedBarrel | undefined =
+            kind === "etched"
+                ? ownedEtched
+                    ? { quality: ownedEtched.quality, stats: ownedEtched.stats, program: ownedEtched.program }
+                    : defaultSandboxEtched()
+                : undefined;
+        const have = cell.dataset.have !== undefined ? Number(cell.dataset.have) : (kind === "etched" && this.store.owned ? 1 : Infinity);
+        const remaining = cell.dataset.remaining !== undefined ? Number(cell.dataset.remaining) : (kind === "etched" && this.store.owned ? 1 : Infinity);
 
         this.cancelCellDrag();
         const state: CellDragState = {
@@ -3648,8 +3960,9 @@ export class HangarOverlay {
             pointerType: e.pointerType,
             kind,
             rarity,
-            instanceId,
+            instanceId: kind === "etched" && !this.store.owned ? undefined : instanceId,
             wear: inst?.wear,
+            etched: etchedPayload,
             have,
             remaining,
             startX: e.clientX,
@@ -3695,6 +4008,7 @@ export class HangarOverlay {
             rarity: state.rarity,
             count: 1,
             named: false,
+            etched: state.etched,
             extraClass: "hg-drag-ghost-cell",
         });
         const badge = el("div", "hg-drag-badge ol-thin", { hidden: true });
@@ -3801,11 +4115,12 @@ export class HangarOverlay {
             const fit = checkRingPlacement(weapons, state.kind, state.rarity, mountDeg, {
                 replaceIndex: replaceIdx,
                 functionCap: funcCap,
-                symmetry: this.editor.isSymmetryEnabled(),
+                symmetry: state.kind === "etched" ? false : this.editor.isSymmetryEnabled(),
                 maxCopies,
             });
             const preview: CanvasDropPreview = {
                 kind: state.kind,
+                etchCode: etchedLookCode(state.etched),
                 rarity: state.rarity,
                 mountDeg,
                 pairMountDeg: fit.pairMountDeg,
@@ -3846,7 +4161,7 @@ export class HangarOverlay {
         const wasTip = state.tipOpened;
         const preview = state.lastPreview;
         const overFunc = state.overFuncStrip;
-        const { kind, rarity, instanceId } = state;
+        const { kind, rarity, instanceId, etched } = state;
 
         this.cancelCellDrag();
 
@@ -3856,16 +4171,23 @@ export class HangarOverlay {
                 if (preview.valid) {
                     this.markHintSeen();
                     let changed = false;
-                    const pairMeta =
-                        WEAPON_BY_ID[kind]?.exclusive === "case"
-                            ? this.resolveCasePair(kind, instanceId)
-                            : {};
+                    const pairMeta: { primary?: WeaponAttachMeta; partner?: WeaponAttachMeta } =
+                        kind === "etched"
+                            ? {
+                                primary: {
+                                    ...(this.store.owned && instanceId ? { instanceId } : {}),
+                                    ...(etched ? { etched } : {}),
+                                },
+                            }
+                            : WEAPON_BY_ID[kind]?.exclusive === "case"
+                              ? this.resolveCasePair(kind, instanceId)
+                              : {};
                     if (preview.replaceIndex !== null) {
                         changed = this.editor.replaceWeapon(
                             preview.replaceIndex,
                             kind,
                             rarity,
-                            preview.pairMountDeg !== undefined,
+                            kind !== "etched" && preview.pairMountDeg !== undefined,
                             pairMeta.primary,
                             pairMeta.partner,
                         );
@@ -3876,13 +4198,13 @@ export class HangarOverlay {
                             kind,
                             rarity,
                             preview.mountDeg,
-                            preview.pairMountDeg !== undefined,
+                            kind !== "etched" && preview.pairMountDeg !== undefined,
                             pairMeta.primary,
                             pairMeta.partner,
                         ).added;
                     }
                     if (changed) {
-                        this.editor.select(null);
+                        if (kind !== "etched") this.editor.select(null);
                         this.setFeedback("", "");
                         this.refresh();
                     }
@@ -3956,6 +4278,10 @@ export class HangarOverlay {
                 topBar,
                 el("div", "hg-sel-title ol", {}, [weapon.kind]),
             ]);
+        }
+
+        if (weapon.kind === "etched") {
+            return this.buildSelectedEtchedCard(weapon, index, def, loadout, readonly, validation, topBar);
         }
 
         const draftUnitObj = account?.cores.find((u) => u.id === this.draftUnit);
@@ -4173,12 +4499,262 @@ export class HangarOverlay {
         return el("div", "hg-sel-card", { "data-selected-weapon-index": String(index) }, children);
     }
 
+    private buildSelectedEtchedCard(
+        weapon: LoadoutWeapon,
+        index: number,
+        def: WeaponDef,
+        loadout: CompactLoadout,
+        readonly: boolean,
+        validation: ValidationResult,
+        topBar: HTMLElement
+    ): HTMLElement {
+        const ownedBarrel =
+            this.store.owned && weapon.instanceId
+                ? account?.etched?.find((b) => b.id === weapon.instanceId)
+                : undefined;
+        const etchedData: EtchedBarrel | undefined = ownedBarrel
+            ? { quality: ownedBarrel.quality, stats: ownedBarrel.stats, program: ownedBarrel.program }
+            : weapon.etched;
+        const reloadMul = reloadMultiplierForTalents(loadout.talents);
+
+        const picCell = createBarrelCell({
+            kind: "etched",
+            rarity: 0,
+            count: 1,
+            named: false,
+            pressable: false,
+            quality: etchedData?.quality ?? 3,
+            etched: etchedData,
+            extraClass: "hg-sel-pic",
+        });
+
+        const usedFp = etchedData ? programFP(etchedData.program) : 0;
+        const capFp = etchedData?.stats.capacity ?? 0;
+        const metaRow = el("div", "hg-sel-meta ol-thin", {}, etchedData
+            ? [`${t("etch.statCap")} ${usedFp}/${capFp}`]
+            : [t("hangar.etchedEmpty")]);
+        const title = etchedData ? etchQualityLabel(etchedData.quality) : localizeText(def.name);
+
+        const hero = el("div", "hg-sel-hero", {}, [
+            picCell,
+            el("div", "hg-sel-info", {}, [
+                el("div", "hg-sel-title-row", {}, [el("div", "hg-sel-title ol", {}, [title])]),
+                metaRow,
+            ]),
+        ]);
+
+        const children: HTMLElement[] = [topBar, hero];
+
+        const slotErr = validation.errors.find((e) => e.weaponIndex === index);
+        if (slotErr) {
+            children.push(
+                el("div", "hg-inline-warn ol-thin", { role: "alert" }, [formatValidationError(slotErr)])
+            );
+        }
+
+        // Primary action: open shared Program Editor (owned or sandbox)
+        if (!readonly) {
+            const actBtns: HTMLElement[] = [];
+            if (this.store.owned) {
+                const editBtn = el(
+                    "button",
+                    "ab ab-gray hg-btn-sm hg-etched-edit-btn",
+                    { type: "button", disabled: !ownedBarrel },
+                    [t("hangar.etchedEditBtn")]
+                );
+                noFocus(editBtn);
+                if (ownedBarrel) {
+                    editBtn.addEventListener("click", () => {
+                        this.setSpellEditMode(true);
+                        openProgramEditor({
+                            mode: "owned",
+                            barrelId: ownedBarrel.id,
+                            reloadMultiplier: reloadMul,
+                            onSceneLeave: () => this.setSpellEditMode(false),
+                            onSaved: (nextAcct) => {
+                                this.store.syncMode(true);
+                                this.editor.syncOwnedEtched(nextAcct.etched ?? []);
+                                this.options.onUnitChange?.();
+                                this.refresh();
+                            },
+                            onOpenInscribe: () => {
+                                this.options.onOpenEtch?.("inscribe");
+                            },
+                        });
+                    });
+                }
+                actBtns.push(editBtn);
+            } else {
+                const editBtn = el(
+                    "button",
+                    "ab ab-gray hg-btn-sm hg-etched-edit-btn",
+                    { type: "button" },
+                    [t("hangar.etchedEditSandboxBtn")]
+                );
+                noFocus(editBtn);
+                editBtn.addEventListener("click", () => {
+                    this.setSpellEditMode(true);
+                    openProgramEditor({
+                        mode: "sandbox",
+                        etched: etchedData ?? defaultSandboxEtched(),
+                        reloadMultiplier: reloadMul,
+                        onSceneLeave: () => this.setSpellEditMode(false),
+                        onApply: (nextEtched) => {
+                            this.editor.updateEtched(index, nextEtched);
+                            this.setFeedback("", "");
+                            this.refresh();
+                        },
+                    });
+                });
+                actBtns.push(editBtn);
+            }
+            children.push(el("div", "hg-etched-actions", {}, actBtns));
+        }
+
+        if (etchedData) {
+            const s = etchedData.stats;
+            const alwaysDef = s.always ? circuit(s.always) : undefined;
+
+            // Core 3 hero metrics — same hierarchy and .hg-stat-hero component as regular barrels
+            const heroMetrics: readonly [string, string][] = [
+                [t("etch.statCap"), `${usedFp}/${s.capacity}`],
+                [t("etch.statDelay"), formatProgramSec(s.delay, reloadMul)],
+                [t("etch.statManaRegen"), formatManaRegenPerSec(s.manaRegen, reloadMul)],
+            ];
+            children.push(
+                el(
+                    "div",
+                    "hg-stat-hero",
+                    {},
+                    heroMetrics.map(([label, value]) =>
+                        el("div", "hg-stat-big", {}, [
+                            el("div", `hg-stat-big-v ol${value.length > 8 ? " is-long" : ""}`, {}, [value]),
+                            el("div", "hg-stat-big-k", {}, [label]),
+                        ])
+                    )
+                )
+            );
+
+            // Program icon strip (circuitIcon in order + "+N")
+            const MAX_PROG_ICONS = 7;
+            const progItems: HTMLElement[] = [];
+            if (!etchedData.program.length) {
+                progItems.push(el("span", "hg-etched-prog-empty", {}, [t("etch.emptyProgram")]));
+            } else {
+                for (const entry of etchedData.program.slice(0, MAX_PROG_ICONS)) {
+                    const label = circuitEntryFullLabel(entry);
+                    if ("circuit" in entry) {
+                        const cDef = circuit(entry.circuit);
+                        const bg = cDef ? CATALOG_CATEGORY_COLORS[circuitCategory(cDef)] : "#5d6570";
+                        progItems.push(
+                            el(
+                                "span",
+                                "hg-etched-pchip",
+                                { title: label, style: `--pc:${bg};--pd:${shade(bg)}` },
+                                cDef ? [circuitIcon(cDef, "hg-etched-pico")] : ["?"]
+                            )
+                        );
+                    } else {
+                        const bg = RARITIES[entry.rarity]?.color ?? "#7eef6d";
+                        const cvs = el("canvas", "hg-etched-pbcanvas", { "aria-hidden": "true" });
+                        drawWhenSeen(cvs, (size) =>
+                            drawWeaponIcon(cvs, entry.barrel, entry.rarity, size, undefined, false, entry.wear)
+                        );
+                        progItems.push(
+                            el(
+                                "span",
+                                "hg-etched-pchip",
+                                { title: label, style: `--pc:${bg};--pd:${shade(bg)}` },
+                                [cvs]
+                            )
+                        );
+                    }
+                }
+                if (etchedData.program.length > MAX_PROG_ICONS) {
+                    progItems.push(
+                        el("span", "hg-etched-pmore ol-thin", {}, [`+${etchedData.program.length - MAX_PROG_ICONS}`])
+                    );
+                }
+            }
+            children.push(
+                el("div", "hg-etched-prog", {}, [
+                    el("div", "hg-sel-label ol-thin", {}, [t("hangar.etchedProgramLabel")]),
+                    el("div", "hg-etched-prog-strip", {}, progItems),
+                ])
+            );
+
+            // Remaining 7 stats in the same collapsible 「更多数值」 disclosure as regular barrels
+            const morePairs: readonly [string, string][] = [
+                [t("etch.statRecharge"), formatProgramSec(s.recharge, reloadMul)],
+                [t("etch.statManaMax"), String(s.manaMax)],
+                [t("etch.statCasts"), String(s.casts)],
+                [t("etch.statSpread"), t("etch.deg", { val: s.spread })],
+                [t("etch.statSpeed"), t("etch.mul", { val: s.speed })],
+                [t("etch.statShuffle"), t(s.shuffle ? "etch.shuffleYes" : "etch.shuffleNo")],
+                [t("etch.statAlways"), alwaysDef ? localizeText(alwaysDef.name) : t("etch.alwaysNone")],
+            ];
+            const moreBtn = el(
+                "button",
+                `hg-disc-btn ol-thin${this.moreStatsOpen ? " is-open" : ""}`,
+                { type: "button", "aria-expanded": String(this.moreStatsOpen), "data-disclosure": "more-stats" },
+                [el("span", "", {}, [t("hangar.moreStats")]), el("span", "hg-disc-chev")]
+            );
+            moreBtn.lastElementChild!.innerHTML = SILHOUETTES.chevDown;
+            noFocus(moreBtn);
+            const moreBody = el("div", "hg-disc-body", { hidden: !this.moreStatsOpen }, [
+                el(
+                    "div",
+                    "hg-wstats-grid hg-etched-stats",
+                    {},
+                    morePairs.map(([label, value]) =>
+                        el("div", "hg-wstat", {}, [
+                            el("span", "hg-wstat-k", {}, [label]),
+                            el("span", "hg-wstat-v ol-thin", {}, [value]),
+                        ])
+                    )
+                ),
+            ]);
+            moreBtn.addEventListener("click", () => {
+                this.moreStatsOpen = !this.moreStatsOpen;
+                moreBtn.setAttribute("aria-expanded", String(this.moreStatsOpen));
+                toggleClass(moreBtn, "is-open", this.moreStatsOpen);
+                setShown(moreBody, this.moreStatsOpen);
+            });
+            children.push(el("div", "hg-disclosure", {}, [moreBtn, moreBody]));
+        }
+
+        // Fine-tune section (mount/aim angles + layer; no rarity swap, no first-shot delay)
+        const fineBtn = el(
+            "button",
+            `hg-disc-btn ol-thin${this.fineOpen ? " is-open" : ""}`,
+            { type: "button", "aria-expanded": String(this.fineOpen), "data-disclosure": "fine-tune" },
+            [el("span", "", {}, [t("hangar.fineTune")]), el("span", "hg-disc-chev")]
+        );
+        fineBtn.lastElementChild!.innerHTML = SILHOUETTES.chevDown;
+        noFocus(fineBtn);
+
+        const fineBody = this.buildFineTuneBody(weapon, index, def, loadout, readonly);
+        fineBody.hidden = !this.fineOpen;
+
+        fineBtn.addEventListener("click", () => {
+            this.fineOpen = !this.fineOpen;
+            writeBoolPref(FINE_OPEN_KEY, this.fineOpen);
+            fineBtn.setAttribute("aria-expanded", String(this.fineOpen));
+            toggleClass(fineBtn, "is-open", this.fineOpen);
+            setShown(fineBody, this.fineOpen);
+        });
+        children.push(el("div", "hg-disclosure", {}, [fineBtn, fineBody]));
+
+        return el("div", "hg-sel-card", { "data-selected-weapon-index": String(index) }, children);
+    }
+
     private buildRaritySwapSection(
         weapon: LoadoutWeapon,
         index: number,
         loadout: CompactLoadout,
         readonly: boolean
     ): HTMLElement | null {
+        if (weapon.kind === "etched") return null;
         if (this.store.owned && account) {
             const ownedRarities = account.barrels
                 .filter((b) => b.kind === weapon.kind && b.count > 0)
@@ -4352,7 +4928,7 @@ export class HangarOverlay {
 
         rows.push(el("div", "hg-angle-grid", {}, angleFields));
 
-        if (def.mountType === "barrel" && def.kind !== "drone") {
+        if (def.mountType === "barrel" && def.kind !== "drone" && weapon.kind !== "etched") {
             const curDelay = weapon.delay ?? 0;
             const delaySlider = el("input", "hg-delay-slider", {
                 type: "range",
@@ -4450,7 +5026,7 @@ export class HangarOverlay {
             );
         }
 
-        if (!readonly) {
+        if (!readonly && !(this.store.owned && weapon.kind === "etched")) {
             const dupW = el(
                 "button",
                 "ab ab-gray hg-btn-sm hg-w-dup",
@@ -4664,7 +5240,7 @@ export class HangarOverlay {
                 const isShopCore = core.pool === "basic";
                 const ctaBtn = el(
                     "button",
-                    `ab ${isShopCore ? "ab-green" : "ab-blue"} hg-btn-sm`,
+                    "ab ab-gray hg-btn-sm",
                     { type: "button" },
                     [
                         isShopCore
@@ -5024,9 +5600,12 @@ export class HangarOverlay {
                 setShown(this.feedbackEl, Boolean(msg));
             }
         }
+        this.syncHintSuppression();
 
-        // Right-end primary button: 出战 or 出战中 (or 复制并编辑 for templates)
+        // Right-end primary button: Deploy, or Active non-button status badge (or Copy & Edit for templates)
         if (readonly) {
+            setShown(this.activeStatusEl, false);
+            setShown(this.footerActionBtn, true);
             this.footerActionBtn.disabled = this.store.owned;
             this.footerActionBtn.title = "";
             this.footerActionBtn.className = "ab ab-green hg-footer-action";
@@ -5036,12 +5615,13 @@ export class HangarOverlay {
             const isCurrent =
                 savedId !== undefined && savedId === this.getActiveId() && (!zone || this.draftUnit === zone.unit);
             const blockedByInvalid = !validation.valid;
+            const saveTakesPrimary = this.isDirty() && validation.valid;
+            setShown(this.activeStatusEl, isCurrent);
+            setShown(this.footerActionBtn, !isCurrent);
             this.footerActionBtn.disabled = isCurrent || blockedByInvalid || this.needsCheckpoint(this.draftUnit);
             this.footerActionBtn.title = blockedByInvalid ? t("hangar.setActiveBlockedInvalid") : "";
-            this.footerActionBtn.className = isCurrent
-                ? "ab ab-gray hg-footer-action is-active"
-                : "ab ab-blue hg-footer-action";
-            setText(this.footerActionBtn, isCurrent ? t("hangar.alreadyActive") : t("hangar.setActive"));
+            this.footerActionBtn.className = `ab ${saveTakesPrimary ? "ab-gray" : "ab-green"} hg-footer-action`;
+            setText(this.footerActionBtn, t("hangar.setActive"));
         }
     }
 }

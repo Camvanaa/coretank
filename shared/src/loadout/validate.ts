@@ -1,11 +1,14 @@
 import { CORE_BY_ID, type CoreDef } from "../catalog/cores";
-import { WEAPON_BY_ID, type WeaponDef } from "../catalog/weapons";
+import { circuit } from "../catalog/circuits";
+import { WEAPON_BY_ID, type WeaponDef, type WeaponId } from "../catalog/weapons";
 import { angularDistanceDeg } from "./geometry";
-import type { Account, OwnedDraft } from "../account";
+import type { Account, OwnedDraft, OwnedEtchedBarrel } from "../account";
 import { functionPlaces } from "../catalog/economy";
 import { firePoints, loadoutFP } from "./cost";
 import { DEFAULT_TANK_LEVEL, isFunctionPiece } from "../catalog/multipliers";
 import { checkTalentSet, talentEffects } from "../catalog/talentTree";
+import { programFP } from "../program/cost";
+import type { CircuitVariant, ProgramEntry } from "../program/types";
 import {
     LOADOUT_NAME_MAX_LENGTH,
     LOADOUT_NAME_MIN_LENGTH,
@@ -14,7 +17,12 @@ import {
     MAX_MOUNTED_WEAPONS,
     type CompactLoadout,
     type Loadout,
+    type LoadoutWeapon,
 } from "./schema";
+
+export const ETCHED_MAX_PROGRAM_LENGTH = 64 as const;
+export const CIRCUIT_VARIANTS = ["hit", "timer", "expire", "double"] as const;
+const CIRCUIT_VARIANT_SET: ReadonlySet<string> = new Set(CIRCUIT_VARIANTS);
 
 export type ValidationErrorCode =
     | "NAME_INVALID_LENGTH"
@@ -38,7 +46,9 @@ export type ValidationErrorCode =
     | "DELAY_NOT_ALLOWED"
     | "INVALID_FIRE_DELAY"
     | "WEAPON_OVERLAP"
-    | "FP_EXCEEDED";
+    | "FP_EXCEEDED"
+    | "INVALID_ETCHED"
+    | "DUPLICATE_ETCHED";
 
 export interface ValidationError {
     readonly code: ValidationErrorCode;
@@ -64,6 +74,78 @@ interface MountedRecord {
 
 function isFiniteInteger(n: unknown): n is number {
     return typeof n === "number" && Number.isFinite(n) && Number.isInteger(n);
+}
+
+function isFiniteRange(n: unknown, min: number, max: number): n is number {
+    return typeof n === "number" && Number.isFinite(n) && n >= min && n <= max;
+}
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+    return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+export function isValidCircuitVariant(value: unknown): value is CircuitVariant {
+    return typeof value === "string" && CIRCUIT_VARIANT_SET.has(value);
+}
+
+/** Whether `kind` is one of the 69 firepower-bearing barrels that can be inscribed into a projectile circuit. */
+export function isInscribableWeapon(kind: string): kind is WeaponId {
+    return Object.prototype.hasOwnProperty.call(WEAPON_BY_ID, kind) && kind !== "etched" && !isFunctionPiece(kind as WeaponId);
+}
+
+/** Validate a single `ProgramEntry` shape and catalog references; returns a reason string on error or null if valid. */
+export function validateProgramEntry(entry: unknown): string | null {
+    if (!isPlainRecord(entry)) return "entry";
+    const hasCircuit = "circuit" in entry && entry.circuit !== undefined;
+    const hasBarrel = "barrel" in entry && entry.barrel !== undefined;
+    if (hasCircuit === hasBarrel) return "entry";
+    if (hasCircuit) {
+        if ("rarity" in entry || "variant" in entry || "instance" in entry || "wear" in entry) return "entry";
+        if (typeof entry.circuit !== "string" || !circuit(entry.circuit)) return "circuit";
+        return null;
+    }
+    if (typeof entry.barrel !== "string" || !isInscribableWeapon(entry.barrel)) return "barrel";
+    if (!isFiniteInteger(entry.rarity) || entry.rarity < 0 || entry.rarity > 7) return "rarity";
+    if (entry.variant !== undefined && !isValidCircuitVariant(entry.variant)) return "variant";
+    if (entry.instance !== undefined && (typeof entry.instance !== "string" || entry.instance.length === 0)) return "instance";
+    if (entry.wear !== undefined && !isFiniteRange(entry.wear, 0, 1)) return "wear";
+    return null;
+}
+
+/** Validate programmable barrel stats against Sandbox bounds; returns a reason string on error or null if valid. */
+export function validateEtchedStats(stats: unknown): string | null {
+    if (!isPlainRecord(stats)) return "stats";
+    if (!isFiniteInteger(stats.capacity) || stats.capacity < 1 || stats.capacity > 64) return "capacity";
+    if (typeof stats.shuffle !== "boolean") return "shuffle";
+    if (!isFiniteInteger(stats.casts) || stats.casts < 1 || stats.casts > 10) return "casts";
+    if (!isFiniteRange(stats.delay, -120, 600)) return "delay";
+    if (!isFiniteRange(stats.recharge, 0, 2000)) return "recharge";
+    if (!isFiniteRange(stats.manaMax, 0, 100000)) return "manaMax";
+    if (!isFiniteRange(stats.manaRegen, 0, 1000)) return "manaRegen";
+    if (!isFiniteRange(stats.spread, -60, 60)) return "spread";
+    if (!isFiniteRange(stats.speed, 0, 20)) return "speed";
+    if (stats.always !== undefined) {
+        if (typeof stats.always !== "string") return "always";
+        const def = circuit(stats.always);
+        if (!def || def.class !== "modifier" || def.id === "add-mana") return "always";
+    }
+    return null;
+}
+
+/** Validate a complete `EtchedBarrel` payload (quality, stats, program entries, capacity); returns null if valid. */
+export function validateEtchedBarrel(etched: unknown): string | null {
+    if (!isPlainRecord(etched)) return "etched";
+    if (!isFiniteInteger(etched.quality) || etched.quality < 1 || etched.quality > 6) return "quality";
+    const statsErr = validateEtchedStats(etched.stats);
+    if (statsErr) return statsErr;
+    if (!Array.isArray(etched.program) || etched.program.length > ETCHED_MAX_PROGRAM_LENGTH) return "programLength";
+    for (const entry of etched.program) {
+        const err = validateProgramEntry(entry);
+        if (err) return err;
+    }
+    const capacity = (etched.stats as { capacity: number }).capacity;
+    if (programFP(etched.program as readonly ProgramEntry[]) > capacity) return "capacityExceeded";
+    return null;
 }
 
 /** Max allowed barrel aim deviation from its mount angle in degrees (±45° base, +15° with Gimbal talent). */
@@ -115,9 +197,11 @@ export function validateLoadout(
     const functionCap = functionPlaces(level, loadout.talents);
     const maxAimDeg = maxAimDeviationDeg(loadout.talents);
     const counts = new Map<string, number>();
+    const seenEtchedInstances = new Set<string>();
     let functionsUsed = 0;
     let mountedCount = 0;
     const mounted: MountedRecord[] = [];
+    const fpWeapons: LoadoutWeapon[] = [];
 
     const weapons = Array.isArray(loadout.weapons) ? loadout.weapons : [];
     for (let i = 0; i < weapons.length; i++) {
@@ -141,6 +225,30 @@ export function validateLoadout(
                 params: { rarity: String(w.rarity), min: 0, max: 7 },
             });
             continue;
+        }
+
+        if (def.id === "etched") {
+            if (w.instanceId !== undefined) {
+                if (typeof w.instanceId !== "string" || w.instanceId.length === 0) {
+                    errors.push({ code: "INVALID_ETCHED", weaponIndex: i, params: { reason: "instanceId" } });
+                } else if (seenEtchedInstances.has(w.instanceId)) {
+                    errors.push({ code: "DUPLICATE_ETCHED", weaponIndex: i, params: { instanceId: w.instanceId } });
+                } else {
+                    seenEtchedInstances.add(w.instanceId);
+                }
+            }
+            const etchedErr = w.etched === undefined ? "missing" : validateEtchedBarrel(w.etched);
+            if (etchedErr) {
+                errors.push({ code: "INVALID_ETCHED", weaponIndex: i, params: { reason: etchedErr } });
+                fpWeapons.push({ kind: w.kind, rarity: w.rarity });
+            } else {
+                fpWeapons.push(w);
+            }
+        } else {
+            if (w.etched !== undefined) {
+                errors.push({ code: "INVALID_ETCHED", weaponIndex: i, params: { reason: "unexpected" } });
+            }
+            fpWeapons.push({ kind: w.kind, rarity: w.rarity });
         }
 
         if (isFunctionPiece(def.id)) {
@@ -219,7 +327,15 @@ export function validateLoadout(
                 });
             }
         } else {
-            if (w.delay !== undefined && (!isFiniteInteger(w.delay) || w.delay < 0 || w.delay > MAX_FIRE_DELAY_PCT)) {
+            if (def.id === "etched") {
+                if (w.delay !== undefined && w.delay !== 0) {
+                    errors.push({
+                        code: "DELAY_NOT_ALLOWED",
+                        weaponIndex: i,
+                        params: { kind: def.id },
+                    });
+                }
+            } else if (w.delay !== undefined && (!isFiniteInteger(w.delay) || w.delay < 0 || w.delay > MAX_FIRE_DELAY_PCT)) {
                 errors.push({
                     code: "INVALID_FIRE_DELAY",
                     weaponIndex: i,
@@ -298,7 +414,7 @@ export function validateLoadout(
         }
     }
 
-    const totalFp = loadoutFP(weapons);
+    const totalFp = loadoutFP(fpWeapons);
     const budget = firePoints(core, level, loadout.talents, totalFp, temper, isPvp);
     if (core && totalFp > budget.fpLimit) {
         errors.push({
@@ -322,23 +438,51 @@ export function validateLoadout(
 
 export function validateOwned(
     draft: OwnedDraft,
-    inventory: Pick<Account, "cores" | "barrels" | "weaponInstances">,
+    inventory: Pick<Account, "cores" | "barrels" | "weaponInstances" | "etched">,
     isPvp = false,
 ): ValidationResult {
     const unit = inventory.cores.find(u => u.id === draft.unit && u.core === draft.core);
     const talents = Array.isArray(draft.talents) ? draft.talents : (unit?.talents ?? []);
+    const etchedById = new Map<string, OwnedEtchedBarrel>();
+    for (const b of inventory.etched ?? []) etchedById.set(b.id, b);
+
+    // Non-Sandbox always hydrates etched barrels from account ownership and ignores client-supplied etched fields.
+    const missingEtchedIndices = new Set<number>();
+    const checkedWeapons: LoadoutWeapon[] = draft.weapons.map((w, i) => {
+        if (w.kind !== "etched") return w;
+        const copy: LoadoutWeapon = { ...w };
+        delete copy.etched;
+        if (typeof w.instanceId === "string" && w.instanceId.length > 0) {
+            const owned = etchedById.get(w.instanceId);
+            if (owned) {
+                copy.etched = { quality: owned.quality, stats: owned.stats, program: owned.program };
+            } else {
+                missingEtchedIndices.add(i);
+            }
+        }
+        return copy;
+    });
+
     const result = validateLoadout(
-        { ...draft, talents },
+        { ...draft, weapons: checkedWeapons, talents },
         unit?.level ?? 1,
         unit?.storyPoints,
         unit?.temper ?? 0,
         isPvp,
     );
-    const errors = [...result.errors];
+    const errors = result.errors.filter(
+        (e) => !(e.code === "INVALID_ETCHED" && e.weaponIndex !== undefined && missingEtchedIndices.has(e.weaponIndex)),
+    );
     if (!unit) errors.push({ code: "MISSING_UNIT", params: { core: draft.core } });
     const instances = inventory.weaponInstances ?? [];
     const seenInstances = new Set<string>();
     draft.weapons.forEach(({ kind, rarity, instanceId }, weaponIndex) => {
+        if (kind === "etched") {
+            if (typeof instanceId === "string" && instanceId.length > 0 && !etchedById.has(instanceId)) {
+                errors.push({ code: "MISSING_BARREL", weaponIndex, params: { kind, rarity, have: 0, used: 1 } });
+            }
+            return;
+        }
         const def = WEAPON_BY_ID[kind];
         if (def?.exclusive === "case") {
             const inst = instanceId ? instances.find((x) => x.id === instanceId && x.kind === kind) : undefined;

@@ -4,22 +4,44 @@ import { wearVisualCode } from "./catalog/weaponCases";
 import type { WeaponId, Rarity } from "./catalog/weapons";
 import { normalizeUnsignedAngleDeg } from "./loadout/geometry";
 import type { LoadoutWeapon } from "./loadout/schema";
+import { etchedLookCode } from "./weaponLooks";
 
-export const PROTOCOL_VERSION = "coretank/19";
-export const ChatChannel = { Room: 0, Squad: 2, World: 3 } as const;
+export const PROTOCOL_VERSION = "coretank/23";
+export const ChatChannel = { Room: 0, Squad: 2, World: 3, Whisper: 4 } as const;
 export type ChatChannelValue = (typeof ChatChannel)[keyof typeof ChatChannel];
+export type PublicChatChannelValue = typeof ChatChannel.Room | typeof ChatChannel.Squad | typeof ChatChannel.World;
 export const ChatKind = { Text: 0, Phrase: 1 } as const;
+export const ChatFlags = { None: 0, Outgoing: 1 << 0 } as const;
 export const CHAT_MAX_CODE_POINTS = 100;
-export type Chat = {
-    readonly channel: ChatChannelValue;
+export type PublicChat = {
+    readonly channel: PublicChatChannelValue;
 } & (
     | { readonly kind: typeof ChatKind.Text; readonly text: string }
     | { readonly kind: typeof ChatKind.Phrase; readonly phraseId: number }
 );
-export type ChatMessage = Chat & {
+export type WhisperChat = {
+    readonly channel: typeof ChatChannel.Whisper;
+    readonly kind: typeof ChatKind.Text;
+    readonly target: string;
+    readonly text: string;
+};
+export type Chat = PublicChat | WhisperChat;
+export type ChatMessage = (
+    | PublicChat
+    | {
+        readonly channel: typeof ChatChannel.Whisper;
+        readonly kind: typeof ChatKind.Text;
+        readonly text: string;
+    }
+) & {
     readonly name: string;
     readonly anchor: number;
+    readonly flags?: number;
 };
+export interface ChatPeersPayload {
+    readonly room: readonly string[];
+    readonly other: readonly { readonly name: string; readonly zone: string }[];
+}
 
 export const LOADOUT_ERROR_NOTIFICATION_ID = "loadout_error";
 export const SERVER_NOTIFICATION_IDS = {
@@ -46,6 +68,7 @@ export const SERVER_NOTIFICATION_IDS = {
     CHAT_RATE_LIMIT: "chat_rate_limit",
     CHAT_MUTED: "chat_muted",
     CHAT_MUTE_RESULT: "chat_mute_result",
+    WHISPER_RESULT: "whisper_result",
     GIVE_RESULT: "give_result",
     COMMAND_ERROR: "command_error",
     SANDBOX_ONLY: "sandbox_only",
@@ -303,6 +326,10 @@ export const VisualEventKind = {
     AsuraWave: 24,
     /** Nuo twin-wing golden Harmonic Chord resonance ring. */
     HarmonyChord: 25,
+    /** A strip that a shot of a program leaves on the ground, `radius` half its width. */
+    ProgramTrail: 26,
+    /** An arc between two shots of the same cast. */
+    ProgramArc: 27,
 } as const;
 export type VisualEventKindValue = (typeof VisualEventKind)[keyof typeof VisualEventKind];
 /** Those that go from one point to another. Their packets carry the far end too. */
@@ -311,7 +338,7 @@ export const CONDOR_RESONANCE_MARK_COLOR = 0x22d4ff;
 
 export const VISUAL_EVENTS_WITH_END: ReadonlySet<VisualEventKindValue> = new Set([
     VisualEventKind.Arc, VisualEventKind.LaserBeam, VisualEventKind.PrismBeam, VisualEventKind.PrismWarning, VisualEventKind.Lance, VisualEventKind.Dash,
-    VisualEventKind.Sonic, VisualEventKind.CondorArc, VisualEventKind.ScorpionSting,
+    VisualEventKind.Sonic, VisualEventKind.CondorArc, VisualEventKind.ScorpionSting, VisualEventKind.ProgramTrail, VisualEventKind.ProgramArc,
 ]);
 
 /** Persistent world tether beam types for S->C TetherState (0x11). */
@@ -374,6 +401,7 @@ export interface BuildInfoWeapon {
     readonly mount?: number;
     readonly aim?: number;
     readonly wear?: number;
+    readonly etchCode?: number;
 }
 
 export interface BuildInfoRecord {
@@ -386,13 +414,14 @@ export interface BuildInfoRecord {
 export function canonicalizeBuildWeapons(weapons: readonly LoadoutWeapon[]): BuildInfoWeapon[] {
     return weapons
         .map((w): BuildInfoWeapon => {
-            const out: { kind: WeaponId; rarity: Rarity; mount?: number; aim?: number; wear?: number } = {
+            const out: { kind: WeaponId; rarity: Rarity; mount?: number; aim?: number; wear?: number; etchCode?: number } = {
                 kind: w.kind,
                 rarity: w.rarity,
             };
             if (w.mount !== undefined) out.mount = normalizeUnsignedAngleDeg(w.mount);
             if (w.aim !== undefined) out.aim = normalizeUnsignedAngleDeg(w.aim);
-            if (w.wear !== undefined) out.wear = w.wear;
+            if (w.wear !== undefined && w.kind !== "etched") out.wear = w.wear;
+            if (w.kind === "etched" && w.etched) out.etchCode = etchedLookCode(w.etched);
             return out;
         })
         .sort((a, b) => {
@@ -409,7 +438,7 @@ export function canonicalizeBuildWeapons(weapons: readonly LoadoutWeapon[]): Bui
 export function buildAppearanceKey(core: CoreId, weapons: readonly LoadoutWeapon[]): string {
     const canonical = canonicalizeBuildWeapons(weapons);
     return `${core}|${canonical
-        .map((w) => `${w.kind}:${w.rarity}:${w.mount ?? ""}:${w.aim ?? ""}:${wearVisualCode(w.wear)}`)
+        .map((w) => `${w.kind}:${w.rarity}:${w.mount ?? ""}:${w.aim ?? ""}:${w.etchCode ?? wearVisualCode(w.wear)}`)
         .join(",")}`;
 }
 
@@ -423,6 +452,14 @@ export * from "./catalog/cores";
 export * from "./catalog/temper";
 export * from "./catalog/warp";
 export * from "./catalog/weaponCases";
+export * from "./catalog/circuits";
+export * from "./program/types";
+export * from "./program/looks";
+export * from "./program/cost";
+export * from "./program/barrelCircuit";
+export * from "./program/etch";
+export * from "./program/evaluate";
+export * from "./program/preview";
 export * from "./catalog/hash";
 export * from "./loadout/schema";
 export * from "./loadout/cost";

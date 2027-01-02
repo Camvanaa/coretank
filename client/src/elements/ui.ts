@@ -140,27 +140,13 @@ export function createReactionChip(reaction: Reaction): HTMLElement {
 }
 
 /**
- * Concise affinity badge + single-line reaction summary for `barrelTip` (Bag, Shop, Craft, Hangar hover).
+ * The affinity badge for `barrelTip` (Bag, Shop, Craft, Hangar hover). Its reactions are in the hangar.
  */
 export function createWeaponElementTipRows(kind: string): HTMLElement[] {
     const affinity = safeWeaponAffinity(kind);
     // Support/utility-only pieces (group === "aux", no element, not blunt) do not need a Physical damage badge
     if (!affinity.element && !affinity.blunt && affinity.group === "aux") return [];
-    const rows: HTMLElement[] = [createAffinityBadgeRow(affinity, { showGauge: true, showBlunt: true })];
-
-    const reacts = reactionsForAffinity(affinity);
-    if (reacts.length > 0) {
-        const shown = reacts.slice(0, 5);
-        const list = shown.map((r) => reactionName(r)).join(" · ");
-        const suffix = reacts.length > shown.length ? ` +${reacts.length - shown.length}` : "";
-        rows.push(
-            el("div", "el-tip-reacts ol-thin", {}, [
-                el("span", "el-tip-reacts-lbl", {}, [`${et("reactionsPrefix")}:`]),
-                el("span", "", { style: `color:${affinity.element ? elementTextColor(affinity.element) : "#f6d294"}` }, [`${list}${suffix}`]),
-            ])
-        );
-    }
-    return rows;
+    return [createAffinityBadgeRow(affinity, { showGauge: true, showBlunt: true })];
 }
 
 /**

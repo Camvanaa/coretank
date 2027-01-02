@@ -624,10 +624,12 @@ export function paintWorldZoneMap(
     ctx: CanvasRenderingContext2D,
     zoneId: ZoneId,
     scale: number,
-    wall: string,
-    view: ZoneMapView = "biome"
+    view: ZoneMapView = "biome",
+    biomeAt?: (col: number, row: number) => Biome,
+    overGround?: () => void
 ): void {
     const { boss, width, height, size, layers: cellLayers, tiles, waves, planCenter, seams } = zoneOverview(zoneId);
+    const groundAt = biomeAt ?? ((col: number, row: number) => cellLayers.biome(col, row));
     const rows = tiles.length, cols = tiles[0].length;
     const hideShortcut = !knowsShortcut(zoneId) && tiles.some((line) => line.includes("="));
     const wallLoops = wavyLoops(tiles, size, hideShortcut ? "#=" : "#", waves, false, planCenter, seams);
@@ -729,8 +731,9 @@ export function paintWorldZoneMap(
     ctx.fillRect(-width / 2, -height / 2, width, height);
     for (let i = 0; i < biomes.length - 1; i++) {
         ctx.fillStyle = GROUND[biomes[i + 1]].base;
-        ctx.fill(loopsPath(layerLoops((col, row) => biomes.indexOf(cellLayers.biome(col, row)) > i, 1, 1.25), width + 2 * size, height + 2 * size));
+        ctx.fill(loopsPath(layerLoops((col, row) => biomes.indexOf(groundAt(col, row)) > i, 1, 1.25), width + 2 * size, height + 2 * size));
     }
+    overGround?.();
     ctx.save();
     ctx.fillStyle = "rgba(241, 78, 84, 0.2)";
     ctx.beginPath();
@@ -748,23 +751,14 @@ export function paintWorldZoneMap(
         }
     }
 
-    const used = new Map<WallMaterial, number>();
-    for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) {
-        const m = cellLayers.wall(col, row);
-        used.set(m, (used.get(m) ?? 0) + 1);
-    }
-    const [, ...others] = [...used.keys()].filter((m) => !WALL[m].plants).sort((a, b) => used.get(b)! - used.get(a)!);
-    const matAround = 2;
-    const matW = width + 2 * matAround * size, matH = height + 2 * matAround * size;
+    // The rock is left open: the world map has one sheet of it for the whole continent
+    ctx.save();
+    ctx.globalCompositeOperation = "destination-out";
+    ctx.fill(wallPath);
+    ctx.restore();
 
     ctx.save();
     ctx.clip(wallPath);
-    ctx.fillStyle = wall;
-    ctx.fillRect(-width / 2, -height / 2, width, height);
-    for (const other of others) {
-        ctx.fillStyle = WALL[other].map;
-        ctx.fill(loopsPath(layerLoops((col, row) => cellLayers.wall(col, row) === other, matAround), matW, matH));
-    }
     const bushPath = new Path2D();
     for (let row = 0; row < rows; row++) {
         for (let col = 0; col < cols; col++) {
@@ -778,10 +772,6 @@ export function paintWorldZoneMap(
     ctx.restore();
 
     strokeLoopList(ctx, wallLoops, "#232930", Math.max(1.1, 1.45) / scale);
-
-    ctx.strokeStyle = wall;
-    ctx.lineWidth = 3 / scale;
-    ctx.strokeRect(-width / 2, -height / 2, width, height);
     ctx.restore();
 }
 

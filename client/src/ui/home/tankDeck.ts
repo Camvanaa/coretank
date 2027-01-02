@@ -1,4 +1,4 @@
-import { CORE_BY_ID, DEFAULT_TANK_LEVEL, xpToNext, type LoadoutWeapon } from "../../../../shared/src";
+import { CORE_BY_ID, DEFAULT_TANK_LEVEL, etchedElementOf, etchedLookCode, xpToNext, type LoadoutWeapon } from "../../../../shared/src";
 import { EXPEDITION } from "../../../../shared/src/catalog/expedition";
 import { account } from "../../account";
 import { safeWeaponAffinity } from "../../elements/catalog";
@@ -97,20 +97,27 @@ export class TankDeck {
     }
 
     private drawBarrels(weapons: readonly LoadoutWeapon[]): void {
-        const key = JSON.stringify([weapons.map((w) => [w.kind, w.rarity]), this.levelText.textContent]);
+        const key = JSON.stringify([weapons.map((w) => [w.kind, w.rarity, etchedLookCode(w.etched)]), this.levelText.textContent]);
         if (key === this.barrelKey) return;
         this.barrelKey = key;
-        const same = (a: LoadoutWeapon) => (b: LoadoutWeapon) => a.kind === b.kind && a.rarity === b.rarity;
+        const same = (a: LoadoutWeapon) => (b: LoadoutWeapon) =>
+            a.kind === b.kind && a.rarity === b.rarity && etchedLookCode(a.etched) === etchedLookCode(b.etched);
         const group = weapons.length > MAX_CELLS;
         this.barrels.replaceChildren(
             ...weapons
                 .filter((w, i) => !group || weapons.findIndex(same(w)) === i)
                 .map((w) => {
                     const count = weapons.filter(same(w)).length;
-                    const cell = createBarrelCell({ kind: w.kind, rarity: w.rarity, count: group ? count : 1, extraClass: "hm-barrel" });
-                    const aff = safeWeaponAffinity(w.kind);
+                    const cell = createBarrelCell({
+                        kind: w.kind,
+                        rarity: w.rarity,
+                        count: group ? count : 1,
+                        extraClass: "hm-barrel",
+                        etched: w.etched,
+                    });
+                    const element = w.etched ? etchedElementOf(etchedLookCode(w.etched)) : safeWeaponAffinity(w.kind).element;
                     const baseLabel = cell.getAttribute("aria-label")!;
-                    cell.title = aff.element ? `${baseLabel} · ${elementName(aff.element)}` : baseLabel;
+                    cell.title = element ? `${baseLabel} · ${elementName(element)}` : baseLabel;
                     return cell;
                 })
         );

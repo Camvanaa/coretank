@@ -97,7 +97,7 @@ class Traps extends Lob {
     protected land(shot: Mob,p: Point) {
         this.impact([p],this.spec.radius,shot.getShieldThreatBase()/catalog.damage[this.mob.rarity]);
         shot.sweep(false);
-        shot.armAfterExit(this.zone.targets.filter(t=>distance(at(t),p)<=Math.max(this.spec.radius,shot.physicsData.size+t.physicsData.size)));
+        shot.armAfterExit(this.mob.foes.filter(t=>distance(at(t),p)<=Math.max(this.spec.radius,shot.physicsData.size+t.physicsData.size)));
         shot.orders = undefined;
         shot.halt();
         shot.lasts(this.spec.lasts);
@@ -296,7 +296,7 @@ class Rays extends Move {
     public override get alongside() { return true; }
     public override ready() {
         const p = this.origin, range = this.mob.attackRange(rules.cluster.range);
-        this.tanks = this.zone.targets.filter(t=>this.mob.visible(t,range) && this.mob.clearPath(p,at(t)))
+        this.tanks = this.mob.foes.filter(t=>this.mob.visible(t,range) && this.mob.clearPath(p,at(t)))
             .sort((a,b)=>distance(p,at(a))-distance(p,at(b))).slice(0,this.epic ? 2 : 1);
         if (!this.tanks.length) return false;
         this.target = this.tanks[0];

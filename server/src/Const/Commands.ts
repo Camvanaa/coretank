@@ -63,6 +63,7 @@ import { getTankByName } from "./TankDefinitions";
 import {
     CASE_SUPER_RARITY,
     CHAPTERS,
+    type ChapterId,
     CORES,
     CORE_BY_ID,
     EFFECT_BY_ID,
@@ -252,7 +253,7 @@ export const commandDefinitions = {
     },
     admin_story: {
         id: CommandID.adminStory,
-        usage: "[zone] [steps]",
+        usage: "[chapter] [steps]",
         description: "Set the number of completed steps in one of your chapters without granting Alloy or XP",
         permissionLevel: AccessLevel.FullAccess,
         isCheat: false
@@ -862,20 +863,21 @@ export const commandCallbacks = {
         TeamEntity.setTeam(team, player);
     },
     admin_story: (client: Client, name: string, value = "") => {
-        const zone = EXPEDITION.enabled.find(id => id === name), done = Number(value);
-        const chapter = zone && CHAPTERS[zone];
-        if (!zone || !chapter || !/^\d+$/.test(value) || done > chapter.steps.length) {
-            return "Usage: admin_story [zone] [steps]";
+        const chapterId = Object.prototype.hasOwnProperty.call(CHAPTERS, name) ? name as ChapterId : undefined;
+        const done = Number(value);
+        const chapter = chapterId && CHAPTERS[chapterId];
+        if (!chapterId || !chapter || !/^\d+$/.test(value) || done > chapter.steps.length) {
+            return "Usage: admin_story [chapter] [steps]";
         }
         const arena = client.game.arena;
         if (!("setStorySteps" in arena)) return "Join an Expedition zone first";
         try {
-            if (!(arena as Fields).setStorySteps(client, zone, done)) return "Story unavailable";
+            if (!(arena as Fields).setStorySteps(client, chapterId, done)) return "Story unavailable";
         } catch (err) {
             console.warn("Setting story progress failed", err);
             return "Could not set story progress";
         }
-        return `${zone}: ${done} steps completed`;
+        return `${chapterId}: ${done} steps completed`;
     },
     admin_summon: (client: Client, entityArg: string, countArg?: string, xArg?: string, yArg?: string) => {
         const count = countArg ? parseInt(countArg) : 1;

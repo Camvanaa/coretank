@@ -1072,7 +1072,8 @@ function dealPerkSkillDamage(
     tank: TankBody,
     target: LivingEntity,
     rawBaseDamage: number,
-    tick: number
+    tick: number,
+    kind: "indirect" | "explosion" = "indirect",
 ): number {
     if (!isLiving(target) || rawBaseDamage <= 0) return 0;
     const atk = tank.effects.summary;
@@ -1084,6 +1085,7 @@ function dealPerkSkillDamage(
         attackerPhased: atk.isPhased,
         attackerShieldbreaker: atk.hasShieldbreaker,
         targetVulnerability: target.effects.summary.vulnerability,
+        extraVulnerability: target.programCurses?.bonus(kind),
         targetDefensePoints: target.getEffectiveDefensePoints(),
         targetForcefieldReduction: target.getForcefieldReduction(),
         targetPhased: target.effects.summary.isPhased,
@@ -1241,7 +1243,7 @@ function triggerRepulsePulse(tank: TankBody, state: SpiralTankState, tick: numbe
     withGuard(state, () => {
         for (let i = 0; i < targets.length; i++) {
             const target = targets[i];
-            dealPerkSkillDamage(tank, target, 20 * tank.skillDamage, tick);
+            dealPerkSkillDamage(tank, target, 20 * tank.skillDamage, tick, "explosion");
             if (isLiving(target)) {
                 knockbackOutward(x, y, angle, target, 30);
                 target.applyEffect("suppression", {
@@ -1554,7 +1556,7 @@ function createHooks(tank: TankBody, state: SpiralTankState): SpiralTankHooks {
                 const victims = livingInCircle(tank.game, vx, vy, 250, (u) => isEnemyTarget(tank, u));
                 withGuard(state, () => {
                     for (let i = 0; i < victims.length; i++) {
-                        dealPerkSkillDamage(tank, victims[i], 24 * tank.skillDamage, tick);
+                        dealPerkSkillDamage(tank, victims[i], 24 * tank.skillDamage, tick, "explosion");
                     }
                 });
                 healTankAndMates(tank, vx, vy, 320, 0.04, 0, 0);
@@ -1647,7 +1649,7 @@ function createHooks(tank: TankBody, state: SpiralTankState): SpiralTankHooks {
                 withGuard(state, () => {
                     for (let i = 0; i < targets.length; i++) {
                         const target = targets[i];
-                        dealPerkSkillDamage(tank, target, 28 * tank.skillDamage, tick);
+                        dealPerkSkillDamage(tank, target, 28 * tank.skillDamage, tick, "explosion");
                         if (isLiving(target)) {
                             target.applyEffect("slow", {
                                 amount: 0.25,

@@ -150,6 +150,7 @@ class CaseSplinter extends Ranged {
             );
             if (this.talents) child.applyTalents(this.talents);
             if (col) child.styleData.values.color = col;
+            this.program?.guideFragment?.(child);
         }
         const { x, y } = this.positionData.values;
         this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius: 48, color: CASE_BURST_COLORS.frostshard, durationMs: 170 });
@@ -239,6 +240,7 @@ export class FrostShardShot extends Ranged {
     protected inheritMeta(child: CaseSplinter) {
         if (this.talents) child.applyTalents(this.talents);
         if (this.definitionColor()) child.styleData.values.color = this.definitionColor()!;
+        this.program?.guideFragment?.(child);
     }
 
     private definitionColor() {
@@ -340,6 +342,8 @@ export class VoltPulseShot extends Ranged {
 // ============================================================================
 
 export class PyroCoreShot extends Ranged {
+    public override detonateInPlace() { this.detonate(this.game.tick); }
+
     public override nameData: NameGroup = new NameGroup(this);
     private readonly rules = this.barrelEntity.definition.bullet.pyrocore!;
     private detonated = false;
@@ -380,7 +384,10 @@ export class PyroCoreShot extends Ranged {
     }
 
     public override tick(tick: number) {
-        if (this.grounded) return;
+        if (this.grounded) {
+            if (this.hasProgramTick && this.program) this.program.onTick(tick);
+            return;
+        }
         super.tick(tick);
     }
 
@@ -400,7 +407,7 @@ export class PyroCoreShot extends Ranged {
         const { startRadius, durationSec, intervalSec, directShare } = this.rules;
         triggerDendroCoresInCircle(this.game, this, x, y, startRadius, tick, { element: "fire" });
         for (const u of livingInCircle(this.game, x, y, startRadius, (t) => this.target(t))) {
-            this.hit(u, directShare);
+            this.hit(u, directShare, "explosion");
         }
         this.game.emitVisualEvent({
             kind: VisualEventKind.ShellBurst,
@@ -418,7 +425,7 @@ export class PyroCoreShot extends Ranged {
 
         const total = Math.max(1, Math.ceil(durationSec * SERVER_TPS));
         const interval = Math.max(1, Math.round(intervalSec * SERVER_TPS));
-        if (!this.place("nuke", startRadius, total, "case", true)) {
+        if (!this.place("nuke", startRadius, total, "case")) {
             this.destroy(false);
             return;
         }
@@ -505,6 +512,11 @@ const hydroTrails = new WeakMap<GameServer, { open: Set<HydroTrail>; lastTick: n
 const hydroNext = new WeakMap<LivingEntity, number>();
 
 export class HydroJetShot extends Ranged {
+    public override detonateInPlace() {
+        this.splash(null);
+        this.destroy(false);
+    }
+
     private readonly rules = this.barrelEntity.definition.bullet.hydrojet!;
     private readonly pierced = new Set<LivingEntity>();
     private splashed = false;
@@ -619,7 +631,7 @@ export class HydroJetShot extends Ranged {
         if (this.game.arena.domeGrid?.at(x, y)?.kind === "gate" || this.game.arena.shortcutAt(x, y)) return;
         for (const u of livingInCircle(this.game, x, y, splashRadius, (t) => this.target(t))) {
             if (u === skip && !alive(u)) continue;
-            const struck = this.hit(u, splashShare);
+            const struck = this.hit(u, splashShare, "explosion");
             if (struck) this.applyElemVuln(u);
         }
         this.game.emitVisualEvent({ kind: VisualEventKind.ShellBurst, x, y, radius: splashRadius, color: CASE_BURST_COLORS.hydrojet, durationMs: 220 });
@@ -890,7 +902,10 @@ export class BriarNeedleShot extends Ranged {
     }
 
     public override tick(tick: number) {
-        if (this.grounded) return;
+        if (this.grounded) {
+            if (this.hasProgramTick && this.program) this.program.onTick(tick);
+            return;
+        }
         super.tick(tick);
     }
 
@@ -923,7 +938,7 @@ export class BriarNeedleShot extends Ranged {
         const { attackRadius, durationSec, intervalSec } = this.rules;
         const total = Math.max(1, Math.ceil(durationSec * SERVER_TPS));
         const interval = Math.max(1, Math.round(intervalSec * SERVER_TPS));
-        if (!this.place("vine", attackRadius, total, "case", true)) {
+        if (!this.place("vine", attackRadius, total, "case")) {
             this.destroy(false);
             return;
         }

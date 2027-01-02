@@ -4,6 +4,7 @@ import {
     SERVER_TPS,
     WEAPON_BY_ID,
     atRarity,
+    barrelCircuitShape,
     computeWeaponStats,
     plateInterceptDamage,
     type Rarity,
@@ -36,7 +37,7 @@ export function weaponStatsForDef(
     }
 }
 
-type LineKey = "fp" | "heal" | "thrust" | "dps" | "shot" | "poison" | "freeze" | "burn" | "gun" | "count" | "refill" | "rate" | "range"
+type LineKey = "fp" | "heal" | "thrust" | "dps" | "shot" | "pen" | "poison" | "freeze" | "burn" | "gun" | "count" | "refill" | "rate" | "range"
     | "ram" | "plate" | "arc" | "rest" | "detail";
 
 export interface WeaponLine {
@@ -63,27 +64,27 @@ const RULES = new Set(["bounce.times", "bounce.damage", "hook.hold", "volley.spr
     "wind.width", "wind.ticks", "wind.speed", "wind.range", "wind.slow", "wind.push", "capacitor.radius", "capacitor.cells",
     "capacitor.interval", "capacitor.selfSec", "capacitor.restSec", "rail.idle", "rail.cruise", "rail.dash", "wire.gap", "wire.spread",
     "wire.open", "wire.share", "intercept.ticks", "torpedo.start", "torpedo.full", "torpedo.radius", "torpedo.splash",
-    "anchor.radius", "anchor.duration", "anchor.wireSlow", "anchor.slowSec", "mine.arm", "mine.duration", "mine.radius", "mine.limit",
+    "anchor.radius", "anchor.duration", "anchor.wireSlow", "anchor.slowSec", "mine.arm", "mine.duration", "mine.radius",
     "drill.radius", "drill.delaySec", "disc.boost", "disc.intervalSec", "breaker.stacks", "breaker.duration", "breaker.dp", "breaker.tankDp", "breaker.hardness",
     "fog.radius", "fog.ticks", "fog.freeze", "fog.sight", "fog.interval",
     "crucible.chargeSec", "crucible.minSec", "crucible.power", "crucible.duration", "crucible.burn",
-    "split.minRange", "split.blunt", "split.travel", "split.limit", "slab.delaySec", "slab.duration", "slab.health", "slab.limit",
+    "split.minRange", "split.blunt", "split.travel", "split.limit", "slab.delaySec", "slab.duration", "slab.health",
     "slag.width", "slag.duration", "slag.intervalSec", "slag.damage", "cinder.duration", "cinder.radius", "cinder.damage", "cinder.limit",
     "heat.start", "heat.peak", "heat.rampSec", "heat.fireSec", "heat.lockSec", "heat.coolSec",
     "recast.halfArcDeg", "recast.reach", "recast.limit", "recast.bonus", "recast.lockSec",
     "tide.minRange", "tide.radius", "tide.surge", "tide.slow", "tide.slowSec",
-    "briar.direct", "briar.radius", "briar.duration", "briar.pulse", "briar.burst", "briar.thorns", "briar.thornRange", "briar.thornLimit", "briar.limit",
+    "briar.direct", "briar.radius", "briar.duration", "briar.pulse", "briar.burst", "briar.thorns", "briar.thornRange", "briar.thornLimit",
     "fulmin.charges", "fulmin.jumps", "fulmin.arcReach", "fulmin.arcShare", "fulmin.overcharge", "fulmin.overJumps", "fulmin.blastRadius",
     "rime.minRange", "rime.hoverSec", "rime.tickSec", "rime.grindRadius", "rime.freeze", "rime.slow", "rime.slowSec",
-    "flare.auraRadius", "flare.auraShare", "flare.delaySec", "flare.innerRadius", "flare.outerRadius", "flare.novaShare", "flare.ringBonus", "flare.limit",
-    "acid.minRange", "acid.radius", "acid.direct", "acid.duration", "acid.intervalSec", "acid.pool", "acid.vuln", "acid.limit",
+    "flare.auraRadius", "flare.auraShare", "flare.delaySec", "flare.innerRadius", "flare.outerRadius", "flare.novaShare", "flare.ringBonus",
+    "acid.minRange", "acid.radius", "acid.direct", "acid.duration", "acid.intervalSec", "acid.pool", "acid.vuln",
     "leaf.span", "leaf.sliceIntervalSec", "leaf.sliceShare", "leaf.maxSlices", "leaf.guard",
-    "pheromone.duration", "pheromone.limit", "pheromone.vuln", "pheromone.tankVuln",
-    "brood.minRange", "brood.direct", "brood.hatchSec", "brood.spawn", "brood.limit", "brood.antLifeSec", "brood.sight", "brood.biteShare", "brood.maxBites",
-    "sundial.minRange", "sundial.direct", "sundial.radius", "sundial.sweepSec", "sundial.sweep", "sundial.limit",
+    "pheromone.duration", "pheromone.vuln", "pheromone.tankVuln",
+    "brood.minRange", "brood.direct", "brood.hatchSec", "brood.spawn", "brood.antLifeSec", "brood.sight", "brood.biteShare", "brood.maxBites",
+    "sundial.minRange", "sundial.direct", "sundial.radius", "sundial.sweepSec", "sundial.sweep",
     "bandage.linkRadius", "bandage.breakRange", "bandage.duration", "bandage.share", "bandage.maxTargets",
     "scarab.direct", "scarab.fuseSec", "scarab.blastRadius", "scarab.burst", "scarab.hops", "scarab.hopRange", "scarab.hopShare",
-    "hourglass.windowSec", "hourglass.replay", "hourglass.cap", "hourglass.limit",
+    "hourglass.windowSec", "hourglass.replay", "hourglass.cap",
     "frostshard.shards", "frostshard.shardShare", "frostshard.subShards", "frostshard.subShare", "frostshard.freeze", "frostshard.frostbiteSec", "frostshard.slow",
     "voltpulse.zapRadius", "voltpulse.zapIntervalSec", "voltpulse.zapShare", "voltpulse.maxTargets",
     "pyrocore.startRadius", "pyrocore.maxRadius", "pyrocore.durationSec", "pyrocore.intervalSec", "pyrocore.tickShare", "pyrocore.rampPerTick", "pyrocore.maxRamp",
@@ -101,11 +102,23 @@ function ruleValue(field: TuneField, def: WeaponDef, rarity: Rarity): string {
 export function weaponText(def: WeaponDef, rarity: Rarity): string {
     def = atRarity(def, rarity);
     const fixed: Record<string, number | undefined> = { barrels: def.rarities[rarity].barrels.length, autoTargetHalfArcDeg: def.autoTargetHalfArcDeg,
-        "anchor.limit": def.anchor?.limit, "torpedo.reference": def.torpedo?.reference, "split.count": def.split?.count };
+        "torpedo.reference": def.torpedo?.reference, "split.count": def.split?.count };
     return localizeText(def.description).replace(/\{([\w.]+)\}/g, (token, key: string) => {
         const field = tuneField(key), value = field ? shownValue(field, def, rarity) : fixed[key];
         return value === undefined ? token : exact(value);
     });
+}
+
+/** Its first clauses, as many as fit on two lines of a tip, and never less than one. */
+export function weaponBrief(def: WeaponDef, rarity: Rarity): string {
+    const clauses = weaponText(def, rarity).match(/.+?(?:[。；]|[.;](?=\s|$)|$)\s*/g) ?? [];
+    const width = (text: string) => text.replace(/[^\x00-\xff]/g, "xx").length;
+    let brief = clauses[0] ?? "";
+    for (const next of clauses.slice(1)) {
+        if (width(brief + next) > 84) break;
+        brief += next;
+    }
+    return brief.trim().replace(/；$/, "。").replace(/;$/, ".");
 }
 
 /** What a Repair Beam restores: health per second, or a share of the maximum health. */
@@ -156,13 +169,13 @@ export function weaponLines(def: WeaponDef, stats: WeaponComputedStats): WeaponL
         if (drone) {
             add("count", t("hangar.statDroneCount"), String(stats.droneCount), RATE);
             add("refill", t("hangar.statRefill"), seconds(reload), RATE);
-            add("detail", t("hangar.statLife"), amount((stats.penetration ?? 0) * (def.beast?.hide ?? 1)));
+            add("pen", t("hangar.statLife"), amount((stats.penetration ?? 0) * (def.beast?.hide ?? 1)), ICE);
         } else {
             if (!def.blades) {
                 add("rate", t("hangar.statFireRate"), shots(stats.totalFireRatePerSec ?? 0), RATE);
                 add("detail", t("hangar.statReload"), seconds(reload));
             }
-            add("detail", t("hangar.statPenetration"), amount(stats.penetration ?? 0));
+            add("pen", t("hangar.statPenetration"), amount(stats.penetration ?? 0), ICE);
         }
         if (def.kind !== "thruster" && !def.beast && !def.intercept) add("detail", t("hangar.statHits"), t("hangar.statTimes", { count: stats.hits }));
         if (def.autoTargetRange) add("range", t("hangar.statAutoRange"), exact(def.autoTargetRange));
@@ -181,6 +194,20 @@ export function weaponLines(def: WeaponDef, stats: WeaponComputedStats): WeaponL
         add("detail", t("hangar.statFootprint"), `${stats.footprint}°`);
     }
     return lines;
+}
+
+/** The few numbers of a tip: its price, what one shot does, how much that shot can take and how often it comes. */
+export function tipLines(def: WeaponDef, stats: WeaponComputedStats): WeaponLine[] {
+    const lines = weaponLines(def, stats);
+    // Fire and bites have no damage per shot among the lines, and the shot of a Factory comes from its minions
+    if (def.flame || def.beast) lines.push({ key: "shot", label: t(def.beast ? "hangar.statHit" : "hangar.statDamage"), value: amount(stats.shotDamage), color: DAMAGE });
+    const keys: LineKey[] = ["fp", "ram", "plate", "arc", "rest", "heal", "thrust"];
+    if (!def.plate) keys.push(def.id === "factory" ? "gun" : "shot");
+    // What strikes at once has nothing that could be worn down
+    if (!def.beam && def.kind !== "thruster" && barrelCircuitShape(def.id) !== "instant") keys.push("pen");
+    keys.push("poison", "freeze", "burn", "count", "refill");
+    if (!def.beam && def.kind !== "thruster") keys.push("rate");
+    return keys.flatMap((key) => lines.find((line) => line.key === key) ?? []);
 }
 
 /** The two or three numbers that say the most about it. */

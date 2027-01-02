@@ -1,13 +1,15 @@
 import type { ZoneId } from "../layeredMap";
-import type { BossKind } from "./expedition";
+import type { BossKind, Species } from "./expedition";
 import type { LocalizedText } from "./i18n";
 import type { Rarity } from "./weapons";
 
 /**
- * The story and the text points (docs/plan/29-story.md): one chapter for each region but the Colosseum, and in every region a
- * few old objects that tell something when a tank comes close.
+ * The story and the text points (docs/plan/29-story.md): one chapter for each co-op region plus a cross-region Boss
+ * chapter before the First Forge, and in every surface region a few old objects that tell something when a tank comes close.
  */
 export type TextLook = "stone" | "wreck" | "mast";
+export const BOSS_CHAPTER_ID = "guards" as const;
+export type ChapterId = ZoneId | typeof BOSS_CHAPTER_ID;
 
 export interface TextPoint {
     /** Its cell. The object does not stand in anybody's way. */
@@ -31,11 +33,20 @@ export interface StepGoal {
     /** Any of these texts (numbered from 1), including earlier readings. */
     readonly read?: number | readonly number[];
     /** Mobs of the region from this rarity on, counted since the step began. */
-    readonly kills?: { readonly count: number; readonly from: Rarity };
+    readonly kills?: {
+        readonly count: number;
+        readonly from: Rarity;
+        /** When set, only kills of these species count. */
+        readonly kinds?: readonly Species[];
+        /** When set, only kills spawned or destroyed inside the spawn area of any of these cells count. */
+        readonly in?: readonly (readonly [col: number, row: number])[];
+    };
     /** Any checkpoint of the region but its entrance. */
     readonly checkpoint?: true;
     /** One of these Bosses with a share in its loot, now or at any time before. */
     readonly boss?: readonly BossKind[];
+    /** Distinct outer-ring regions (from REGION_BOSSES) whose Boss has been beaten, in any order. */
+    readonly bosses?: number;
 }
 
 export interface StoryStep extends StepGoal {
@@ -53,14 +64,78 @@ export interface StoryStep extends StepGoal {
 export interface Chapter {
     readonly number: number;
     readonly title: LocalizedText;
-    /** Count chapters up to the Boss, or through the Boss when complete is set. */
-    readonly after?: { readonly of: readonly ZoneId[]; readonly count: number; readonly complete?: true };
-    /** The last step is the Boss of the region. */
+    /** Count chapters up to the fourth step, or all steps when complete is set. */
+    readonly after?: { readonly of: readonly ChapterId[]; readonly count: number; readonly complete?: true };
     readonly steps: readonly StoryStep[];
 }
 
-/** By region, in the order of the story. */
-export const CHAPTERS: Readonly<Partial<Record<ZoneId, Chapter>>> = {
+export interface RegionBossTarget {
+    readonly zone: ZoneId;
+    readonly kinds: readonly BossKind[];
+    /** Shown when this region's Boss is defeated during Chapter 7. */
+    readonly end: LocalizedText;
+}
+
+/** The six outer-ring regional Boss targets required by Chapter 7 (in any order). */
+export const REGION_BOSSES: readonly RegionBossTarget[] = [
+    {
+        zone: "fields",
+        kinds: ["guardian"],
+        end: {
+            zh: "守卫停机了。它核心里压着同一份封锁令，签发日期早得没有记录。外环各处守的都是这道令。",
+            en: "The Guardian has stopped. In its core lies the same order to close the road, older than any record. Every line around the Ring runs on it.",
+        },
+    },
+    {
+        zone: "wastes",
+        kinds: ["summoner"],
+        end: {
+            zh: "召唤者的方块墙散了。它到最后都在把外围的坦克往东推，像在把什么东西挡在火山口外面。",
+            en: "The Summoner's wall of squares has fallen apart. To the end it pushed every tank back east, as if to keep something away from the crater.",
+        },
+    },
+    {
+        zone: "ruins",
+        kinds: ["defender"],
+        end: {
+            zh: "防御者的三座炮塔熄火了。它弹舱里塞满过载弹药，按当年的戒严令，任何车体都不准带炮管离场。",
+            en: "The Defender's three turrets are silent. Its magazine is full of overloaded shells. Under martial law, no tank was to leave here with a barrel.",
+        },
+    },
+    {
+        zone: "stormheights",
+        kinds: ["herald"],
+        end: {
+            zh: "传令者倒下了，高地的杂音停了下来。那句禁令已经播了太久，连发报的要塞自己都再没回过信。",
+            en: "The Herald is down. The static on the high ground has stopped. The order ran for so long that even the Citadel that sent it had stopped answering.",
+        },
+    },
+    {
+        zone: "frozensea",
+        kinds: ["icebreaker"],
+        end: {
+            zh: "破冰巨舰沉进冰渠。它挡住出逃的船队，也挡住北岸所有的路，和另外四位守将执行同一道死命令。",
+            en: "The Icebreaker sinks into the channel. It stopped the fleeing fleet and closed every road on the north shore. It had the same standing order as the other four guards.",
+        },
+    },
+    {
+        zone: "citadel",
+        kinds: ["fallenOverlord", "fallenBooster"],
+        end: {
+            zh: "王座上的堕落指挥官熄火了。它到最后一刻仍在重播封锁指令，核心里还压着一段没发出的录音。",
+            en: "The fallen commander at the throne has stopped. To the last moment it kept broadcasting the lockdown, holding one unsent recording inside its core.",
+        },
+    },
+];
+
+/** Played once all six regional Bosses are down, unlocking the north gate to the First Forge. */
+export const BOSS_CHAPTER_FINALE: LocalizedText = {
+    zh: "冠塔放出霸主末段录音：禁令没错，原炉裂开后专吸高纯度坦克当燃料，旧军靠近就会被吸进去。你是冷灯新铸的，没接过令，从冠塔北口进去关掉它。",
+    en: "The Overlord's last recording plays from Crown Tower: the order was right. Since it cracked, the First Forge pulls the purest tanks in for fuel, and the old army would be drawn straight in. Cast by a cold lamp, you never took the order. Go through the north gate and shut it down.",
+};
+
+/** By chapter, in the order of the story. */
+export const CHAPTERS: Readonly<Partial<Record<ChapterId, Chapter>>> = {
     fields: {
         number: 1,
         title: { zh: "冷灯出炉", en: "A Cold Lamp" },
@@ -81,12 +156,12 @@ export const CHAPTERS: Readonly<Partial<Record<ZoneId, Chapter>>> = {
                 task: { zh: "找到旧沙道的断桅", en: "Find the broken mast on the old sand road" },
                 start: { zh: "东侧旧路塌在沙里，断桅还在断续发报，只剩四个字：不许靠近。风从北口灌进来，顺着外环可以去荒漠和其他区域。",
                     en: "The old road in the east lies under the sand, but its broken mast is still sending: do not approach. The wind comes in from the north, where the outer ring leads to the Wastes and beyond." } },
-            { boss: ["guardian"], alloy: 40, xp: 5000, points: 2,
-                task: { zh: "击毁守卫", en: "Destroy the Guardian" },
-                start: { zh: "守卫守着南面石地，不让任何车体南下或成型。它按旧命令开火，不会让路。等配装齐了，和队友一起打停它。",
-                    en: "The Guardian holds the stone field in the south and lets nobody through. It fires on old orders and will not give way. Come back with a full loadout and a squad." },
-                end: { zh: "守卫停机了。它核心里压着同一份封锁令，签发日期早得没有记录。外环还有五处类似的防线。",
-                    en: "The Guardian has stopped. In its core lies the same order to close the road, older than any record. There are five more lines like this around the Ring." } },
+            { read: 10, kills: { count: 3, from: 6, kinds: ["harvester"] }, alloy: 40, xp: 5000, points: 2,
+                task: { zh: "查古牧场残骸，击毁究极收割机", en: "Old Pasture wreck & Ultra Harvesters" },
+                start: { zh: "北边古牧场还留着末令前的究极收割机，正面刀盘能挡子弹。等配装齐了，和队友去打掉三台，顺便查一查那台旧残骸。",
+                    en: "Ultra Harvesters from before the Last Order still cut across the Old Pasture in the north, blades blocking shots from the front. Bring a full loadout, destroy three, and inspect the burnt wreck there." },
+                end: { zh: "这批旧收割机的浇铸日期早于末令，金属密度比外头高三倍。南面石地的守卫还在按旧令封路，但北口和外环其余五区都能过去。",
+                    en: "These harvesters were cast before the Last Order, with metal three times as dense as the rest. The Guardian still holds the southern stone field, but the north gap leads out to the other five regions." } },
         ],
     },
     wastes: {
@@ -110,10 +185,12 @@ export const CHAPTERS: Readonly<Partial<Record<ZoneId, Chapter>>> = {
                 task: { zh: "击毁史诗及以上的怪物", en: "Destroy Epic or rarer mobs" },
                 start: { zh: "越往东，怪的纯度越高。它们不往外走，只拦往西开的车。去蚁狮坑或孢子林，打掉六只史诗以上的怪。",
                     en: "The further east, the purer the metal of the mobs. They never leave; they only stop tanks heading west. Destroy six, Epic or rarer, in the Antlion Pit or the Spore Wood." } },
-            { boss: ["summoner"], alloy: 40, xp: 5000, points: 2,
-                task: { zh: "击毁召唤者", en: "Destroy the Summoner" },
-                end: { zh: "召唤者的方块墙散了。它到最后都在把外围的坦克往东推，像在把什么东西挡在火山口外面。",
-                    en: "The Summoner's wall of squares has fallen apart. To the end it pushed every tank back east, as if to keep something away from the crater." } },
+            { read: 9, kills: { count: 6, from: 6, kinds: ["antlion"] }, alloy: 40, xp: 5000, points: 2,
+                task: { zh: "查流沙窟石碑，击毁究极蚁狮", en: "Sunken Sands stone & Ultra Antlions" },
+                start: { zh: "东南边的流沙窟塌出了底，几只究极蚁狮盘在沙漏里，大颚合拢时打不伤。清掉六只，去坑底读出露在沙里的旧石碑。",
+                    en: "Sunken Sands in the southeast has caved in, and Ultra Antlions hold the funnels, immune whenever their jaws shut. Destroy six of them and read the stone exposed at the bottom." },
+                end: { zh: "沙海下面原本是原炉的冷却槽，炉裂以后水全烧干，细灰一直在往火山口里陷。召唤者仍在东端封路，先记下这里的线索。",
+                    en: "A cooling basin lay under this desert once. Since the crack, the water has boiled off and fine ash sinks back toward the crater. The Summoner still holds the east road." } },
         ],
     },
     ruins: {
@@ -137,10 +214,12 @@ export const CHAPTERS: Readonly<Partial<Record<ZoneId, Chapter>>> = {
                 task: { zh: "击毁史诗及以上的怪物", en: "Destroy Epic or rarer mobs" },
                 start: { zh: "流浪坦克拿的都是工厂旧库存。它们没收到撤编指令，把所有靠近装配线的车体都当成拆解目标。",
                     en: "The Rogue Tanks carry old stock from the factory. Nobody ever told them to stand down, and to them every tank near the line is there to be taken apart." } },
-            { boss: ["defender"], alloy: 40, xp: 5000, points: 2,
-                task: { zh: "击毁防御者", en: "Destroy the Defender" },
-                end: { zh: "防御者的三座炮塔熄火了。它弹舱里塞满过载弹药，按当年的戒严令，任何车体都不准带炮管离场。",
-                    en: "The Defender's three turrets are silent. Its magazine is full of overloaded shells. Under martial law, no tank was to leave here with a barrel." } },
+            { read: 9, kills: { count: 10, from: 6, in: [[42, 155]] }, alloy: 40, xp: 5000, points: 2,
+                task: { zh: "查圣所发报机，清理究极守军", en: "Sanctum radio & Ultra guards" },
+                start: { zh: "西南圣所里还封着一台备用发报机，外头堆满了究极电塔和旧守军。打进圣所清掉十只究极怪，读出废墟和要塞最后的对答。",
+                    en: "A spare transmitter is still sealed inside the Sanctum in the southwest behind Ultra Pylons and old guards. Break in, destroy ten Ultra mobs there, and read the last messages sent to the Citadel." },
+                end: { zh: "废墟问要塞为何全军超限，要塞只回了两个字：封炉，此后便没了回音。守备塔防御者仍守在东南，这片军械区早已停摆。",
+                    en: "The Ruins asked why the army went into overload. The Citadel answered with two words: seal it. Nothing came after that. The Defender still holds the southeast, while the armoury stays silent." } },
         ],
     },
     stormheights: {
@@ -164,10 +243,12 @@ export const CHAPTERS: Readonly<Partial<Record<ZoneId, Chapter>>> = {
                 task: { zh: "击毁史诗及以上的怪物", en: "Destroy Epic or rarer mobs" },
                 end: { zh: "干扰塔把附近所有自动瞄准都锁死了。传令者把整片铜林接成回路，只为让那句禁令不断电。",
                     en: "The Jammers have cut out all auto aim nearby. The Herald wired the whole Copper Field into one circuit to keep that one order on the air." } },
-            { boss: ["herald"], alloy: 40, xp: 5000, points: 2,
-                task: { zh: "击毁传令者", en: "Destroy the Herald" },
-                end: { zh: "传令者倒下了，高地的杂音停了下来。那句禁令已经播了太久，连发报的要塞自己都再没回过信。",
-                    en: "The Herald is down. The static on the high ground has stopped. The order ran for so long that even the Citadel that sent it had stopped answering." } },
+            { read: 9, kills: { count: 5, from: 6, in: [[23, 111]] }, alloy: 40, xp: 5000, points: 2,
+                task: { zh: "查静默室铜盘，清理究极单位", en: "Dead Room disc & Ultra mobs" },
+                start: { zh: "广播主桅正下方有间听不见电波的静默室，里头全是高硬度的究极雷谷单位。在静默室打掉五只究极怪，查一查原始铜盘。",
+                    en: "Right beneath the main mast lies the Dead Room, packed with armored Ultra storm units where no signal reaches. Destroy five Ultra mobs inside and inspect the original copper disc." },
+                end: { zh: "原始铜盘表面烧出了五道裂纹，发报源始终指向要塞王座。传令者还在山顶给主桅供电，禁令的真正缘由得去要塞里找。",
+                    en: "Five cracks are burnt across the original copper disc, and its source still points to the throne of the Citadel. The Herald keeps the mast powered on the peak; the reason behind the order lies in the Citadel." } },
         ],
     },
     frozensea: {
@@ -191,10 +272,12 @@ export const CHAPTERS: Readonly<Partial<Record<ZoneId, Chapter>>> = {
                 task: { zh: "击毁史诗及以上的怪物", en: "Destroy Epic or rarer mobs" },
                 end: { zh: "冻港里的船头全指着东北外海。最后一份航海日志只留了一行：雾散了十分钟，海对岸有一点稳稳的光。",
                     en: "Every bow in the Frozen Dock points northeast, out to sea. One line remains in the last ship's log: the fog lifted for ten minutes. A steady light on the far shore." } },
-            { boss: ["icebreaker"], alloy: 40, xp: 5000, points: 2,
-                task: { zh: "击毁破冰巨舰", en: "Destroy the Icebreaker" },
-                end: { zh: "破冰巨舰沉进冰渠。它挡住出逃的船队，也挡住北岸所有的路，和另外四位守将执行同一道死命令。",
-                    en: "The Icebreaker sinks into the channel. It stopped the fleeing fleet and closed every road on the north shore. It had the same standing order as the other four guards." } },
+            { read: 9, kills: { count: 2, from: 6, kinds: ["hullcracker"] }, alloy: 40, xp: 5000, points: 2,
+                task: { zh: "查海端望台侦察艇，击毁究极破舰钳", en: "Sea's End boat & Ultra Hullcrackers" },
+                start: { zh: "最北端的海端望台冻着最后一艘侦察艇，重型究极破舰钳守在冰架上。打掉两只究极破舰钳，驶到北端查看艇尾刻下的字。",
+                    en: "The last scout boat lies frozen at Sea's End to the far north, guarded by heavy Ultra Hullcrackers. Destroy two of them and check the words cut into the stern at the northern tip." },
+                end: { zh: "艇尾只刻了八个字：对岸有光，非本环灯。破冰巨舰仍在主航道巡逻，当年没能北行的车队全冻在了这片浮冰里。",
+                    en: "Eight words are cut into the stern: a light on the far shore, no lamp of this Ring. The Icebreaker still patrols the main channel where the fleeing fleet froze in the ice." } },
         ],
     },
     citadel: {
@@ -218,16 +301,40 @@ export const CHAPTERS: Readonly<Partial<Record<ZoneId, Chapter>>> = {
                 task: { zh: "击毁史诗及以上的怪物", en: "Destroy Epic or rarer mobs" },
                 start: { zh: "越靠近王座，堕落坦克越多，它们都是那次点名里的车。打掉六只史诗以上的怪，打开去中央的路。",
                     en: "The closer to the throne, the more Fallen Tanks: all of them answered that roll call. Destroy six mobs, Epic or rarer, and open the way to the middle." } },
-            { boss: ["fallenOverlord", "fallenBooster"], alloy: 40, xp: 5000, points: 2,
-                task: { zh: "击毁堕落霸主或堕落推进者", en: "Destroy the Fallen Overlord or the Fallen Booster" },
-                end: { zh: "堕落霸主熄火前放出末段录音：禁令没错。原炉裂开后专吸高纯度坦克回炉当燃料。你一路变强，也正是它要的燃料。旧军全都锁死在末令里，靠近就会被吸进去。你是冷灯新铸的，没接过令。",
-                    en: "The last recording from the throne: the order was right. Since it cracked, the First Forge draws the purest tanks back in and burns them, and you have been growing purer all the way. The old army is bound by the order and would be pulled in. You were cast by a cold lamp and never took it." } },
+            { read: 9, kills: { count: 4, from: 6, in: [[59, 8]] }, alloy: 40, xp: 5000, points: 2,
+                task: { zh: "查晶心刻字，清理究极守卫", en: "Crystal Heart stone & Ultra guards" },
+                start: { zh: "西北晶心留着霸主最后刻下的记录，镜面和棱镜把整间晶室封成了折射场。在晶心打掉四只究极怪，读出晶壁上的三行字。",
+                    en: "The Overlord's last carved lines sit in the Crystal Heart to the northwest, turned into a field of reflected beams by Mirrors and Prisms. Destroy four Ultra mobs inside and read the three lines on the crystal." },
+                end: { zh: "霸主刻字写明：火力加了几倍，裂缝也没合上，原炉每吞一辆车就烧得更旺。六区线索已经拼齐，下一步得打通六位守将的封锁。",
+                    en: "The Overlord's carving is plain: multiplied firepower never closed the crack, and every tank the First Forge swallows makes it burn brighter. With all six regions surveyed, only the six Bosses still bar the way." } },
+        ],
+    },
+    guards: {
+        number: 7,
+        title: { zh: "击败各区 Boss", en: "Defeat the Zone Bosses" },
+        after: { of: ["fields", "wastes", "ruins", "stormheights", "frozensea", "citadel"], count: 6, complete: true },
+        steps: [
+            { bosses: 1, alloy: 40, xp: 5000,
+                task: { zh: "击败 1 位区域 Boss", en: "Defeat 1 regional Boss" },
+                start: { zh: "六区线索已经齐了，通往原炉的北桥仍被六道防线锁死。按任意顺序击败六区的区域 Boss，此前打过的战绩照旧算数。",
+                    en: "All six regions have been surveyed, but the north bridge to the First Forge remains sealed behind six lines of defense. Defeat all six regional Bosses in any order; earlier kills still count." } },
+            { bosses: 2, alloy: 40, xp: 5000,
+                task: { zh: "击败 2 位不同区域的 Boss", en: "Defeat 2 different regional Bosses" } },
+            { bosses: 3, alloy: 40, xp: 5000,
+                task: { zh: "击败 3 位不同区域的 Boss", en: "Defeat 3 different regional Bosses" } },
+            { bosses: 4, alloy: 40, xp: 5000,
+                task: { zh: "击败 4 位不同区域的 Boss", en: "Defeat 4 different regional Bosses" } },
+            { bosses: 5, alloy: 40, xp: 5000,
+                task: { zh: "击败 5 位不同区域的 Boss", en: "Defeat 5 different regional Bosses" } },
+            { bosses: 6, alloy: 40, xp: 5000,
+                task: { zh: "击败全部 6 位区域 Boss", en: "Defeat all 6 regional Bosses" },
+                end: BOSS_CHAPTER_FINALE },
         ],
     },
     firstforge: {
-        number: 7,
+        number: 8,
         title: { zh: "合炉与远光", en: "The Forge Closes, a Light in the Distance" },
-        after: { of: ["fields", "wastes", "ruins", "stormheights", "frozensea", "citadel"], count: 6, complete: true },
+        after: { of: [BOSS_CHAPTER_ID], count: 1, complete: true },
         steps: [
             { reach: [[47, 81]], alloy: 20, xp: 3000,
                 task: { zh: "抵达炉门", en: "Reach the Forge Gate" },

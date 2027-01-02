@@ -46,7 +46,7 @@ class Lightning extends Move {
     protected override run(age: number) {
         const { gap,radius,hit } = rules.rodder, point = this.points[age/gap];
         if (point && this.mob.clearPath(this.origin,point)) {
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 if (distance(point,at(tank))<=radius && this.hit(tank,hit,point)) continue;
                 if (!age && this.arc && alive(this.arc.other) && !this.arc.other.jammed && inside(this.arc.lane,at(tank)) &&
                     this.mob.clearPath(this.origin,at(this.arc.other))) this.hit(tank,hit/2);
@@ -97,7 +97,7 @@ function blowWind(zone: Fields, mob: Mob, sectors: Mark[], spec: Wind) {
         const angle = toward(p,q), found = sectors.find(s=>Math.cos(angle-s.positionData.angle)>=limit);
         if (found && mob.clearPath(p,q)) return found.positionData.angle;
     };
-    for (const tank of zone.targets) {
+    for (const tank of mob.foes) {
         if (tank.isPhased() || !alive(tank)) continue;
         const a = direction(tank);
         if (a!==undefined) zone.push(tank,{x:Math.cos(a)*force,y:Math.sin(a)*force});
@@ -199,7 +199,7 @@ class Cyclone extends SuperSkill {
 class Discharge extends Move {
     private get radius() { return this.reachFor(rules.capacitor.radius); }
     private duration = Math.max(rules.capacitor.warn,Math.floor((this.radius-
-        Math.min(...this.zone.targets.map(t=>distance(this.origin,at(t)))))/rules.dodgeSpeed)+1);
+        Math.min(...this.mob.foes.map(t=>distance(this.origin,at(t)))))/rules.dodgeSpeed)+1);
     public override get warn() { return this.duration; }
     protected override begin() { this.circle(this.origin,this.radius); }
     protected override strike() {
@@ -211,7 +211,7 @@ class Discharge extends Move {
     }
     protected override run(age: number) {
         const { lasts,every,residual } = rules.capacitor;
-        if (age && !(age%every)) this.impact([this.origin],this.radius,residual);
+        if (age && !(age%every)) this.impact([this.origin],this.radius,residual,undefined,false);
         return age<lasts;
     }
     protected override end() { (this.mob as Capacitor).drain(); }
@@ -228,7 +228,7 @@ class TripleDischarge extends SuperSkill {
     protected override run(age: number) {
         const { width,gap,hit } = this.spec, radii = this.spec.radii.map(r=>this.reachFor(r)), radius = radii[age/gap];
         if (radius) {
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 if (Math.abs(distance(this.origin,at(tank))-radius)<=width/2) this.hit(tank,hit);
             }
             if (hasActiveDendroCores(this.zone.game)) {
@@ -315,7 +315,8 @@ class Pulse {
     }
     private update = (tank: LivingEntity,sheltered: boolean) => {
         const tick = this.zone.game.tick, p = this.mob.positionData.values, q = tank.positionData.values, d = distance(p,q);
-        if (sheltered || tick>=this.until || !alive(tank) || d>this.radius || tank.isPhased() || !this.mob.clearPath(p,q)) {
+        if (sheltered || tick>=this.until || !alive(tank) || d>this.radius || tank.isPhased() ||
+            (this.mob.allegiance && !this.mob.allegiance.hostile(tank)) || !this.mob.clearPath(p,q)) {
             tank._effects?.leaveField(this.effect,this.key,tick);
             return Infinity;
         }
@@ -325,7 +326,7 @@ class Pulse {
     public step(age: number) {
         const { width,lasts,hit } = this.spec, radius = this.radius, p = at(this.mob);
         if (age>=lasts) return false;
-        for (const tank of this.zone.targets.slice()) {
+        for (const tank of this.mob.foes.slice()) {
             const d = this.update(tank,false);
             if (this.charged && d<=radius && d>=radius-width && age%rules.jammer.every===0) this.mob.blow(tank,hit*catalog.damage[this.mob.rarity],p);
         }
@@ -333,7 +334,7 @@ class Pulse {
     }
     public clear() {
         if (!this.zone.interference.delete(this.update)) return;
-        for (const tank of this.zone.targets) this.update(tank,true);
+        for (const tank of this.mob.foes) this.update(tank,true);
         for (const tank of this.zone.players.values()) this.update(tank,true);
     }
 }
@@ -371,7 +372,7 @@ class Drums {
             this.waves.push({start:age,wave:new Wave(p,angle,opening*rad,true)});
         }
         for (const {start,wave} of this.waves) {
-            wave.advance(this.zone.targets,radius*(age-start)/lasts,tank=>{
+            wave.advance(this.mob.foes,radius*(age-start)/lasts,tank=>{
                 if (!this.mob.blow(tank,this.hit*catalog.damage[this.mob.rarity],p)) return;
                 const a = this.mob.aim(tank);
                 this.zone.push(tank,{x:force*Math.cos(a),y:force*Math.sin(a)});
@@ -430,8 +431,8 @@ class Wire {
         const length = this.line.physicsData.size = distance(from,to), angle = this.line.positionData.angle = toward(from,to);
         this.line.positionData.x = from.x;
         this.line.positionData.y = from.y;
-        const lane: Lane = {from,angle,length,width}, swept = this.sweep.crossed(this.zone.targets,lane);
-        for (const tank of this.zone.targets.slice()) {
+        const lane: Lane = {from,angle,length,width}, swept = this.sweep.crossed(this.source.foes,lane);
+        for (const tank of this.source.foes.slice()) {
             if (tick<(this.hits.get(tank) ?? 0) || (!inside(lane,at(tank)) && !swept.has(tank))) continue;
             if (!this.source.blow(tank,this.hit*catalog.damage[this.source.rarity],from)) continue;
             this.hits.set(tank,tick+every);
@@ -579,7 +580,7 @@ class Broadcast extends SuperSkill {
         if (!i) this.struck = new WeakSet();
         const line = Number.isInteger(i) && i<count && this.lines[round*count+i];
         if (line) {
-            for (const tank of this.zone.targets.slice()) {
+            for (const tank of this.mob.foes.slice()) {
                 if (inside(line,at(tank)) && !this.struck.has(tank) && this.hit(tank,hit)) this.struck.add(tank);
             }
             if (line.length > 0 && hasActiveDendroCores(this.zone.game)) {

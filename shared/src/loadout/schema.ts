@@ -2,6 +2,7 @@ import type { CoreDef, CoreId } from "../catalog/cores";
 import type { Locale } from "../catalog/i18n";
 import { templateTalents } from "../catalog/talentTree";
 import type { WeaponId, Rarity } from "../catalog/weapons";
+import type { EtchedBarrel } from "../program/types";
 
 export const LOADOUT_SCHEMA_VERSION = 3 as const;
 export const MAX_MOUNTED_WEAPONS = 10 as const;
@@ -27,6 +28,11 @@ export interface LoadoutWeapon {
     instanceId?: string;
     /** Hydrated CS wear float (`0..1`) for combat & stat previews (server-authoritative when deploying). */
     wear?: number;
+    /**
+     * Of an "etched" weapon: what its instance holds. The server fills it in from the account; only the Sandbox takes it
+     * from the client.
+     */
+    etched?: EtchedBarrel;
 }
 
 /** Compact wire / export format sent in Spawn & SetLoadout packets (<= 4 KB). */

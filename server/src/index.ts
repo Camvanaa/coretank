@@ -19,9 +19,11 @@ import { IssueStore, issuesFile } from "./accounts/issues";
     along with this program. If not, see <https://www.gnu.org/licenses/>
 */
 
+import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { App, SHARED_COMPRESSOR, WebSocket, WebSocketBehavior } from "uWebSockets.js";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
+import { App, DEDICATED_COMPRESSOR_16KB, SHARED_DECOMPRESSOR, WebSocket, WebSocketBehavior } from "uWebSockets.js";
 import Client, { ClientWrapper } from "./Client";
 import * as config from "./config"
 import * as util from "./util";
@@ -30,6 +32,7 @@ export { bannedClients };
 import TankDefinitions from "./Const/TankDefinitions";
 import { commandDefinitions } from "./Const/Commands";
 import SandboxArena from "./Gamemodes/Sandbox";
+import "./coretank/program/register";
 import { SandboxTuning, tuningFile } from "./coretank/sandbox/Tuning";
 import { ClientBound, ColorsHexCode, ServerBound } from "./Const/Enums";
 import {
@@ -98,6 +101,58 @@ const ENABLE_API = config.enableApi && config.apiLocation;
 const PENDING_INIT_TIMEOUT_MS = 12_000;
 const RAW_PING_PACKET = new Uint8Array([ClientBound.Ping]);
 
+interface StaticJsonAsset {
+    readonly raw: Buffer;
+    readonly gz: Buffer;
+    readonly br: Buffer;
+    readonly etag: string;
+}
+
+function makeStaticJson(value: unknown): StaticJsonAsset {
+    const raw = Buffer.from(JSON.stringify(value), "utf8");
+    const etag = `"${createHash("sha256").update(raw).digest("hex").slice(0, 16)}"`;
+    const gz = gzipSync(raw, { level: 9 });
+    const br = brotliCompressSync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 9 } });
+    return { raw, gz, br, etag };
+}
+
+function serveStaticJson(
+    res: Parameters<Parameters<ReturnType<typeof App>["get"]>[1]>[0],
+    req: Parameters<Parameters<ReturnType<typeof App>["get"]>[1]>[1],
+    asset: StaticJsonAsset,
+): void {
+    const inm = req.getHeader("if-none-match");
+    if (inm === asset.etag) {
+        res.writeStatus("304 Not Modified")
+            .writeHeader("ETag", asset.etag)
+            .writeHeader("Cache-Control", "public, max-age=300")
+            .writeHeader("Vary", "Accept-Encoding")
+            .end();
+        return;
+    }
+    const ae = req.getHeader("accept-encoding");
+    let body = asset.raw;
+    let encoding = "";
+    if (ae && /(?:^|,)\s*br(?:\s*;|\s*,|\s*$)/i.test(ae) && asset.br.byteLength < body.byteLength) {
+        body = asset.br;
+        encoding = "br";
+    } else if (ae && /(?:^|,)\s*gzip(?:\s*;|\s*,|\s*$)/i.test(ae) && asset.gz.byteLength < body.byteLength) {
+        body = asset.gz;
+        encoding = "gzip";
+    }
+    res.writeStatus("200 OK")
+        .writeHeader("Content-Type", "application/json")
+        .writeHeader("ETag", asset.etag)
+        .writeHeader("Cache-Control", "public, max-age=300")
+        .writeHeader("Vary", "Accept-Encoding");
+    if (encoding) res.writeHeader("Content-Encoding", encoding);
+    res.end(body);
+}
+
+const STATIC_TANKS = ENABLE_API ? makeStaticJson(TankDefinitions) : null;
+const STATIC_COMMANDS = ENABLE_API ? makeStaticJson(config.enableCommands ? Object.values(commandDefinitions) : []) : null;
+const STATIC_COLORS = ENABLE_API ? makeStaticJson(ColorsHexCode) : null;
+
 if (ENABLE_API) util.log(`Rest API hosting is enabled and is now being hosted at /${config.apiLocation}`);
 
 const connections = new Map<string, number>();
@@ -112,7 +167,7 @@ if (process.env.NODE_ENV === "production" && !process.env.CORETANK_DB) throw new
 const dbPath = process.env.CORETANK_DB || ":memory:";
 const accounts = new AccountStore(dbPath);
 shutdownAccounts = accounts;
-const worldEvents = new WorldEventBus(accounts);
+const worldEvents = new WorldEventBus(accounts, service);
 worldEvents.install();
 if (!zone) {
     registerAccounts(app, accounts, config.trustProxy, new IssueStore(issuesFile(dbPath)));
@@ -229,7 +284,7 @@ function stripDemoMountPrefix(url: string): string {
 }
 
 app.ws("/*", {
-    compression: SHARED_COMPRESSOR,
+    compression: DEDICATED_COMPRESSOR_16KB | SHARED_DECOMPRESSOR,
     maxBackpressure: 64 * 1024,
     closeOnBackpressureLimit: true,
     sendPingsAutomatically: true,
@@ -428,26 +483,32 @@ app.get("/*", (res, req) => {
                 res.writeStatus("200 OK").end();
                 return;
             case "/tanks":
-                res.writeStatus("200 OK").end(JSON.stringify(TankDefinitions));
+                serveStaticJson(res, req, STATIC_TANKS!);
                 return;
             case "/servers":
-                res.writeStatus("200 OK").end(JSON.stringify(roomRouter.listServerEntries().map(entry => {
-                    if (entry.gamemode !== Fields.GAMEMODE_ID) return entry;
-                    const players = spiral ? (entry.players ?? 0) + spiral.playerCount : entry.players;
-                    return zoneCounts ? { ...entry, players, zones: zoneCounts() } : { ...entry, players };
-                })));
+                res.writeStatus("200 OK")
+                    .writeHeader("Content-Type", "application/json")
+                    .writeHeader("Cache-Control", "no-store")
+                    .end(JSON.stringify(roomRouter.listServerEntries().map(entry => {
+                        if (entry.gamemode !== Fields.GAMEMODE_ID) return entry;
+                        const players = spiral ? (entry.players ?? 0) + spiral.playerCount : entry.players;
+                        return zoneCounts ? { ...entry, players, zones: zoneCounts() } : { ...entry, players };
+                    })));
                 return;
             case "/online": {
                 let playing = 0;
                 for (const client of allClients) if (client.isPlaying) playing++;
-                res.writeStatus("200 OK").end(JSON.stringify({ playing }));
+                res.writeStatus("200 OK")
+                    .writeHeader("Content-Type", "application/json")
+                    .writeHeader("Cache-Control", "no-store")
+                    .end(JSON.stringify({ playing }));
                 return;
             }
             case "/commands":
-                res.writeStatus("200 OK").end(JSON.stringify(config.enableCommands ? Object.values(commandDefinitions) : []));
+                serveStaticJson(res, req, STATIC_COMMANDS!);
                 return;
             case "/colors":
-                res.writeStatus("200 OK").end(JSON.stringify(ColorsHexCode));
+                serveStaticJson(res, req, STATIC_COLORS!);
                 return;
         }
     }

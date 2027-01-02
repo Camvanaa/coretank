@@ -325,6 +325,7 @@ export class PhantomDecoy extends Deployable {
                 attackerPhased: atk.isPhased,
                 attackerShieldbreaker: atk.hasShieldbreaker,
                 targetVulnerability: target.effects.summary.vulnerability,
+                extraVulnerability: target.programCurses?.bonus("explosion"),
                 targetDefensePoints: target.getEffectiveDefensePoints(),
                 targetForcefieldReduction: target.getForcefieldReduction(),
                 targetPhased: target.effects.summary.isPhased,

@@ -23,11 +23,9 @@ export class PacketReader {
     public at = 0;
     public length = 0;
     private buf: Uint8Array = new Uint8Array(0);
-    private view: DataView = new DataView(this.buf.buffer);
 
     public reset(data: Uint8Array): this {
         this.buf = data;
-        this.view = new DataView(data.buffer, data.byteOffset, data.byteLength);
         this.at = 0;
         this.length = data.byteLength;
         return this;
@@ -38,15 +36,20 @@ export class PacketReader {
     }
 
     public u32(): number {
-        const v = this.view.getUint32(this.at, true);
-        this.at += 4;
-        return v;
+        const at = this.at;
+        if (at + 4 > this.length) throw new RangeError("PacketReader out of bounds");
+        const buf = this.buf;
+        this.at = at + 4;
+        return (buf[at] | (buf[at + 1] << 8) | (buf[at + 2] << 16) | (buf[at + 3] << 24)) >>> 0;
     }
 
     public float(): number {
-        const v = this.view.getFloat32(this.at, true);
-        this.at += 4;
-        return v;
+        const at = this.at;
+        if (at + 4 > this.length) throw new RangeError("PacketReader out of bounds");
+        const buf = this.buf;
+        this.at = at + 4;
+        convI32[0] = buf[at] | (buf[at + 1] << 8) | (buf[at + 2] << 16) | (buf[at + 3] << 24);
+        return convF32[0];
     }
 
     public vu(): number {
@@ -100,19 +103,22 @@ export class PacketReader {
         const len = this.length;
         while (end < len && buf[end] !== 0) end++;
         this.at = end < len ? end + 1 : len;
-        if (end === start) return "";
-        // Fast ASCII path avoids TextDecoder overhead for typical names/empty strings
-        let ascii = true;
-        for (let i = start; i < end; i++) {
-            if (buf[i] >= 0x80) {
-                ascii = false;
-                break;
+        const byteLen = end - start;
+        if (byteLen === 0) return "";
+        // Fast ASCII path avoids TextDecoder overhead for short names/IDs; larger JSON payloads decode faster via TextDecoder.
+        if (byteLen <= 64) {
+            let ascii = true;
+            for (let i = start; i < end; i++) {
+                if (buf[i] >= 0x80) {
+                    ascii = false;
+                    break;
+                }
             }
-        }
-        if (ascii) {
-            let s = "";
-            for (let i = start; i < end; i++) s += String.fromCharCode(buf[i]);
-            return s;
+            if (ascii) {
+                let s = "";
+                for (let i = start; i < end; i++) s += String.fromCharCode(buf[i]);
+                return s;
+            }
         }
         return textDecoder.decode(buf.subarray(start, end));
     }

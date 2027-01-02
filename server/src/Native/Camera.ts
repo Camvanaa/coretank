@@ -59,9 +59,34 @@ import { SnapVisFlags } from "./Manager";
 import { CameraFlags, ClientBound, HealthFlags, levelToScore, levelToScoreTable, PhysicsFlags, Stat } from "../Const/Enums";
 import { getTankById } from "../Const/TankDefinitions";
 
-import { compileCreation, compileUpdate } from "./UpcreateCompiler";
+import { compileCreation, compileNonPosUpdate } from "./UpcreateCompiler";
 import { maxPlayerLevel } from "../config";
 import { combatLevel } from "../../../shared/src/catalog/multipliers";
+
+const _f32 = new Float32Array(1);
+const _i32 = new Int32Array(_f32.buffer);
+const f32Bits = (v: number): number => {
+    _f32[0] = v;
+    return _i32[0];
+};
+const DEATH_OP_F32 = new Float32Array(6);
+const DEATH_OP_I32 = new Int32Array(DEATH_OP_F32.buffer);
+{
+    let op = 1 - 1 / 6;
+    for (let i = 0; i < 5; ++i) {
+        op -= 1 / 6;
+        if (op < 0) op = 0;
+        DEATH_OP_F32[i] = op;
+    }
+    DEATH_OP_F32[5] = 0;
+}
+function matchDeathOpacity(v: number): number {
+    const bits = f32Bits(v);
+    for (let i = 0; i < 6; ++i) {
+        if (DEATH_OP_I32[i] === bits) return i;
+    }
+    return -1;
+}
 
 const ACK_RING_SIZE = 128;
 const ACK_RING_MASK = ACK_RING_SIZE - 1;
@@ -194,8 +219,9 @@ export class CameraEntity extends Entity {
         if (Entity.exists(this.cameraData.values.player)) {
             const focus = this.cameraData.values.player;
             if (!(this.cameraData.values.flags & CameraFlags.usesCameraCoords) && ObjectEntity.isObject(focus)) {
-                this.cameraData.cameraX = focus.rootParent.positionData.values.x;
-                this.cameraData.cameraY = focus.rootParent.positionData.values.y;
+                // Keep server viewport coords current without dirtying wire state while the client tracks player.x/y directly.
+                this.cameraData.values.cameraX = focus.rootParent.positionData.values.x;
+                this.cameraData.values.cameraY = focus.rootParent.positionData.values.y;
             }
         } else {
             this.cameraData.flags |= CameraFlags.usesCameraCoords;
@@ -214,9 +240,9 @@ export default class ClientCamera extends CameraEntity {
     private view: Entity[] = [];
     private viewIds: Int32Array;
     private viewHashes: Uint8Array;
-    // Last wire integers, indexed by the same dense slot as WorldState.entityList.
-    // Allocate for the visible population, not for the entire zone.
-    private motion = new Int32Array(3 * 128);
+    // Last wire integers [x, y, a, vx, vy, va] and last float32 size per dense slot (lockstep with WorldState.entityList).
+    private motion = new Int32Array(6 * 128);
+    private lastSize = new Float32Array(128);
     // Only retain references from the last sent view. Never queue historical
     // positions, visibility overrides, or entities entering sight during a stall.
     private deferred: Map<Entity, number> | null = null;
@@ -240,11 +266,12 @@ export default class ClientCamera extends CameraEntity {
     private rangeStamp = 0;
     /** Reusable per-tick flat typed-array scratch buffers (zero GC, monomorphic V8 loops). */
     private entitiesInRangeIds: Int32Array;
-    private deleteIds: Int32Array;
-    private deleteHashes: Uint8Array;
-    private updateIds: Int32Array;
+    private deleteSlots: Int32Array;
+    private updateSlots: Int32Array;
     private updateOverrides: Uint8Array;
     private updateChanged: Uint8Array;
+    private updatePosMask: Uint8Array;
+    private updateKind: Uint8Array;
     private creationsScratch: Entity[] = [];
     /** Last sent 0x0D effect mask indexed by entity.id (0 when not sent). */
     private sentEffectMasks: Int32Array;
@@ -268,6 +295,8 @@ export default class ClientCamera extends CameraEntity {
     private lastAbilityPassiveVersion = -1;
     private lastDashPlayerKey = 0;
     private lastDashVersion = -1;
+    private lastProgramPacket: Uint8Array | null = null;
+    private nextProgramTick = 0;
     /** Last wire-flushed camera player & flags so mutations after cameras tick (e.g. afterCamerasTick) are never lost to postTick wipeState(). */
     private lastSentPlayer: Entity | null = null;
     private lastSentCameraFlags = -1;
@@ -293,11 +322,12 @@ export default class ClientCamera extends CameraEntity {
         this.viewIndex = new Int32Array(cap).fill(-1);
         this.inRangeStamp = new Uint32Array(cap);
         this.entitiesInRangeIds = new Int32Array(cap);
-        this.deleteIds = new Int32Array(cap);
-        this.deleteHashes = new Uint8Array(cap);
-        this.updateIds = new Int32Array(cap);
+        this.deleteSlots = new Int32Array(cap);
+        this.updateSlots = new Int32Array(cap);
         this.updateOverrides = new Uint8Array(cap);
         this.updateChanged = new Uint8Array(cap);
+        this.updatePosMask = new Uint8Array(cap);
+        this.updateKind = new Uint8Array(cap);
         this.sentEffectMasks = new Int32Array(cap);
         this.sentPendingPoison = new Uint32Array(cap);
         this.inSentEffects = new Uint8Array(cap);
@@ -356,10 +386,15 @@ export default class ClientCamera extends CameraEntity {
             return;
         }
         const pos = this.view.length;
-        if (3 * pos >= this.motion.length) {
+        if (6 * pos >= this.motion.length) {
             const next = new Int32Array(this.motion.length * 2);
             next.set(this.motion);
             this.motion = next;
+        }
+        if (pos >= this.lastSize.length) {
+            const next = new Float32Array(this.lastSize.length * 2);
+            next.set(this.lastSize);
+            this.lastSize = next;
         }
         this.viewIndex[id] = pos;
         this.viewIds[pos] = id;
@@ -380,7 +415,8 @@ export default class ClientCamera extends CameraEntity {
             this.view[index] = moved;
             this.viewIds[index] = movedId;
             this.viewHashes[index] = this.viewHashes[lastIdx];
-            this.motion.copyWithin(index * 3, lastIdx * 3, lastIdx * 3 + 3);
+            this.motion.copyWithin(index * 6, lastIdx * 6, lastIdx * 6 + 6);
+            this.lastSize[index] = this.lastSize[lastIdx];
             this.viewIndex[movedId] = index;
         }
         this.view.pop();
@@ -554,11 +590,12 @@ export default class ClientCamera extends CameraEntity {
 
         const w = this.client.write().u8(ClientBound.Update).vu(tick);
 
-        const deleteIds = this.deleteIds;
-        const deleteHashes = this.deleteHashes;
-        const updateIds = this.updateIds;
+        const deleteSlots = this.deleteSlots;
+        const updateSlots = this.updateSlots;
         const updateOverrides = this.updateOverrides;
         const updateChanged = this.updateChanged;
+        const updatePosMask = this.updatePosMask;
+        const updateKind = this.updateKind;
         const creations = this.creationsScratch;
         const entitiesInRangeIds = this.entitiesInRangeIds;
 
@@ -714,12 +751,18 @@ export default class ClientCamera extends CameraEntity {
                     this.entityState |= EntityStateFlags.needsCreate | EntityStateFlags.needsDelete;
                 } else {
                     this.cameraData.state[2] |= 1;
+                    this.cameraData.state[12] |= 1;
+                    this.cameraData.state[13] |= 1;
                     this.entityState |= EntityStateFlags.needsUpdate;
                     this.dirtyGroups |= DirtyGroupFlags.Camera;
                 }
             }
             if (this.lastSentCameraFlags !== camVals.flags && (this.entityState & EntityStateFlags.needsCreate) === 0) {
                 this.cameraData.state[1] |= 1;
+                if ((camVals.flags & CameraFlags.usesCameraCoords) !== 0) {
+                    this.cameraData.state[12] |= 1;
+                    this.cameraData.state[13] |= 1;
+                }
                 this.entityState |= EntityStateFlags.needsUpdate;
                 this.dirtyGroups |= DirtyGroupFlags.Camera;
             }
@@ -729,81 +772,43 @@ export default class ClientCamera extends CameraEntity {
         const viewIds = this.viewIds;
         const viewHashes = this.viewHashes;
         const viewLen = view.length;
+        let motion = this.motion;
+        let lastSize = this.lastSize;
+
+        // Pass 1: collect deletes in ascending slot order (emitted descending so swap-with-last never shifts earlier slots).
         for (let i = 0; i < viewLen; ++i) {
             const id = viewIds[i];
             const vHash = viewHashes[i];
             if (snapHash[id] !== vHash || (deferred && entitiesInner[id] !== view[i])) {
-                deleteIds[delCount] = id;
-                deleteHashes[delCount] = vHash;
-                delCount++;
+                deleteSlots[delCount++] = i;
                 continue;
             }
             const rootId = snapRootId[id];
             if (rootId >= 0) {
-                // Orphan children or entities outside viewer range must be destroyed
                 if (inRangeStamp[rootId] !== stamp) {
-                    deleteIds[delCount] = id;
-                    deleteHashes[delCount] = vHash;
-                    delCount++;
+                    deleteSlots[delCount++] = i;
                     continue;
                 }
             } else if (rootId === -2) {
-                deleteIds[delCount] = id;
-                deleteHashes[delCount] = vHash;
-                delCount++;
+                deleteSlots[delCount++] = i;
                 continue;
             }
 
-            // Camera entity updates its own cameraData after prepareCameraFrame ran for camera 0, so read live state for self
             const state = id === this.id ? this.entityState : snapState[id];
-            // Rebase each changed survivor from its current, viewer-filtered
-            // components, including nested tables wiped between skipped ticks.
-            const pending = deferred?.get(view[i]);
-            if (pending && pending < 8 && !viewerBlinded && !viewerOverrides[id] &&
-                !(snapVisFlags[id] & SnapVisFlags.OverridePossible) &&
-                !(state & EntityStateFlags.needsCreate) &&
-                !(view[i].dirtyGroups & ~DirtyGroupFlags.Position) && !view[i].positionData!.state[3]) {
-                updateIds[updCount] = id;
-                updateOverrides[updCount] = 0;
-                updateChanged[updCount++] = 0;
-            } else if ((state & EntityStateFlags.needsCreate) !== 0 || pending) {
-                if ((state & EntityStateFlags.needsDelete) !== 0) {
-                    deleteIds[delCount] = id;
-                    deleteHashes[delCount] = vHash;
-                    delCount++;
-                }
+            if ((state & (EntityStateFlags.needsCreate | EntityStateFlags.needsDelete)) === (EntityStateFlags.needsCreate | EntityStateFlags.needsDelete)) {
+                deleteSlots[delCount++] = i;
                 creations.push(view[i]);
-            } else {
-                const prevBits = viewerOverrides[id];
-                if (!viewerBlinded && (snapVisFlags[id] & SnapVisFlags.OverridePossible) === 0 && prevBits === 0) {
-                    if ((state & EntityStateFlags.needsUpdate) !== 0) {
-                        updateIds[updCount] = id;
-                        updateOverrides[updCount] = 0;
-                        updateChanged[updCount] = 0;
-                        updCount++;
-                    }
-                } else {
-                    const entity = view[i];
-                    const nextBits = computeViewerOverrideBits(vision, arena, entity);
-                    const changedBits = nextBits ^ prevBits;
-                    if (changedBits !== 0) {
-                        viewerOverrides[id] = nextBits;
-                    }
-                    if ((state & EntityStateFlags.needsUpdate) !== 0 || changedBits !== 0) {
-                        updateIds[updCount] = id;
-                        updateOverrides[updCount] = nextBits;
-                        updateChanged[updCount] = changedBits;
-                        updCount++;
-                    }
-                }
             }
         }
 
-        // Now compile deletes
+        // Compile deletes by descending dense slot gap.
         w.vu(delCount);
-        for (let i = 0; i < delCount; ++i) {
-            const delId = deleteIds[i];
-            w.entidRaw(deleteHashes[i], delId);
+        let prevDelSlot = view.length;
+        for (let i = delCount - 1; i >= 0; --i) {
+            const delSlot = deleteSlots[i];
+            const delId = viewIds[delSlot];
+            w.vu(prevDelSlot - 1 - delSlot);
+            prevDelSlot = delSlot;
             this.removeFromView(delId);
             this.elementSync.onRemovedFromView(delId);
             // WorldState.deleteEntity() clears client effect, crack, and pending-poison maps
@@ -812,6 +817,70 @@ export default class ClientCamera extends CameraEntity {
             this.sentCracks.delete(delId);
             this.sentPendingPoison[delId] = 0;
             viewerOverrides[delId] = 0;
+        }
+
+        // Pass 2: collect surviving updates in strictly ascending slot order and in-place overwrite creations.
+        const survivingLen = view.length;
+        for (let slot = 0; slot < survivingLen; ++slot) {
+            const id = viewIds[slot];
+            const entity = view[slot];
+            const state = id === this.id ? this.entityState : snapState[id];
+            const pending = deferred?.get(entity) ?? 0;
+            if (pending && pending < 8 && !viewerBlinded && !viewerOverrides[id] &&
+                !(snapVisFlags[id] & SnapVisFlags.OverridePossible) &&
+                !(state & EntityStateFlags.needsCreate) &&
+                !(entity.dirtyGroups & ~DirtyGroupFlags.Position) && !entity.positionData!.state[3]) {
+                const pos = entity.positionData!;
+                const s = pos.state, v = pos.values, at = slot * 6;
+                let pm = pending | s[0] | (s[1] << 1) | (s[2] << 2);
+                if ((pm & 1) && Math.round(v.x) === motion[at] && motion[at + 3] === 0) pm &= ~1;
+                if ((pm & 2) && Math.round(v.y) === motion[at + 1] && motion[at + 4] === 0) pm &= ~2;
+                if ((pm & 4) && Math.round(v.angle * 64) === motion[at + 2] && motion[at + 5] === 0) pm &= ~4;
+                if (pm !== 0) {
+                    updateSlots[updCount] = slot;
+                    updateOverrides[updCount] = 0;
+                    updateChanged[updCount] = 0;
+                    updatePosMask[updCount] = pm;
+                    updateKind[updCount] = 1;
+                    updCount++;
+                }
+            } else if ((state & EntityStateFlags.needsCreate) !== 0 || pending) {
+                creations.push(entity);
+            } else {
+                const prevBits = viewerOverrides[id];
+                let ov = 0;
+                let ch = 0;
+                let dirty = false;
+                if (!viewerBlinded && (snapVisFlags[id] & SnapVisFlags.OverridePossible) === 0 && prevBits === 0) {
+                    dirty = (state & EntityStateFlags.needsUpdate) !== 0;
+                } else {
+                    ov = computeViewerOverrideBits(vision, arena, entity);
+                    ch = ov ^ prevBits;
+                    if (ch !== 0) viewerOverrides[id] = ov;
+                    dirty = (state & EntityStateFlags.needsUpdate) !== 0 || ch !== 0;
+                }
+                if (!dirty) continue;
+                const pos = entity.positionData;
+                const rawDirty = entity.dirtyGroups;
+                let pm = 0;
+                let hasPosFlags = false;
+                if (pos && (rawDirty & DirtyGroupFlags.Position) !== 0) {
+                    const s = pos.state, v = pos.values, at = slot * 6;
+                    hasPosFlags = s[3] !== 0;
+                    pm = s[0] | (s[1] << 1) | (s[2] << 2);
+                    if ((pm & 1) && Math.round(v.x) === motion[at] && motion[at + 3] === 0) pm &= ~1;
+                    if ((pm & 2) && Math.round(v.y) === motion[at + 1] && motion[at + 4] === 0) pm &= ~2;
+                    if ((pm & 4) && Math.round(v.angle * 64) === motion[at + 2] && motion[at + 5] === 0) pm &= ~4;
+                }
+                const hasNonPos = (rawDirty & ~DirtyGroupFlags.Position) !== 0 || hasPosFlags || ch !== 0;
+                if (pm === 0 && !hasNonPos) continue;
+                updateSlots[updCount] = slot;
+                updateOverrides[updCount] = ov;
+                updateChanged[updCount] = ch;
+                updatePosMask[updCount] = pm;
+                updateKind[updCount] = hasNonPos ? 0 : 1;
+                updCount++;
+            }
         }
 
         // A same-tick delete + create also swaps out the old slot on the client.
@@ -867,68 +936,141 @@ export default class ClientCamera extends CameraEntity {
             }
         }
 
-        // Arrays of entities
+        // Entities entering the view can have made addToView() replace these arrays.
+        motion = this.motion;
+        lastSize = this.lastSize;
+
+        // Updates section (coretank/21): strictly ascending slots with 2nd-order motion residuals.
         const creLen = creations.length;
         const cacheTickArr = entities.updateCacheTickArr;
         const cacheOffArr = entities.updateCacheOffArr;
         const cacheLenArr = entities.updateCacheLenArr;
-        w.vu(creLen + updCount);
-        const motion = this.motion;
-        let previous = -1;
-        if (updCount) w.u8(0).vu(updCount); // null key introduces the tagged update prefix
+        w.vu(updCount);
+        let prevSlot = -1;
         for (let i = 0; i < updCount; ++i) {
-            const id = updateIds[i];
+            const slot = updateSlots[i];
+            const gap = slot - prevSlot - 1;
+            prevSlot = slot;
+            const id = viewIds[slot];
+            const entity = view[slot];
             const ov = updateOverrides[i];
             const ch = updateChanged[i];
-            const entity = entitiesInner[id]!;
-            const pos = entity.positionData;
-            const slot = viewIndex[id], at = slot * 3;
-            const pending = deferred?.get(entity) ?? 0;
-            if (pos && (pending || (entity.dirtyGroups & DirtyGroupFlags.Position))) {
-                const s = pos.state, v = pos.values;
-                const mask = pending | s[0] | s[1] << 1 | s[2] << 2;
-                const compact = (pending || entity.dirtyGroups === DirtyGroupFlags.Position) && !ch && !ov && !s[3] && mask;
-                if (compact) {
-                    const gap = slot - previous - 1;
-                    w.vu((((gap << 1) ^ (gap >> 31)) << 3) | mask);
-                    previous = slot;
-                }
-                if (mask & 1) {
-                    const x = Math.round(v.x);
-                    if (compact) w.vi(x - motion[at]);
-                    motion[at] = x;
-                }
-                if (mask & 2) {
-                    const y = Math.round(v.y);
-                    if (compact) w.vi(y - motion[at + 1]);
-                    motion[at + 1] = y;
-                }
-                if (mask & 4) {
-                    const a = Math.round(v.angle * 64);
-                    if (compact) w.vi(a - motion[at + 2]);
-                    motion[at + 2] = a;
-                }
-                if (compact) continue;
+            const pm = updatePosMask[i];
+            const at = slot * 6;
+            let dx = 0, dy = 0, da = 0;
+            let rx = 0, ry = 0, ra = 0;
+            let nx = 0, ny = 0, na = 0;
+            if (pm !== 0) {
+                const v = entity.positionData!.values;
+                if (pm & 1) { nx = Math.round(v.x); dx = nx - motion[at]; rx = dx - motion[at + 3]; }
+                if (pm & 2) { ny = Math.round(v.y); dy = ny - motion[at + 1]; ry = dy - motion[at + 4]; }
+                if (pm & 4) { na = Math.round(v.angle * 64); da = na - motion[at + 2]; ra = da - motion[at + 5]; }
             }
-            w.u8(0); // generic update, including all viewer-dependent changes
-            if (ov === 0 && ch === 0 && cacheTickArr[id] === tick && entities.updateCacheTick === tick) {
-                const off = cacheOffArr[id];
-                w.bytesRange(entities.updateCacheBuf, off, off + cacheLenArr[id]);
+
+            if (updateKind[i] === 1) {
+                const tinyXY = (pm & 3) === 3 && rx >= -1 && rx <= 1 && ry >= -1 && ry <= 1;
+                if (pm === 3 && tinyXY) {
+                    const code = (rx + 1) * 3 + (ry + 1);
+                    if (gap <= 13) w.u8(gap * 9 + code);
+                    else w.u8(0x7e).vu((gap - 14) * 9 + code);
+                } else if (pm === 7 && tinyXY) {
+                    const code = ((rx + 1) * 3 + (ry + 1)) * 2 + (ra !== 0 ? 1 : 0);
+                    w.u8(0x7f).vu(gap * 18 + code);
+                    if (ra !== 0) w.vi(ra);
+                } else if (pm === 4 && ra === 0) {
+                    if (gap <= 10) w.u8(0x80 | (gap << 3));
+                    else w.u8(0x80 | (11 << 3)).vu(gap - 11);
+                } else {
+                    if (gap <= 10) w.u8(0x80 | (gap << 3) | pm);
+                    else w.u8(0x80 | (11 << 3) | pm).vu(gap - 11);
+                    if (pm & 1) w.vi(rx);
+                    if (pm & 2) w.vi(ry);
+                    if (pm & 4) w.vi(ra);
+                }
             } else {
-                compileUpdate(this, w, entitiesInner[id]!, ov, ch);
+                // Bit-exact DeletionAnimation shorthand (size *= 1.1, opacity step) when float32 bits match identically.
+                let usedDeath = false;
+                const rawDirty = entity.dirtyGroups;
+                if (
+                    ov === 0 && ch === 0 &&
+                    (rawDirty & ~(DirtyGroupFlags.Position | DirtyGroupFlags.Physics | DirtyGroupFlags.Style)) === 0 &&
+                    (rawDirty & (DirtyGroupFlags.Physics | DirtyGroupFlags.Style)) === (DirtyGroupFlags.Physics | DirtyGroupFlags.Style) &&
+                    entity.physicsData && entity.styleData &&
+                    (!entity.positionData || entity.positionData.state[3] === 0)
+                ) {
+                    const ps = entity.physicsData.state;
+                    const ss = entity.styleData.state;
+                    if (
+                        ps[2] !== 0 && (ps[0] | ps[1] | ps[3] | ps[4] | ps[5]) === 0 &&
+                        ss[3] !== 0 && (ss[0] | ss[1] | ss[2] | ss[4]) === 0
+                    ) {
+                        const nextSize = Math.fround(lastSize[slot] * 1.1);
+                        if (f32Bits(nextSize) === f32Bits(entity.physicsData.values.size)) {
+                            const opIdx = matchDeathOpacity(entity.styleData.values.opacity);
+                            if (opIdx >= 0) {
+                                usedDeath = true;
+                                w.u8(0xfe).vu((gap << 3) | opIdx);
+                                if (pm === 3 && rx >= -1 && rx <= 1 && ry >= -1 && ry <= 1) {
+                                    w.u8((rx + 1) * 3 + (ry + 1));
+                                } else {
+                                    w.u8(9 + pm);
+                                    if (pm & 1) w.vi(rx);
+                                    if (pm & 2) w.vi(ry);
+                                    if (pm & 4) w.vi(ra);
+                                }
+                                lastSize[slot] = nextSize;
+                            }
+                        }
+                    }
+                }
+                if (!usedDeath) {
+                    if (pm === 0) {
+                        if (gap <= 13) w.u8(0xe0 + gap);
+                        else w.u8(0xee).vu(gap - 14);
+                    } else {
+                        if (gap <= 13) w.u8(0xef + gap);
+                        else w.u8(0xfd).vu(gap - 14);
+                        w.u8(pm);
+                        if (pm & 1) w.vi(rx);
+                        if (pm & 2) w.vi(ry);
+                        if (pm & 4) w.vi(ra);
+                    }
+                    if (ov === 0 && ch === 0 && cacheTickArr[id] === tick && entities.updateCacheTick === tick) {
+                        const off = cacheOffArr[id];
+                        w.bytesRange(entities.updateCacheBuf, off, off + cacheLenArr[id]);
+                    } else {
+                        compileNonPosUpdate(this, w, entity, ov, ch);
+                    }
+                    if (entity.physicsData && entity.physicsData.state[2]) {
+                        lastSize[slot] = Math.fround(entity.physicsData.values.size);
+                    }
+                }
             }
+
+            if (pm & 1) { motion[at] = nx; motion[at + 3] = dx; }
+            if (pm & 2) { motion[at + 1] = ny; motion[at + 4] = dy; }
+            if (pm & 4) { motion[at + 2] = na; motion[at + 5] = da; }
         }
+
+        // Creations section (coretank/21).
+        w.vu(creLen);
         for (let i = 0; i < creLen; ++i) {
             const entity = creations[i];
             const bits = computeViewerOverrideBits(vision, arena, entity);
             viewerOverrides[entity.id] = bits;
             compileCreation(this, w, entity, bits);
+            const slot = viewIndex[entity.id];
+            const at = slot * 6;
             if (entity.positionData) {
-                const at = viewIndex[entity.id] * 3, v = entity.positionData.values;
+                const v = entity.positionData.values;
                 motion[at] = Math.round(v.x);
                 motion[at + 1] = Math.round(v.y);
                 motion[at + 2] = Math.round(v.angle * 64);
+            } else {
+                motion[at] = motion[at + 1] = motion[at + 2] = 0;
             }
+            motion[at + 3] = motion[at + 4] = motion[at + 5] = 0;
+            lastSize[slot] = entity.physicsData ? Math.fround(entity.physicsData.values.size) : 0;
         }
 
         this.client.cork(() => {
@@ -946,20 +1088,25 @@ export default class ClientCamera extends CameraEntity {
             if (!this.client.ws || this.client.terminated || this.client.isBackpressured(57344)) return;
             this.elementSync.sync(this, tick);
             this.syncAbilityState(tick);
-            this.syncDash(tick);
+            this.syncOwnerState(tick);
             this.syncTethers(vision);
         });
     }
 
-    private syncDash(tick: number) {
+    private syncOwnerState(tick: number) {
         if (!this.client.ws || this.client.terminated) return;
         const tank = this.cameraData.values.player;
         if (!TankBody.isTank(tank) || !tank.hash || tank.deletionAnimation || tank.healthData.health <= .0001 ||
             tank.cameraEntity !== this || this.client.inputs.isPossessing) {
             this.lastDashPlayerKey = 0;
+            this.lastProgramPacket = null;
             return;
         }
         const key = (tank.hash << 16) | tank.id;
+        if (tank.programRunners || this.lastProgramPacket) {
+            if (this.lastDashPlayerKey !== key) this.lastProgramPacket = null;
+            if (tick >= this.nextProgramTick) this.syncProgramHud(tank, tick);
+        }
         if (this.lastDashPlayerKey === key && this.lastDashVersion === tank.dashVersion) return;
         const dash = tank.dash;
         this.client.write().u8(ClientBound.DashState).u8(dash?.charges ?? 0).u8(dash?.max ?? 0)
@@ -967,6 +1114,30 @@ export default class ClientCamera extends CameraEntity {
             .u8(dash?.ticks ?? 0).u8(tank.talents?.pursuit ? 1 : 0).send();
         this.lastDashPlayerKey = key;
         this.lastDashVersion = tank.dashVersion;
+    }
+
+    private syncProgramHud(tank: TankBody, tick: number): void {
+        this.nextProgramTick = tick + SERVER_TPS / 5;
+        const states = tank.getProgramStates();
+        if (!states.length) {
+            if (this.lastProgramPacket) this.client.write().u8(ClientBound.ProgramHud).u8(0).send();
+            this.lastProgramPacket = null;
+            return;
+        }
+        const w = new Writer().u8(ClientBound.ProgramHud);
+        w.u8(states.length | (states.some(s => s.usesMerit) ? 0x80 : 0)).vu(Math.round(tank.merit));
+        for (const s of states) {
+            const running = s.waitTotal || s.mana < s.manaMax;
+            w.u8(s.weaponIndex).u8(s.quality).vi(Math.round(s.mana)).vu(Math.round(s.manaMax))
+                .vu(Math.round(s.manaRegen * 100)).vu(running ? Math.round(s.framesPerSecond * 100) : 0)
+                .vu(Math.ceil(s.delay)).vu(Math.ceil(s.recharge)).vu(Math.ceil(s.waitTotal)).vu(s.limited.length);
+            for (const { slot, circuitIndex } of s.limited) w.vu(circuitIndex).vu(s.uses[slot]!);
+        }
+        // Compare the quantized bytes. Writer's backing store is shared by subsequent packets.
+        const packet = w.write();
+        if (this.lastProgramPacket && packet.equals(this.lastProgramPacket)) return;
+        this.lastProgramPacket = Uint8Array.from(packet);
+        this.client.send(packet);
     }
 
     /** Sends S->C TetherState (0x11) strictly when the viewer's visible tether set changes. */
@@ -1285,9 +1456,9 @@ export default class ClientCamera extends CameraEntity {
         compileCreation(this, w, entity, overrideBits);
     }
 
-    /** Entity update compiler function... Run! */
-    private compileUpdate(w: Writer, entity: Entity, overrideBits: number = 0, changedBits: number = 0) {
-        compileUpdate(this, w, entity, overrideBits, changedBits);
+    /** Entity non-position update compiler function. */
+    private compileNonPosUpdate(w: Writer, entity: Entity, overrideBits: number = 0, changedBits: number = 0) {
+        compileNonPosUpdate(this, w, entity, overrideBits, changedBits);
     }
 
     public tick(tick: number) {

@@ -37,6 +37,7 @@ interface EffectTileRef {
     /** How long the effect lasts from its start; the server only tells what is left. */
     totalMs: number;
     label: string;
+    lastTitleKey?: number;
     readonly node: HTMLElement;
     readonly sweepEl: HTMLElement;
     readonly stacksEl: HTMLElement;
@@ -128,19 +129,24 @@ export class EffectsBar {
             this.rebuildTiles(state.selfEffects);
         }
 
-        for (const { state: eff, totalMs, label, node, sweepEl } of this.tiles) {
+        for (const tile of this.tiles) {
+            const { state: eff, totalMs, label, node, sweepEl } = tile;
             setShown(sweepEl, !eff.permanent);
             if (eff.permanent) {
-                node.title = label;
+                if (node.title !== label) node.title = label;
                 continue;
             }
             const building = eff.effectId === "freeze" && !eff.frozen;
             const leftMs = remaining(eff, now);
             const passed = building ? 1 - eff.stacks / 100 : 1 - leftMs / (totalMs || 1);
             setStyle(sweepEl, "--deg", `${Math.round(Math.max(0, Math.min(1, passed)) * 360)}deg`);
-            const detail = building ? t("effect.freezePct", { pct: eff.stacks }) : t("effect.sec", { sec: Math.ceil(leftMs / 1000) });
-            const title = `${label} · ${detail}`;
-            if (node.title !== title) node.title = title;
+            const titleKey = building ? -1 - eff.stacks : Math.ceil(leftMs / 1000);
+            if (tile.lastTitleKey !== titleKey) {
+                tile.lastTitleKey = titleKey;
+                const detail = building ? t("effect.freezePct", { pct: eff.stacks }) : t("effect.sec", { sec: titleKey });
+                const title = `${label} · ${detail}`;
+                if (node.title !== title) node.title = title;
+            }
         }
     }
 
@@ -198,6 +204,7 @@ export class EffectsBar {
                 if (eff.remainingMs > remaining(existing.state, eff.receivedAtMs) + RENEWED_MS) existing.totalMs = eff.remainingMs;
                 existing.state = eff;
                 existing.label = label;
+                existing.lastTitleKey = undefined;
                 existing.node.className = classes;
                 existing.node.setAttribute("data-stacks", String(eff.stacks));
                 if (eff.frozen) {

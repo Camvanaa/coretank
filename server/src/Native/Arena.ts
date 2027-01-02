@@ -111,6 +111,8 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public closedGate(_tank: TankBody): boolean { return false; }
     /** Whether a unit stands where it is safe and may not fire (Expedition). */
     public updateShelter?(unit: LivingEntity, tick: number, collect?: boolean): void;
+    /** Decoys from programmable barrels have no place in the core deployable limit. */
+    public programDecoys?: Set<LivingEntity>;
     public onBeaconChanged?(tank: TankBody): void;
 
     /** Fields and Sandbox share one limit, including forces applied before the arena ticks. */
@@ -208,6 +210,7 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
 
     public refreshGear(_client: Client): void {}
     public inviteToSquad(_client: Client, _entity: number): void {}
+    public inviteToSquadByName(_client: Client, _name: string): void {}
     public answerSquadInvite(_client: Client, _id: number, _accept: boolean): void {}
     /** Resolve the requested account build for the spawn queue and again just before construction. */
     public resolveSpawnLoadout(client: Client, id: string): ReturnType<AccountStore["resolveLoadout"]> | null {
@@ -394,10 +397,11 @@ export default class ArenaEntity extends Entity implements TeamGroupEntity {
     public manageCountdown() {
         const isReady = this.arenaData.values.flags & ArenaFlags.gameReadyStart;
 
-        if (isReady) this.arenaData.ticksUntilStart--;
-
-        if (this.state === ArenaState.COUNTDOWN && isReady && this.arenaData.values.ticksUntilStart < 0) {
-            this.onGameStarted();
+        if (this.state === ArenaState.COUNTDOWN && isReady) {
+            this.arenaData.ticksUntilStart--;
+            if (this.arenaData.values.ticksUntilStart < 0) {
+                this.onGameStarted();
+            }
         }
 
         for (const [client, pending] of this.game.clientsAwaitingSpawn) {
