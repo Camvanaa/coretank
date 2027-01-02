@@ -27,8 +27,8 @@ export function openStarter(): void {
     const root = el("section", "starter-overlay", { id: "starter-overlay", role: "dialog", "aria-modal": "true" });
     const error = el("div", "starter-error ol-thin", { role: "alert", hidden: true });
 
-    const backBtn = button("ab ab-gray hg-back starter-close", closeStarter, [t("inventory.close")]);
-    const titleEl = el("h2", "hg-title starter-title ol", {}, [t("inventory.choose")]);
+    const backBtn = button("ab ab-gray starter-close", closeStarter, [t("inventory.close")]);
+    const titleEl = el("h2", "starter-title ol", {}, [t("inventory.choose")]);
     const giftText = el("span", "", {}, [t("inventory.gift", { amount: ECONOMY.starterAlloy })]);
     const giftEl = withIcon(el("div", "starter-gift ol-thin", {}, [giftText]), SILHOUETTES.alloy);
 
@@ -150,11 +150,11 @@ export function openStarter(): void {
         gridEl.append(node);
     }
 
-    root.append(el("div", "ap hg-shell starter-shell", {}, [
-        el("header", "hg-top starter-top", {}, [backBtn, titleEl, giftEl]),
+    root.append(el("div", "ap starter-shell", {}, [
+        el("header", "starter-top", {}, [backBtn, titleEl, giftEl]),
         bodyEl,
         error,
-        el("footer", "hg-footer starter-footer", {}, [
+        el("footer", "starter-footer", {}, [
             el("div", "starter-foot-slot", {}, [footPromptEl, footInfoEl]),
             confirmBtn,
         ]),

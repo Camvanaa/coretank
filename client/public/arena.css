@@ -6247,7 +6247,7 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 }
 #arena-hud .inv-alloy-pill svg { width: 1.12em; height: 1.12em; }
 
-/* Starter 12-core picker, over the whole page */
+/* Starter 12-core picker, over the whole page. It shares no frame with the hangar, whose parts fade in under .hg-overlay only */
 #arena-hud .starter-overlay {
     position: absolute;
     inset: 0;
@@ -6260,11 +6260,27 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
     pointer-events: auto;
 }
 #arena-hud .starter-shell {
+    --c: var(--ct-surface-panel);
+    --d: var(--ct-border-panel);
     position: relative;
+    display: flex;
+    flex-direction: column;
     width: min(72em, 100%);
+    height: 100%;
+    max-height: 100%;
+    overflow: hidden;
+    background: var(--ct-surface-panel);
+    border: var(--ct-bw-lg) solid var(--ct-border-panel);
+    border-radius: var(--ct-radius-lg);
+    touch-action: pan-y;
 }
 #arena-hud .starter-top {
-    flex-wrap: nowrap;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: .6em;
+    padding: .52em .78em;
+    background: var(--ct-surface-mid);
 }
 #arena-hud .starter-close {
     flex: none;
@@ -6311,7 +6327,13 @@ html[data-ui="arena"][data-motion="off"] #nativeConsole { animation: none !impor
 }
 #arena-hud .starter-body { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: .75em; background: var(--ct-surface-panel); }
 #arena-hud .starter-footer {
+    flex: none;
+    display: flex;
+    align-items: center;
     justify-content: space-between;
+    gap: .76em;
+    background: var(--ct-surface-mid);
+    border-top: var(--ct-bw-sm) solid var(--ct-border-panel);
     height: 60px;
     min-height: 60px;
     padding: 0 .78em;
